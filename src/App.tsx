@@ -582,10 +582,16 @@ export const App: React.FC = () => {
         tags: m.tags,
       }).catch(() => {});
     } else {
-      setRedoStack((s) => pushBoundedUndo(s, { kind: "snapshot", doc }));
-      const bundle = await invoke<DocumentBundle>("paginate_document", { doc: entry.doc });
-      applyBundle(bundle);
-      setDirty(true);
+      try {
+        const bundle = await invoke<DocumentBundle>("paginate_document", { doc: entry.doc });
+        setRedoStack((s) => pushBoundedUndo(s, { kind: "snapshot", doc }));
+        applyBundle(bundle);
+        setDirty(true);
+      } catch (err) {
+        setUndoStack((s) => [...s, entry]);
+        setStatusMessage(`Undo failed: ${String(err)}`);
+        return;
+      }
     }
     setStatusMessage("Undid last edit.");
   }, [undoStack, doc, repaginateParagraphDelta, applyBundle]);
@@ -624,10 +630,16 @@ export const App: React.FC = () => {
         tags: m.tags,
       }).catch(() => {});
     } else {
-      setUndoStack((s) => pushBoundedUndo(s, { kind: "snapshot", doc }));
-      const bundle = await invoke<DocumentBundle>("paginate_document", { doc: entry.doc });
-      applyBundle(bundle);
-      setDirty(true);
+      try {
+        const bundle = await invoke<DocumentBundle>("paginate_document", { doc: entry.doc });
+        setUndoStack((s) => pushBoundedUndo(s, { kind: "snapshot", doc }));
+        applyBundle(bundle);
+        setDirty(true);
+      } catch (err) {
+        setRedoStack((s) => [...s, entry]);
+        setStatusMessage(`Redo failed: ${String(err)}`);
+        return;
+      }
     }
     setStatusMessage("Redid edit.");
   }, [redoStack, doc, repaginateParagraphDelta, applyBundle]);
@@ -696,14 +708,15 @@ export const App: React.FC = () => {
   );
 
   const handleSelectTab = useCallback(
-    (targetId: string) => {
+    async (targetId: string) => {
       if (targetId === activeTabId) return;
+      await flushPendingDelta();
       const updated = snapshotCurrentIntoTabs(tabs);
       const target = updated.find((t) => t.id === targetId);
       if (!target) return;
       activateTabEntry(target, updated);
     },
-    [activeTabId, tabs, snapshotCurrentIntoTabs, activateTabEntry]
+    [activeTabId, tabs, flushPendingDelta, snapshotCurrentIntoTabs, activateTabEntry]
   );
 
   const handleNewTab = useCallback(async () => {
@@ -748,6 +761,7 @@ export const App: React.FC = () => {
     });
     if (!picked || typeof picked !== "string") return;
 
+    await flushPendingDelta();
     const updated = snapshotCurrentIntoTabs(tabs);
     // If already open in another tab, jump straight to it!
     const existing = updated.find(
@@ -758,7 +772,6 @@ export const App: React.FC = () => {
       return;
     }
 
-    await flushPendingDelta();
     const newTabId = crypto.randomUUID();
     try {
       await invoke("register_active_tab_id_cmd", { tabId: newTabId }).catch(() => {});
@@ -816,7 +829,8 @@ export const App: React.FC = () => {
   );
 
   const handleCloseTab = useCallback(
-    (tabId: string) => {
+    async (tabId: string) => {
+      await flushPendingDelta();
       const updated = snapshotCurrentIntoTabs(tabs);
       if (updated.length <= 1) return;
       const target = updated.find((t) => t.id === tabId);
@@ -846,7 +860,7 @@ export const App: React.FC = () => {
       }
       performCloseTab(tabId, updated);
     },
-    [tabs, activeTabId, snapshotCurrentIntoTabs, activateTabEntry, performCloseTab, language]
+    [tabs, activeTabId, flushPendingDelta, snapshotCurrentIntoTabs, activateTabEntry, performCloseTab, language]
   );
 
   const handleNew = () => {
@@ -855,15 +869,19 @@ export const App: React.FC = () => {
 
   const handleNewFromTemplate = (templateId: string) => {
     guardUnsaved("creare un nuovo copione", "creating a new script", async () => {
-      const bundle = await invoke<DocumentBundle>("new_document_from_template", { templateId });
-      applyBundle(bundle);
-      initialWordsRef.current = countDocWords(bundle.document);
-      setUndoStack([]);
-      setRedoStack([]);
-      setFilePath(null);
-      setDirty(false);
-      setSelectedBlockIndex(0);
-      setStatusMessage(`Created new screenplay from template "${templateId}".`);
+      try {
+        const bundle = await invoke<DocumentBundle>("new_document_from_template", { templateId });
+        applyBundle(bundle);
+        initialWordsRef.current = countDocWords(bundle.document);
+        setUndoStack([]);
+        setRedoStack([]);
+        setFilePath(null);
+        setDirty(false);
+        setSelectedBlockIndex(0);
+        setStatusMessage(`Created new screenplay from template "${templateId}".`);
+      } catch (err) {
+        setStatusMessage(`New template failed: ${String(err)}`);
+      }
     });
   };
 
@@ -1067,19 +1085,26 @@ export const App: React.FC = () => {
 
   const handleReplaceAll = async () => {
     if (!doc || !searchQuery.trim()) return;
-    await flushPendingDelta();
-    setUndoStack((prev) => pushBoundedUndo(prev, { kind: "snapshot", doc }));
-    setRedoStack([]);
-    const res = await invoke<ReplaceResult>("replace_all_cmd", {
-      doc: null,
-      needle: searchQuery,
-      replacement: replaceText,
-      caseSensitive,
-    });
-    setDoc(res.bundle.document);
-    setLayout(res.bundle.layout);
-    if (res.replaced_count > 0) setDirty(true);
-    setStatusMessage(`Replaced ${res.replaced_count} occurrence(s) of "${searchQuery}".`);
+    try {
+      await flushPendingDelta();
+      const prevDoc = doc;
+      const res = await invoke<ReplaceResult>("replace_all_cmd", {
+        doc: null,
+        needle: searchQuery,
+        replacement: replaceText,
+        caseSensitive,
+      });
+      if (res.replaced_count > 0) {
+        setUndoStack((prev) => pushBoundedUndo(prev, { kind: "snapshot", doc: prevDoc }));
+        setRedoStack([]);
+        setDirty(true);
+      }
+      setDoc(res.bundle.document);
+      setLayout(res.bundle.layout);
+      setStatusMessage(`Replaced ${res.replaced_count} occurrence(s) of "${searchQuery}".`);
+    } catch (err) {
+      setStatusMessage(`Replace All failed: ${String(err)}`);
+    }
   };
 
   // Global keyboard shortcuts (Ctrl+S, Ctrl+E, Ctrl+Z, Ctrl+Y, Ctrl+F, Ctrl+H, Ctrl+T/W/Tab, F11)
@@ -1391,63 +1416,81 @@ export const App: React.FC = () => {
 
   const handleReorderScene = async (fromOrd: number, toOrd: number) => {
     if (!doc) return;
-    await flushPendingDelta();
-    setUndoStack((prev) => pushBoundedUndo(prev, { kind: "snapshot", doc }));
-    setRedoStack([]);
-    const res = await invoke<ReorderResult>("reorder_scene_cmd", {
-      doc: null,
-      fromSceneOrd: fromOrd,
-      toSceneOrd: toOrd,
-    });
-    setDoc(res.bundle.document);
-    setLayout(res.bundle.layout);
-    setDirty(true);
-    if (res.new_block_index !== null) {
-      setSelectedBlockIndex(res.new_block_index);
+    try {
+      await flushPendingDelta();
+      const prevDoc = doc;
+      const res = await invoke<ReorderResult>("reorder_scene_cmd", {
+        doc: null,
+        fromSceneOrd: fromOrd,
+        toSceneOrd: toOrd,
+      });
+      setUndoStack((prev) => pushBoundedUndo(prev, { kind: "snapshot", doc: prevDoc }));
+      setRedoStack([]);
+      setDoc(res.bundle.document);
+      setLayout(res.bundle.layout);
+      setDirty(true);
+      if (res.new_block_index !== null) {
+        setSelectedBlockIndex(res.new_block_index);
+      }
+      setStatusMessage(`Moved scene #${fromOrd + 1} → #${toOrd + 1}.`);
+    } catch (err) {
+      setStatusMessage(`Reorder scene failed: ${String(err)}`);
     }
-    setStatusMessage(`Moved scene #${fromOrd + 1} → #${toOrd + 1}.`);
   };
 
   const handleToggleOmitScene = async (blockIndex: number) => {
     if (!doc) return;
-    await flushPendingDelta();
-    setUndoStack((prev) => pushBoundedUndo(prev, { kind: "snapshot", doc }));
-    setRedoStack([]);
-    const bundle = await invoke<DocumentBundle>("toggle_omit_scene_cmd", {
-      doc: null,
-      blockIndex,
-    });
-    setDoc(bundle.document);
-    setLayout(bundle.layout);
-    setDirty(true);
+    try {
+      await flushPendingDelta();
+      const prevDoc = doc;
+      const bundle = await invoke<DocumentBundle>("toggle_omit_scene_cmd", {
+        doc: null,
+        blockIndex,
+      });
+      setUndoStack((prev) => pushBoundedUndo(prev, { kind: "snapshot", doc: prevDoc }));
+      setRedoStack([]);
+      setDoc(bundle.document);
+      setLayout(bundle.layout);
+      setDirty(true);
+    } catch (err) {
+      setStatusMessage(`Toggle omit scene failed: ${String(err)}`);
+    }
   };
 
   const handleToggleLockPages = async () => {
     if (!doc) return;
-    await flushPendingDelta();
-    const nextLock = !doc.locked_pages.pages_locked;
-    const bundle = await invoke<DocumentBundle>("toggle_lock_pages", {
-      doc: null,
-      lock: nextLock,
-    });
-    setDoc(bundle.document);
-    setLayout(bundle.layout);
-    setDirty(true);
-    setStatusMessage(
-      nextLock
-        ? "Pages LOCKED — overflows will generate A-Pages (e.g. 42A) without shifting Page 43."
-        : "Pages UNLOCKED — dynamic pagination restored."
-    );
+    try {
+      await flushPendingDelta();
+      const nextLock = !doc.locked_pages.pages_locked;
+      const bundle = await invoke<DocumentBundle>("toggle_lock_pages", {
+        doc: null,
+        lock: nextLock,
+      });
+      setDoc(bundle.document);
+      setLayout(bundle.layout);
+      setDirty(true);
+      setStatusMessage(
+        nextLock
+          ? "Pages LOCKED — overflows will generate A-Pages (e.g. 42A) without shifting Page 43."
+          : "Pages UNLOCKED — dynamic pagination restored."
+      );
+    } catch (err) {
+      setStatusMessage(`Toggle lock pages failed: ${String(err)}`);
+    }
   };
 
   const handleLockScenes = async () => {
     if (!doc) return;
-    await flushPendingDelta();
-    const bundle = await invoke<DocumentBundle>("lock_scene_numbers", { doc: null });
-    setDoc(bundle.document);
-    setLayout(bundle.layout);
-    setDirty(true);
-    setStatusMessage("Scene numbers numbered & locked.");
+    try {
+      await flushPendingDelta();
+      const bundle = await invoke<DocumentBundle>("lock_scene_numbers", { doc: null });
+      setDoc(bundle.document);
+      setLayout(bundle.layout);
+      setDirty(true);
+      setStatusMessage("Scene numbers numbered & locked.");
+    } catch (err) {
+      setStatusMessage(`Lock scene numbers failed: ${String(err)}`);
+    }
   };
 
   const handleToggleRevisionMode = () => {
@@ -1469,9 +1512,13 @@ export const App: React.FC = () => {
 
   const handleOpenReports = async () => {
     if (!doc) return;
-    await flushPendingDelta();
-    const rep = await invoke<ProductionReports>("get_reports", { doc: null });
-    setReports(rep);
+    try {
+      await flushPendingDelta();
+      const rep = await invoke<ProductionReports>("get_reports", { doc: null });
+      setReports(rep);
+    } catch (err) {
+      setStatusMessage(`Reports failed: ${String(err)}`);
+    }
   };
 
   const handleExportReportCsv = async (
@@ -1929,31 +1976,41 @@ export const App: React.FC = () => {
 
   const handleMergeDualDialogue = async (blockIndex: number) => {
     if (!doc) return;
-    await flushPendingDelta();
-    setUndoStack((prev) => pushBoundedUndo(prev, { kind: "snapshot", doc }));
-    setRedoStack([]);
-    const res = await invoke<ReorderResult>("merge_dual_dialogue_cmd", { doc: null, blockIndex });
-    if (res.new_block_index !== null) {
-      applyBundle(res.bundle);
-      setSelectedBlockIndex(res.new_block_index);
-      setDirty(true);
-      setStatusMessage("Merged two adjacent dialogue blocks into Dual Dialogue.");
-    } else {
-      setStatusMessage("Place cursor on a dialogue block followed immediately by another speaker.");
+    try {
+      await flushPendingDelta();
+      const prevDoc = doc;
+      const res = await invoke<ReorderResult>("merge_dual_dialogue_cmd", { doc: null, blockIndex });
+      if (res.new_block_index !== null) {
+        setUndoStack((prev) => pushBoundedUndo(prev, { kind: "snapshot", doc: prevDoc }));
+        setRedoStack([]);
+        applyBundle(res.bundle);
+        setSelectedBlockIndex(res.new_block_index);
+        setDirty(true);
+        setStatusMessage("Merged two adjacent dialogue blocks into Dual Dialogue.");
+      } else {
+        setStatusMessage("Place cursor on a dialogue block followed immediately by another speaker.");
+      }
+    } catch (err) {
+      setStatusMessage(`Merge Dual Dialogue failed: ${String(err)}`);
     }
   };
 
   const handleSplitDualDialogue = async (blockIndex: number) => {
     if (!doc) return;
-    await flushPendingDelta();
-    setUndoStack((prev) => pushBoundedUndo(prev, { kind: "snapshot", doc }));
-    setRedoStack([]);
-    const res = await invoke<ReorderResult>("split_dual_dialogue_cmd", { doc: null, blockIndex });
-    if (res.new_block_index !== null) {
-      applyBundle(res.bundle);
-      setSelectedBlockIndex(res.new_block_index);
-      setDirty(true);
-      setStatusMessage("Split Dual Dialogue back into sequential dialogue.");
+    try {
+      await flushPendingDelta();
+      const prevDoc = doc;
+      const res = await invoke<ReorderResult>("split_dual_dialogue_cmd", { doc: null, blockIndex });
+      if (res.new_block_index !== null) {
+        setUndoStack((prev) => pushBoundedUndo(prev, { kind: "snapshot", doc: prevDoc }));
+        setRedoStack([]);
+        applyBundle(res.bundle);
+        setSelectedBlockIndex(res.new_block_index);
+        setDirty(true);
+        setStatusMessage("Split Dual Dialogue back into sequential dialogue.");
+      }
+    } catch (err) {
+      setStatusMessage(`Split Dual Dialogue failed: ${String(err)}`);
     }
   };
 
@@ -1963,37 +2020,51 @@ export const App: React.FC = () => {
     alsoInBody: boolean
   ) => {
     if (!doc) return;
-    await flushPendingDelta();
-    setUndoStack((prev) => pushBoundedUndo(prev, { kind: "snapshot", doc }));
-    setRedoStack([]);
-    const res = await invoke<ReplaceResult>("rename_character_cmd", {
-      doc: null,
-      oldName,
-      newName,
-      alsoInBody,
-    });
-    applyBundle(res.bundle);
-    if (res.replaced_count > 0) setDirty(true);
-    setStatusMessage(
-      `SmartType: renamed "${oldName}" -> "${newName.toUpperCase()}" (${res.replaced_count} updates).`
-    );
+    try {
+      await flushPendingDelta();
+      const prevDoc = doc;
+      const res = await invoke<ReplaceResult>("rename_character_cmd", {
+        doc: null,
+        oldName,
+        newName,
+        alsoInBody,
+      });
+      if (res.replaced_count > 0) {
+        setUndoStack((prev) => pushBoundedUndo(prev, { kind: "snapshot", doc: prevDoc }));
+        setRedoStack([]);
+        setDirty(true);
+      }
+      applyBundle(res.bundle);
+      setStatusMessage(
+        `SmartType: renamed "${oldName}" -> "${newName.toUpperCase()}" (${res.replaced_count} updates).`
+      );
+    } catch (err) {
+      setStatusMessage(`Rename character failed: ${String(err)}`);
+    }
   };
 
   const handleRenameLocation = async (oldLoc: string, newLoc: string) => {
     if (!doc) return;
-    await flushPendingDelta();
-    setUndoStack((prev) => pushBoundedUndo(prev, { kind: "snapshot", doc }));
-    setRedoStack([]);
-    const res = await invoke<ReplaceResult>("rename_location_cmd", {
-      doc: null,
-      oldLoc,
-      newLoc,
-    });
-    applyBundle(res.bundle);
-    if (res.replaced_count > 0) setDirty(true);
-    setStatusMessage(
-      `SmartType: renamed location "${oldLoc}" -> "${newLoc.toUpperCase()}" (${res.replaced_count} scenes).`
-    );
+    try {
+      await flushPendingDelta();
+      const prevDoc = doc;
+      const res = await invoke<ReplaceResult>("rename_location_cmd", {
+        doc: null,
+        oldLoc,
+        newLoc,
+      });
+      if (res.replaced_count > 0) {
+        setUndoStack((prev) => pushBoundedUndo(prev, { kind: "snapshot", doc: prevDoc }));
+        setRedoStack([]);
+        setDirty(true);
+      }
+      applyBundle(res.bundle);
+      setStatusMessage(
+        `SmartType: renamed location "${oldLoc}" -> "${newLoc.toUpperCase()}" (${res.replaced_count} scenes).`
+      );
+    } catch (err) {
+      setStatusMessage(`Rename location failed: ${String(err)}`);
+    }
   };
 
   const handleDeleteTextRange = async (
@@ -2003,25 +2074,30 @@ export const App: React.FC = () => {
     endOffset: number
   ) => {
     if (!doc) return;
-    await flushPendingDelta();
-    setUndoStack((prev) => pushBoundedUndo(prev, { kind: "snapshot", doc }));
-    setRedoStack([]);
-    const res = await invoke<ReorderResult>("delete_text_range_cmd", {
-      doc: null,
-      startBlock,
-      startOffset,
-      endBlock,
-      endOffset,
-    });
-    applyBundle(res.bundle);
-    setDirty(true);
-    if (res.new_block_index !== null) {
-      setSelectedBlockIndex(res.new_block_index);
-      setFocusCaretSignal({
-        blockIndex: res.new_block_index,
-        caretPos: startOffset,
-        nonce: Date.now(),
+    try {
+      await flushPendingDelta();
+      const prevDoc = doc;
+      const res = await invoke<ReorderResult>("delete_text_range_cmd", {
+        doc: null,
+        startBlock,
+        startOffset,
+        endBlock,
+        endOffset,
       });
+      setUndoStack((prev) => pushBoundedUndo(prev, { kind: "snapshot", doc: prevDoc }));
+      setRedoStack([]);
+      applyBundle(res.bundle);
+      setDirty(true);
+      if (res.new_block_index !== null) {
+        setSelectedBlockIndex(res.new_block_index);
+        setFocusCaretSignal({
+          blockIndex: res.new_block_index,
+          caretPos: startOffset,
+          nonce: Date.now(),
+        });
+      }
+    } catch (err) {
+      setStatusMessage(`Delete range failed: ${String(err)}`);
     }
   };
 
@@ -2064,13 +2140,18 @@ export const App: React.FC = () => {
 
   const handleClearRevisions = async () => {
     if (!doc) return;
-    await flushPendingDelta();
-    setUndoStack((prev) => pushBoundedUndo(prev, { kind: "snapshot", doc }));
-    setRedoStack([]);
-    const bundle = await invoke<DocumentBundle>("clear_revisions_cmd", { doc: null });
-    applyBundle(bundle);
-    setDirty(true);
-    setStatusMessage("Cleared all revision marks.");
+    try {
+      await flushPendingDelta();
+      const prevDoc = doc;
+      const bundle = await invoke<DocumentBundle>("clear_revisions_cmd", { doc: null });
+      setUndoStack((prev) => pushBoundedUndo(prev, { kind: "snapshot", doc: prevDoc }));
+      setRedoStack([]);
+      applyBundle(bundle);
+      setDirty(true);
+      setStatusMessage("Cleared all revision marks.");
+    } catch (err) {
+      setStatusMessage(`Clear revisions failed: ${String(err)}`);
+    }
   };
 
   const handleOpenBackups = async () => {
@@ -2160,6 +2241,128 @@ export const App: React.FC = () => {
     return Array.from(s).sort();
   }, [doc, showPdfModal]);
 
+  const { revisedPageCount, revisionPageCounts } = useMemo(() => {
+    if (!layout) {
+      return { revisedPageCount: 0, revisionPageCounts: {} as Record<number, number> };
+    }
+    let revTotal = 0;
+    const counts: Record<number, number> = {};
+    for (const pg of layout.pages) {
+      if (pg.has_revisions) revTotal += 1;
+      for (const rid of pg.revision_ids ?? []) {
+        counts[rid] = (counts[rid] ?? 0) + 1;
+      }
+    }
+    return { revisedPageCount: revTotal, revisionPageCounts: counts };
+  }, [layout]);
+
+  const paletteCommands: PaletteCommand[] = useMemo(() => {
+    if (!showCommandPalette) return [];
+    return [
+      { id: "new", label: t(language, "newScript") + " (Templates)", run: handleNew },
+      {
+        id: "switchtpl",
+        label:
+          language === "it"
+            ? "Cambia Modello di Formattazione (Film / TV Drama / Sitcom / Teatro...)"
+            : "Switch Format Template (Feature / 1-Hour TV Drama / Sitcom / Stageplay...)",
+        run: () => setTemplateModalMode("apply"),
+      },
+      {
+        id: "newtab",
+        label: language === "it" ? "Nuova Scheda Copione" : "New Script Tab",
+        shortcut: "Ctrl+T",
+        run: handleNewTab,
+      },
+      {
+        id: "opennewtab",
+        label: language === "it" ? "Apri Copione in Nuova Scheda..." : "Open Screenplay in New Tab...",
+        run: handleOpenInNewTab,
+      },
+      {
+        id: "open",
+        label: t(language, "open") + " (.fdx / .fdr / .docx / .rtf / .pdf / .fountain)",
+        run: handleOpenFdx,
+      },
+      { id: "save", label: t(language, "save"), shortcut: "Ctrl+S", run: () => handleSaveFdx(false) },
+      { id: "saveas", label: t(language, "saveAs"), shortcut: "Ctrl+Shift+S", run: () => handleSaveFdx(true) },
+      { id: "pdf", label: t(language, "exportPdf"), shortcut: "Ctrl+E", run: handleExportPdf },
+      {
+        id: "docx",
+        label: language === "it" ? "Esporta Word (.docx)" : "Export Word (.docx)",
+        run: handleExportDocx,
+      },
+      { id: "print", label: t(language, "print"), shortcut: "Ctrl+P", run: handlePrint },
+      {
+        id: "compare",
+        label:
+          language === "it"
+            ? "Diff Visivo tra Bozze (Track Changes)"
+            : "Visual Script Diff (Track Changes)",
+        run: handleCompareDraft,
+      },
+      { id: "revmanager", label: language === "it" ? "Gestione Revision Set & Colori" : "Revision Set Manager", run: () => setShowRevisionModal(true) },
+      { id: "clearrev", label: t(language, "clearRevs"), run: handleClearRevisions },
+      { id: "breakdown", label: language === "it" ? "Tagging & Spoglio di Produzione" : "Tagging & Script Breakdown", run: () => setInspectorTab("breakdown") },
+      { id: "bdcsv", label: "Export Breakdown CSV (StudioBinder)", run: () => handleExportBreakdown("csv") },
+      { id: "bdsex", label: "Export Breakdown .sex (Movie Magic)", run: () => handleExportBreakdown("sex") },
+      {
+        id: "split",
+        label: language === "it" ? "Vista Divisa (Split View)" : "Toggle Split View",
+        run: () =>
+          setSplitMode((m) =>
+            m === "none" ? "script" : m === "script" ? "beats" : m === "beats" ? "cards" : "none"
+          ),
+      },
+      { id: "title", label: t(language, "titlePage"), run: () => setShowTitleModal(true) },
+      { id: "layout", label: t(language, "pageLayout"), run: () => setShowLayoutModal(true) },
+      {
+        id: "elements",
+        label:
+          language === "it"
+            ? "Formato → Elementi (Margini & Stili)"
+            : "Format → Elements (Margins & Styles)",
+        run: () => setShowElementSettingsModal(true),
+      },
+      {
+        id: "hf",
+        label: language === "it" ? "Header & Footer dinamici" : "Dynamic Header & Footer Editor",
+        run: () => setShowHeaderFooterModal(true),
+      },
+      {
+        id: "spell",
+        label:
+          language === "it"
+            ? "Controllo Ortografico & Dizionario"
+            : "Spellcheck & Custom Dictionary",
+        run: () => setShowSpellcheckModal(true),
+      },
+      { id: "reports", label: t(language, "reports"), run: handleOpenReports },
+      { id: "smarttype", label: "SmartType Manager (Cast / Locations)", run: () => setShowSmartTypeModal(true) },
+      { id: "calib", label: t(language, "calibration"), run: () => setShowCalibration(true) },
+      { id: "backups", label: t(language, "backups"), run: handleOpenBackups },
+      { id: "cards", label: `${t(language, "scriptView")} / ${t(language, "cardsView")}`, run: () => setViewMode((v) => (v === "script" ? "cards" : "script")) },
+      { id: "focus", label: t(language, "focus"), shortcut: "F11", run: () => setFocusMode((f) => !f) },
+      { id: "typewriter", label: t(language, "typewriter"), run: () => setTypewriterMode((v) => !v) },
+      {
+        id: "uitheme",
+        label:
+          uiTheme === "dark"
+            ? language === "it"
+              ? "Tema Chiaro (Light Mode)"
+              : "Switch to Light Mode"
+            : language === "it"
+            ? "Tema Scuro (Dark Mode)"
+            : "Switch to Dark Mode",
+        run: () => setUiTheme((u) => (u === "dark" ? "light" : "dark")),
+      },
+      { id: "theme", label: `Paper Theme (${paperTheme})`, run: cyclePaperTheme },
+      { id: "lang", label: `Language: ${language.toUpperCase()} -> ${language === "it" ? "EN" : "IT"}`, run: () => setLanguage((l) => (l === "it" ? "en" : "it")) },
+    ];
+    // Rebuilt lazily only when Command Palette is open
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showCommandPalette, language, uiTheme, paperTheme]);
+
   if (!doc || !layout) {
     return (
       <div className="app-shell" style={{ alignItems: "center", justifyContent: "center" }}>
@@ -2169,103 +2372,6 @@ export const App: React.FC = () => {
   }
 
   const sessionDelta = currentWords - (initialWordsRef.current ?? currentWords);
-  const revisedPageCount = layout.pages.filter((p) => p.has_revisions).length;
-  const revisionPageCounts: Record<number, number> = {};
-  for (const pg of layout.pages) {
-    for (const rid of pg.revision_ids ?? []) {
-      revisionPageCounts[rid] = (revisionPageCounts[rid] ?? 0) + 1;
-    }
-  }
-
-  const paletteCommands: PaletteCommand[] = [
-    { id: "new", label: t(language, "newScript") + " (Templates)", run: handleNew },
-    {
-      id: "newtab",
-      label: language === "it" ? "Nuova Scheda Copione" : "New Script Tab",
-      shortcut: "Ctrl+T",
-      run: handleNewTab,
-    },
-    {
-      id: "opennewtab",
-      label: language === "it" ? "Apri Copione in Nuova Scheda..." : "Open Screenplay in New Tab...",
-      run: handleOpenInNewTab,
-    },
-    { id: "open", label: t(language, "open") + " (.fdx / .docx / .rtf / .pdf / .fountain)", run: handleOpenFdx },
-    { id: "save", label: t(language, "save"), shortcut: "Ctrl+S", run: () => handleSaveFdx(false) },
-    { id: "saveas", label: t(language, "saveAs"), shortcut: "Ctrl+Shift+S", run: () => handleSaveFdx(true) },
-    { id: "pdf", label: t(language, "exportPdf"), shortcut: "Ctrl+E", run: handleExportPdf },
-    {
-      id: "docx",
-      label: language === "it" ? "Esporta Word (.docx)" : "Export Word (.docx)",
-      run: handleExportDocx,
-    },
-    { id: "print", label: t(language, "print"), shortcut: "Ctrl+P", run: handlePrint },
-    {
-      id: "compare",
-      label:
-        language === "it"
-          ? "Diff Visivo tra Bozze (Track Changes)"
-          : "Visual Script Diff (Track Changes)",
-      run: handleCompareDraft,
-    },
-    { id: "revmanager", label: language === "it" ? "Gestione Revision Set & Colori" : "Revision Set Manager", run: () => setShowRevisionModal(true) },
-    { id: "clearrev", label: t(language, "clearRevs"), run: handleClearRevisions },
-    { id: "breakdown", label: language === "it" ? "Tagging & Spoglio di Produzione" : "Tagging & Script Breakdown", run: () => setInspectorTab("breakdown") },
-    { id: "bdcsv", label: "Export Breakdown CSV (StudioBinder)", run: () => handleExportBreakdown("csv") },
-    { id: "bdsex", label: "Export Breakdown .sex (Movie Magic)", run: () => handleExportBreakdown("sex") },
-    {
-      id: "split",
-      label: language === "it" ? "Vista Divisa (Split View)" : "Toggle Split View",
-      run: () =>
-        setSplitMode((m) =>
-          m === "none" ? "script" : m === "script" ? "beats" : m === "beats" ? "cards" : "none"
-        ),
-    },
-    { id: "title", label: t(language, "titlePage"), run: () => setShowTitleModal(true) },
-    { id: "layout", label: t(language, "pageLayout"), run: () => setShowLayoutModal(true) },
-    {
-      id: "elements",
-      label:
-        language === "it"
-          ? "Formato → Elementi (Margini & Stili)"
-          : "Format → Elements (Margins & Styles)",
-      run: () => setShowElementSettingsModal(true),
-    },
-    {
-      id: "hf",
-      label: language === "it" ? "Header & Footer dinamici" : "Dynamic Header & Footer Editor",
-      run: () => setShowHeaderFooterModal(true),
-    },
-    {
-      id: "spell",
-      label:
-        language === "it"
-          ? "Controllo Ortografico & Dizionario"
-          : "Spellcheck & Custom Dictionary",
-      run: () => setShowSpellcheckModal(true),
-    },
-    { id: "reports", label: t(language, "reports"), run: handleOpenReports },
-    { id: "smarttype", label: "SmartType Manager (Cast / Locations)", run: () => setShowSmartTypeModal(true) },
-    { id: "calib", label: t(language, "calibration"), run: () => setShowCalibration(true) },
-    { id: "backups", label: t(language, "backups"), run: handleOpenBackups },
-    { id: "cards", label: `${t(language, "scriptView")} / ${t(language, "cardsView")}`, run: () => setViewMode((v) => (v === "script" ? "cards" : "script")) },
-    { id: "focus", label: t(language, "focus"), shortcut: "F11", run: () => setFocusMode((f) => !f) },
-    { id: "typewriter", label: t(language, "typewriter"), run: () => setTypewriterMode((v) => !v) },
-    {
-      id: "uitheme",
-      label:
-        uiTheme === "dark"
-          ? language === "it"
-            ? "Tema Chiaro (Light Mode)"
-            : "Switch to Light Mode"
-          : language === "it"
-          ? "Tema Scuro (Dark Mode)"
-          : "Switch to Dark Mode",
-      run: () => setUiTheme((u) => (u === "dark" ? "light" : "dark")),
-    },
-    { id: "theme", label: `Paper Theme (${paperTheme})`, run: cyclePaperTheme },
-    { id: "lang", label: `Language: ${language.toUpperCase()} -> ${language === "it" ? "EN" : "IT"}`, run: () => setLanguage((l) => (l === "it" ? "en" : "it")) },
-  ];
 
   return (
     <div className={`app-shell ${focusMode ? "focus-mode" : ""}`} data-theme={uiTheme}>

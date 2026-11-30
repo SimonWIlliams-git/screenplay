@@ -1,5 +1,5 @@
 ﻿import React, { useState } from "react";
-import { Alignment, DocumentModel, ElementSetting, ElementType, FontProfile, HeaderAndFooter, LineSpacingMode, PaperSizePreset, STANDARD_ELEMENTS, UiLanguage, elementLabel } from "../../types";
+import { Alignment, DocumentModel, ElementSetting, ElementType, FontProfile, HeaderAndFooter, LineSpacingMode, PaperSizePreset, STANDARD_ELEMENTS, UiLanguage, elementLabel, elementTypeEquals, elementTypeKey } from "../../types";
 import { t } from "../../i18n";
 
 export const TitlePageModal: React.FC<{
@@ -727,12 +727,22 @@ export const ElementSettingsModal: React.FC<{
     doc.element_settings.map((s) => ({ ...s, style: { ...s.style } }))
   );
 
+  const elementItems: { key: ElementType; shortcut: string }[] = [
+    ...STANDARD_ELEMENTS.map((el) => ({ key: el.key, shortcut: el.shortcut })),
+    ...draftSettings
+      .filter((s) => typeof s.element_type !== "string")
+      .map((s) => ({ key: s.element_type, shortcut: "Custom" })),
+  ];
+
   const active =
-    draftSettings.find((s) => s.element_type === selectedKey) ?? draftSettings[0];
+    draftSettings.find((s) => elementTypeEquals(s.element_type, selectedKey)) ??
+    draftSettings[0];
 
   const patchActive = (patch: Partial<ElementSetting>) => {
     setDraftSettings((prev) =>
-      prev.map((s) => (s.element_type === active.element_type ? { ...s, ...patch } : s))
+      prev.map((s) =>
+        elementTypeEquals(s.element_type, active.element_type) ? { ...s, ...patch } : s
+      )
     );
   };
 
@@ -776,10 +786,10 @@ export const ElementSettingsModal: React.FC<{
         <div className="modal-body">
           <div style={{ display: "grid", gridTemplateColumns: "185px 1fr", gap: 16 }}>
             <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-              {STANDARD_ELEMENTS.map((el) => (
+              {elementItems.map((el) => (
                 <button
-                  key={String(el.key)}
-                  className={`btn ${selectedKey === el.key ? "active" : ""}`}
+                  key={elementTypeKey(el.key)}
+                  className={`btn ${elementTypeEquals(selectedKey, el.key) ? "active" : ""}`}
                   style={{ justifyContent: "space-between", width: "100%" }}
                   onClick={() => setSelectedKey(el.key)}
                 >

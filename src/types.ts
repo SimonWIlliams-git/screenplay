@@ -525,6 +525,29 @@ export function elementLabel(el: ElementType): string {
   return el.Custom;
 }
 
+export function elementTypeKey(el: ElementType): string {
+  return typeof el === "string" ? el : `Custom:${el.Custom}`;
+}
+
+export function parseElementTypeKey(key: string): ElementType {
+  if (key.startsWith("Custom:")) {
+    return { Custom: key.slice(7) };
+  }
+  return key as ElementType;
+}
+
+export function elementTypeEquals(a: ElementType, b: ElementType): boolean {
+  return elementTypeKey(a) === elementTypeKey(b);
+}
+
+export function getElementSetting(
+  doc: DocumentModel,
+  el: ElementType
+): ElementSetting | undefined {
+  const key = elementTypeKey(el);
+  return doc.element_settings.find((s) => elementTypeKey(s.element_type) === key);
+}
+
 export function paragraphPlainText(p: Paragraph): string {
   return p.runs.map((r) => r.text).join("");
 }
@@ -548,6 +571,13 @@ export function resolveBlockIndex(
 }
 
 export function nextElementOnEnter(el: ElementType): ElementType {
+  if (typeof el !== "string") {
+    const lower = el.Custom.toLowerCase();
+    if (lower.includes("new act") || lower.includes("act")) {
+      return "SceneHeading";
+    }
+    return "Action";
+  }
   switch (el) {
     case "SceneHeading":
       return "Action";

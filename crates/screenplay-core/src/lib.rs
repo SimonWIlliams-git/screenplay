@@ -1441,4 +1441,76 @@ ET\n",
         let doc3 = crate::fdr_import::import_fdr(&fd7_u16).expect("import UTF-16LE FD7!");
         assert_eq!(doc3.blocks.len(), 7);
     }
+
+    #[test]
+    fn element_spacing_double_spaced_sitcom_dialogue_is_honored() {
+        let mut doc = Document::new_from_template("sitcom");
+        // Append a multi-line Dialogue block (Sitcom sets Dialogue spacing = 2.0)
+        doc.blocks.push(ContentBlock::Paragraph(Paragraph::new(
+            ElementType::Character,
+            "JERRY",
+        )));
+        doc.blocks.push(ContentBlock::Paragraph(Paragraph::new(
+            ElementType::Dialogue,
+            "This is a multi-line sitcom dialogue block that wraps across at least three lines so we can verify double spacing in y_pt coordinates.",
+        )));
+
+        let layout = paginate(&doc);
+        let lh = layout.line_height_pt;
+        let dial_lines: Vec<&crate::paginator::PositionedLine> = layout
+            .pages
+            .iter()
+            .flat_map(|p| p.lines.iter())
+            .filter(|l| {
+                l.kind == crate::paginator::LineKind::Content
+                    && l.element_type == ElementType::Dialogue
+                    && l.text.contains("multi-line")
+                    || (l.kind == crate::paginator::LineKind::Content
+                        && l.element_type == ElementType::Dialogue
+                        && l.block_index == doc.blocks.len() - 1)
+            })
+            .collect();
+
+        assert!(
+            dial_lines.len() >= 3,
+            "expected >= 3 wrapped lines, got {}",
+            dial_lines.len()
+        );
+        let delta_01 = dial_lines[1].y_pt - dial_lines[0].y_pt;
+        let delta_12 = dial_lines[2].y_pt - dial_lines[1].y_pt;
+        assert!(
+            (delta_01 - 2.0 * lh).abs() < 0.01,
+            "expected double-spaced stride {:.2}, got {:.2}",
+            2.0 * lh,
+            delta_01
+        );
+        assert!(
+            (delta_12 - 2.0 * lh).abs() < 0.01,
+            "expected double-spaced stride {:.2}, got {:.2}",
+            2.0 * lh,
+            delta_12
+        );
+
+        // Switching to 1-Hour TV Drama (single-spaced Dialogue) must collapse back to 1.0 * lh
+        doc.apply_format_template("tv_drama_1hr");
+        let drama_layout = paginate(&doc);
+        let drama_lh = drama_layout.line_height_pt;
+        let drama_lines: Vec<&crate::paginator::PositionedLine> = drama_layout
+            .pages
+            .iter()
+            .flat_map(|p| p.lines.iter())
+            .filter(|l| {
+                l.kind == crate::paginator::LineKind::Content
+                    && l.block_index == doc.blocks.len() - 1
+            })
+            .collect();
+        assert!(drama_lines.len() >= 3);
+        let drama_delta = drama_lines[1].y_pt - drama_lines[0].y_pt;
+        assert!(
+            (drama_delta - drama_lh).abs() < 0.01,
+            "expected single-spaced stride {:.2}, got {:.2}",
+            drama_lh,
+            drama_delta
+        );
+    }
 }

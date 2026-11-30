@@ -5,6 +5,8 @@ import {
   SpellIssue,
   UiLanguage,
   elementLabel,
+  elementTypeEquals,
+  elementTypeKey,
   paragraphPlainText,
 } from "../types";
 
@@ -232,10 +234,15 @@ export const ScriptContextMenu: React.FC<ScriptContextMenuProps> = ({
             <u>{language === "it" ? "Sottolineato" : "Underline"}</u> (Ctrl+U)
           </button>
           <div className="ctx-sep" />
-          {CONTEXT_ELEMENTS.map((et) => (
+          {[
+            ...CONTEXT_ELEMENTS,
+            ...doc.element_settings
+              .map((es) => es.element_type)
+              .filter((et) => typeof et !== "string"),
+          ].map((et) => (
             <button
-              key={String(et)}
-              className={`ctx-item ${para.element_type === et ? "active" : ""}`}
+              key={elementTypeKey(et)}
+              className={`ctx-item ${elementTypeEquals(para.element_type, et) ? "active" : ""}`}
               onClick={() => {
                 onChangeParagraphType(contextMenu.blockIndex, et);
                 onClose();

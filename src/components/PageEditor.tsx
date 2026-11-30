@@ -11,9 +11,12 @@ import {
   SpellIssue,
   UiLanguage,
   elementLabel,
+  elementTypeKey,
+  getElementSetting,
   nextElementOnEnter,
   nextElementOnTab,
   paragraphPlainText,
+  parseElementTypeKey,
   resolveBlockIndex,
 } from "../types";
 import { t } from "../i18n";
@@ -703,6 +706,39 @@ export const PageEditor: React.FC<PageEditorProps> = ({
   const activeParagraph: Paragraph | null =
     activeBlock?.kind === "Paragraph" ? activeBlock.data : null;
   const activeText = activeParagraph ? paragraphPlainText(activeParagraph) : "";
+  const activeElementSetting = useMemo(
+    () => (activeParagraph ? getElementSetting(doc, activeParagraph.element_type) : undefined),
+    [doc, activeParagraph]
+  );
+  const activeSpacing = Math.max(1, Math.min(3, activeElementSetting?.spacing ?? 1));
+  const activeIsAllCaps = activeParagraph
+    ? Boolean(activeElementSetting?.style.all_caps) ||
+      isAllCapsElement(activeParagraph.element_type)
+    : false;
+  const availableElementOptions = useMemo(() => {
+    const seen = new Set<string>(STANDARD_ELEMENTS.map((e) => elementTypeKey(e.key)));
+    const opts: { value: string; label: string }[] = STANDARD_ELEMENTS.map((el) => ({
+      value: elementTypeKey(el.key),
+      label: `${el.label} (${el.shortcut})`,
+    }));
+    for (const es of doc.element_settings) {
+      const k = elementTypeKey(es.element_type);
+      if (!seen.has(k)) {
+        seen.add(k);
+        opts.push({ value: k, label: `${elementLabel(es.element_type)} (Custom)` });
+      }
+    }
+    if (activeParagraph) {
+      const ak = elementTypeKey(activeParagraph.element_type);
+      if (!seen.has(ak)) {
+        opts.push({
+          value: ak,
+          label: `${elementLabel(activeParagraph.element_type)} (Custom)`,
+        });
+      }
+    }
+    return opts;
+  }, [doc.element_settings, activeParagraph]);
 
   // Reset SmartType popup state when switching blocks
   useEffect(() => {
@@ -770,12 +806,17 @@ export const PageEditor: React.FC<PageEditorProps> = ({
       const runEnd = runStart + run.text.length;
       globalPos = runEnd;
 
+      const elStyle = activeElementSetting?.style;
+      const isBold = Boolean(run.style.bold || elStyle?.bold);
+      const isItalic = Boolean(run.style.italic || elStyle?.italic);
+      const isUnderline = Boolean(run.style.underline || elStyle?.underline);
+      const isStrike = Boolean(run.style.strikethrough || elStyle?.strikethrough);
       const baseStyle: React.CSSProperties = {
-        fontWeight: run.style.bold ? 700 : 400,
-        fontStyle: run.style.italic ? "italic" : "normal",
+        fontWeight: isBold ? 700 : 400,
+        fontStyle: isItalic ? "italic" : "normal",
         textDecoration: [
-          run.style.underline ? "underline" : "",
-          run.style.strikethrough ? "line-through" : "",
+          isUnderline ? "underline" : "",
+          isStrike ? "line-through" : "",
         ]
           .filter(Boolean)
           .join(" "),
@@ -817,7 +858,7 @@ export const PageEditor: React.FC<PageEditorProps> = ({
       pieces.push("\u200b");
     }
     return pieces;
-  }, [activeParagraph, activeText, activeSpellIssues]);
+  }, [activeParagraph, activeText, activeSpellIssues, activeElementSetting]);
 
   // SmartType live suggestions
   const smartSuggestions = useMemo(() => {
@@ -1310,23 +1351,19 @@ export const PageEditor: React.FC<PageEditorProps> = ({
           <>
             <select
               className="select-control"
-              value={
-                typeof activeParagraph.element_type === "string"
-                  ? activeParagraph.element_type
-                  : "Action"
-              }
+              value={elementTypeKey(activeParagraph.element_type)}
               onChange={(e) => {
                 onChangeParagraphType(
                   selectedBlockIndex,
-                  e.target.value as ElementType
+                  parseElementTypeKey(e.target.value)
                 );
                 inlineRef.current?.focus();
               }}
               style={{ minWidth: 150 }}
             >
-              {STANDARD_ELEMENTS.map((el) => (
-                <option key={String(el.key)} value={String(el.key)}>
-                  {el.label} ({el.shortcut})
+              {availableElementOptions.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
                 </option>
               ))}
             </select>
@@ -1745,7 +1782,9 @@ export const PageEditor: React.FC<PageEditorProps> = ({
                     className="inline-editor-anchor"
                     style={{
                       left: activeAnchor.firstLine.x_pt * scale,
-                      top: activeAnchor.firstLine.y_pt * scale,
+                      top:
+                        activeAnchor.firstLine.y_pt * scale -
+                        ((activeSpacing - 1) * lineHeightPx) / 2,
                       width: Math.max(activeAnchor.firstLine.width_pt * scale, 120),
                       backgroundColor: activeAnchor.spansMultiplePages ? bg : undefined,
                       boxShadow: activeAnchor.spansMultiplePages
@@ -1760,11 +1799,9 @@ export const PageEditor: React.FC<PageEditorProps> = ({
                       aria-hidden="true"
                       style={{
                         fontSize: fontSizePx,
-                        lineHeight: `${lineHeightPx}px`,
-                        minHeight: `${Math.max(activeAnchor.lineCount, 1) * lineHeightPx + 2}px`,
-                        textTransform: isAllCapsElement(activeParagraph.element_type)
-                          ? "uppercase"
-                          : "none",
+                        lineHeight: `${lineHeightPx * activeSpacing}px`,
+                        minHeight: `${Math.max(activeAnchor.lineCount, 1) * lineHeightPx * activeSpacing + 2}px`,
+                        textTransform: activeIsAllCaps ? "uppercase" : "none",
                         textAlign:
                           activeAnchor.firstLine.alignment === "Right"
                             ? "right"
@@ -1813,11 +1850,10 @@ export const PageEditor: React.FC<PageEditorProps> = ({
                       spellCheck={false}
                       style={{
                         fontSize: fontSizePx,
-                        lineHeight: `${lineHeightPx}px`,
-                        height: `${Math.max(activeAnchor.lineCount, 1) * lineHeightPx + 2}px`,
-                        textTransform: isAllCapsElement(activeParagraph.element_type)
-                          ? "uppercase"
-                          : "none",
+                        lineHeight: `${lineHeightPx * activeSpacing}px`,
+                        height: `${Math.max(activeAnchor.lineCount, 1) * lineHeightPx * activeSpacing + 2}px`,
+                        fontWeight: activeElementSetting?.style.bold ? 700 : 400,
+                        textTransform: activeIsAllCaps ? "uppercase" : "none",
                         textAlign:
                           activeAnchor.firstLine.alignment === "Right"
                             ? "right"

@@ -42,6 +42,7 @@ pub struct TabCache {
     pub doc: Arc<Document>,
     pub layout: Arc<LayoutDocument>,
     pub wrap_cache: PaginationWrapCache,
+    pub dirty: bool,
 }
 
 pub struct AppRuntimeState {
@@ -381,11 +382,23 @@ fn active_tab_key(state: &State<'_, AppRuntimeState>) -> String {
         .unwrap_or_else(|_| "default".to_string())
 }
 
+fn sync_global_dirty_from_tabs(state: &State<'_, AppRuntimeState>) {
+    let any_dirty = state
+        .tabs
+        .lock()
+        .map(|tabs| tabs.values().any(|t| t.dirty))
+        .unwrap_or(false);
+    if let Ok(mut d) = state.dirty.lock() {
+        *d = any_dirty;
+    }
+}
+
 fn cache_doc_and_layout(
     state: &State<'_, AppRuntimeState>,
     doc: Arc<Document>,
     layout: Arc<LayoutDocument>,
     wrap_cache: PaginationWrapCache,
+    dirty: bool,
 ) {
     let key = active_tab_key(state);
     if let Ok(mut tabs) = state.tabs.lock() {
@@ -395,16 +408,19 @@ fn cache_doc_and_layout(
                 doc,
                 layout,
                 wrap_cache,
+                dirty,
             },
         );
     }
+    sync_global_dirty_from_tabs(state);
 }
 
-fn cache_doc_only(state: &State<'_, AppRuntimeState>, doc: Arc<Document>) {
+fn cache_doc_only(state: &State<'_, AppRuntimeState>, doc: Arc<Document>, dirty: bool) {
     let key = active_tab_key(state);
     if let Ok(mut tabs) = state.tabs.lock() {
         if let Some(tab) = tabs.get_mut(&key) {
             tab.doc = doc;
+            tab.dirty = dirty;
         } else {
             let mut wc = PaginationWrapCache::new();
             let layout = Arc::new(paginate_with_cache(&doc, &mut wc));
@@ -414,10 +430,22 @@ fn cache_doc_only(state: &State<'_, AppRuntimeState>, doc: Arc<Document>) {
                     doc,
                     layout,
                     wrap_cache: wc,
+                    dirty,
                 },
             );
         }
     }
+    sync_global_dirty_from_tabs(state);
+}
+
+fn set_active_tab_dirty(state: &State<'_, AppRuntimeState>, dirty: bool) {
+    let key = active_tab_key(state);
+    if let Ok(mut tabs) = state.tabs.lock() {
+        if let Some(tab) = tabs.get_mut(&key) {
+            tab.dirty = dirty;
+        }
+    }
+    sync_global_dirty_from_tabs(state);
 }
 
 fn resolve_doc_arc(
@@ -479,10 +507,7 @@ fn new_document(state: State<'_, AppRuntimeState>) -> DocumentBundle {
     let mut doc = Document::new_us_letter_screenplay();
     doc.refresh_smart_type();
     let (doc_arc, layout_arc, wc) = paginate_fresh_bundle(doc);
-    cache_doc_and_layout(&state, Arc::clone(&doc_arc), Arc::clone(&layout_arc), wc);
-    if let Ok(mut d) = state.dirty.lock() {
-        *d = false;
-    }
+    cache_doc_and_layout(&state, Arc::clone(&doc_arc), Arc::clone(&layout_arc), wc, false);
     DocumentBundle {
         document: doc_arc,
         layout: layout_arc,
@@ -501,7 +526,7 @@ fn paginate_document(mut doc: Document, state: State<'_, AppRuntimeState>) -> Do
         .unwrap_or_default();
     let layout = Arc::new(paginate_with_cache(&doc, &mut wc));
     let doc_arc = Arc::new(doc);
-    cache_doc_and_layout(&state, Arc::clone(&doc_arc), Arc::clone(&layout), wc);
+    cache_doc_and_layout(&state, Arc::clone(&doc_arc), Arc::clone(&layout), wc, true);
     DocumentBundle {
         document: doc_arc,
         layout,
@@ -548,6 +573,11 @@ fn update_paragraph_delta(
     let next_layout = paginate_with_cache(doc, &mut tab.wrap_cache);
     let delta = diff_layout(Some(tab.layout.as_ref()), &next_layout);
     tab.layout = Arc::new(next_layout);
+    tab.dirty = true;
+    drop(tabs);
+    if let Ok(mut d) = state.dirty.lock() {
+        *d = true;
+    }
     Ok(delta)
 }
 
@@ -559,10 +589,7 @@ fn new_document_from_template(
     let mut doc = Document::new_from_template(&template_id);
     doc.refresh_smart_type();
     let (doc_arc, layout_arc, wc) = paginate_fresh_bundle(doc);
-    cache_doc_and_layout(&state, Arc::clone(&doc_arc), Arc::clone(&layout_arc), wc);
-    if let Ok(mut d) = state.dirty.lock() {
-        *d = false;
-    }
+    cache_doc_and_layout(&state, Arc::clone(&doc_arc), Arc::clone(&layout_arc), wc, false);
     DocumentBundle {
         document: doc_arc,
         layout: layout_arc,
@@ -621,7 +648,10 @@ fn update_doc_meta(
         if let Some(tg) = tags {
             doc.tags = tg;
         }
+        tab.dirty = true;
     }
+    drop(tabs);
+    sync_global_dirty_from_tabs(&state);
     Ok(())
 }
 
@@ -640,8 +670,11 @@ fn set_scene_color_cmd(
                 .scene_properties
                 .get_or_insert_with(screenplay_core::model::SceneProperties::default);
             sp.color = color;
+            tab.dirty = true;
         }
     }
+    drop(tabs);
+    sync_global_dirty_from_tabs(&state);
     Ok(())
 }
 
@@ -659,8 +692,11 @@ fn set_paragraph_alternates_cmd(
         if let Some(ContentBlock::Paragraph(p)) = doc.blocks.get_mut(block_index) {
             p.alternates = alternates;
             p.active_alternate = active_alternate;
+            tab.dirty = true;
         }
     }
+    drop(tabs);
+    sync_global_dirty_from_tabs(&state);
     Ok(())
 }
 
@@ -719,6 +755,7 @@ fn close_cached_tab_cmd(tab_id: String, state: State<'_, AppRuntimeState>) {
     if let Ok(mut tabs) = state.tabs.lock() {
         tabs.remove(&tab_id);
     }
+    sync_global_dirty_from_tabs(&state);
 }
 
 #[tauri::command]
@@ -739,6 +776,7 @@ fn restore_cached_doc_cmd(
         Arc::new(doc),
         Arc::new(layout),
         PaginationWrapCache::new(),
+        any_dirty,
     );
     if let Ok(mut d) = state.dirty.lock() {
         *d = any_dirty;
@@ -790,7 +828,7 @@ async fn import_docx_file(
     .await
     .map_err(|e| format!("DOCX import task failed: {}", e))??;
 
-    cache_doc_and_layout(&state, Arc::clone(&doc_arc), Arc::clone(&layout_arc), wc);
+    cache_doc_and_layout(&state, Arc::clone(&doc_arc), Arc::clone(&layout_arc), wc, true);
     Ok(DocumentBundle {
         document: doc_arc,
         layout: layout_arc,
@@ -810,7 +848,7 @@ async fn import_rtf_file(
     .await
     .map_err(|e| format!("RTF import task failed: {}", e))??;
 
-    cache_doc_and_layout(&state, Arc::clone(&doc_arc), Arc::clone(&layout_arc), wc);
+    cache_doc_and_layout(&state, Arc::clone(&doc_arc), Arc::clone(&layout_arc), wc, true);
     Ok(DocumentBundle {
         document: doc_arc,
         layout: layout_arc,
@@ -830,10 +868,7 @@ async fn import_fdr_file(
     .await
     .map_err(|e| format!("FDR import task failed: {}", e))??;
 
-    cache_doc_and_layout(&state, Arc::clone(&doc_arc), Arc::clone(&layout_arc), wc);
-    if let Ok(mut d) = state.dirty.lock() {
-        *d = true;
-    }
+    cache_doc_and_layout(&state, Arc::clone(&doc_arc), Arc::clone(&layout_arc), wc, true);
     Ok(DocumentBundle {
         document: doc_arc,
         layout: layout_arc,
@@ -879,10 +914,7 @@ async fn import_pdf_file(
     .await
     .map_err(|e| format!("PDF import task failed: {}", e))??;
 
-    cache_doc_and_layout(&state, Arc::clone(&doc_arc), Arc::clone(&layout_arc), wc);
-    if let Ok(mut d) = state.dirty.lock() {
-        *d = true;
-    }
+    cache_doc_and_layout(&state, Arc::clone(&doc_arc), Arc::clone(&layout_arc), wc, true);
     Ok(DocumentBundle {
         document: doc_arc,
         layout: layout_arc,
@@ -905,10 +937,7 @@ async fn open_fdx(
     .await
     .map_err(|e| format!("Open FDX task failed: {}", e))??;
 
-    cache_doc_and_layout(&state, Arc::clone(&doc_arc), Arc::clone(&layout_arc), wc);
-    if let Ok(mut d) = state.dirty.lock() {
-        *d = false;
-    }
+    cache_doc_and_layout(&state, Arc::clone(&doc_arc), Arc::clone(&layout_arc), wc, false);
     Ok(DocumentBundle {
         document: doc_arc,
         layout: layout_arc,
@@ -938,10 +967,9 @@ async fn save_fdx(
     .map_err(|e| format!("Save FDX task failed: {}", e))??;
 
     if explicit {
-        cache_doc_only(&state, doc_arc);
-    }
-    if let Ok(mut d) = state.dirty.lock() {
-        *d = false;
+        cache_doc_only(&state, doc_arc, false);
+    } else {
+        set_active_tab_dirty(&state, false);
     }
     Ok(())
 }
@@ -959,7 +987,7 @@ async fn import_fountain_file(
     .await
     .map_err(|e| format!("Fountain import task failed: {}", e))??;
 
-    cache_doc_and_layout(&state, Arc::clone(&doc_arc), Arc::clone(&layout_arc), wc);
+    cache_doc_and_layout(&state, Arc::clone(&doc_arc), Arc::clone(&layout_arc), wc, true);
     Ok(DocumentBundle {
         document: doc_arc,
         layout: layout_arc,
@@ -1085,7 +1113,7 @@ async fn compare_with_fdx(
         .await
         .map_err(|e| format!("Compare FDX task failed: {}", e))??;
 
-    cache_doc_and_layout(&state, Arc::clone(&next_doc), Arc::clone(&next_layout), wc);
+    cache_doc_and_layout(&state, Arc::clone(&next_doc), Arc::clone(&next_layout), wc, true);
     Ok(CompareResult {
         bundle: DocumentBundle {
             document: next_doc,
@@ -1106,31 +1134,41 @@ where
 {
     let key = active_tab_key(state);
     let mut tabs = state.tabs.lock().map_err(|e| e.to_string())?;
-    let (mut owned_doc, mut wc) = if let Some(d) = doc {
-        let prev_wc = tabs
+    let (doc_arc, layout_arc, res) = if let Some(mut d) = doc {
+        let mut wc = tabs
             .get_mut(&key)
             .map(|t| std::mem::take(&mut t.wrap_cache))
             .unwrap_or_default();
-        (d, prev_wc)
+        let res = f(&mut d);
+        let layout_arc = Arc::new(paginate_with_cache(&d, &mut wc));
+        let doc_arc = Arc::new(d);
+        tabs.insert(
+            key,
+            TabCache {
+                doc: Arc::clone(&doc_arc),
+                layout: Arc::clone(&layout_arc),
+                wrap_cache: wc,
+                dirty: true,
+            },
+        );
+        (doc_arc, layout_arc, res)
     } else if let Some(tab) = tabs.get_mut(&key) {
-        let d = (*tab.doc).clone();
-        let prev_wc = std::mem::take(&mut tab.wrap_cache);
-        (d, prev_wc)
+        // Zero-copy in-place mutation when Arc strong_count == 1
+        let doc_mut = Arc::make_mut(&mut tab.doc);
+        let res = f(doc_mut);
+        let next_layout = Arc::new(paginate_with_cache(doc_mut, &mut tab.wrap_cache));
+        tab.layout = Arc::clone(&next_layout);
+        tab.dirty = true;
+        (Arc::clone(&tab.doc), next_layout, res)
     } else {
         return Err("No active document cached in Rust state".to_string());
     };
+    let any_dirty = tabs.values().any(|t| t.dirty);
+    drop(tabs);
+    if let Ok(mut d) = state.dirty.lock() {
+        *d = any_dirty;
+    }
 
-    let res = f(&mut owned_doc);
-    let layout_arc = Arc::new(paginate_with_cache(&owned_doc, &mut wc));
-    let doc_arc = Arc::new(owned_doc);
-    tabs.insert(
-        key,
-        TabCache {
-            doc: Arc::clone(&doc_arc),
-            layout: Arc::clone(&layout_arc),
-            wrap_cache: wc,
-        },
-    );
     Ok((
         DocumentBundle {
             document: doc_arc,
@@ -1430,7 +1468,7 @@ async fn generate_calibration_fdx(
     .await
     .map_err(|e| format!("Calibration FDX task failed: {}", e))??;
 
-    cache_doc_and_layout(&state, Arc::clone(&doc_arc), Arc::clone(&layout_arc), wc);
+    cache_doc_and_layout(&state, Arc::clone(&doc_arc), Arc::clone(&layout_arc), wc, false);
     Ok(DocumentBundle {
         document: doc_arc,
         layout: layout_arc,
