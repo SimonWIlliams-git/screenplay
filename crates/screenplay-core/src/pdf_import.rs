@@ -72,6 +72,8 @@ pub fn import_pdf(pdf_bytes: &[u8]) -> Result<Document, String> {
         raw_pages
     };
 
+    let page_h_in = if is_a4 { 11.69 } else { 11.0 };
+    let repeated_margin_lines = detect_repeated_running_headers_footers(&raw_pages, page_h_in);
     let mut pending_dialogue_contd = false;
 
     for (page_idx, mut frags) in raw_pages.into_iter().enumerate() {
@@ -82,17 +84,21 @@ pub fn import_pdf(pdf_bytes: &[u8]) -> Result<Document, String> {
                 .then_with(|| a.x_in.partial_cmp(&b.x_in).unwrap_or(std::cmp::Ordering::Equal))
         });
 
-        let rows = group_fragments_into_rows(frags);
+        let rows: Vec<PdfRow> = group_fragments_into_rows(frags)
+            .into_iter()
+            .filter(|r| {
+                !matches!(
+                    r,
+                    PdfRow::Single(l)
+                        if (l.y_in < 0.85 || l.y_in > page_h_in - 0.85)
+                            && repeated_margin_lines.contains(&normalize_running_margin_text(&l.text))
+                )
+            })
+            .collect();
 
-        // Skip likely Title Page (page 1 with very few centered lines and no Scene Heading)
+        // Extract Title Page cleanly (page 1 with centered title/credits and no Scene Heading)
         if page_idx == 0 && looks_like_title_page(&rows) {
-            if let Some(PdfRow::Single(first)) = rows.first() {
-                doc.title_page.enabled = true;
-                doc.title_page.title = first.text.clone();
-            }
-            if let Some(PdfRow::Single(third)) = rows.get(2) {
-                doc.title_page.author = third.text.clone();
-            }
+            populate_title_page_from_rows(&mut doc, &rows);
             continue;
         }
 
@@ -511,8 +517,101 @@ fn classify_line(
     ElementType::Action
 }
 
+fn normalize_running_margin_text(s: &str) -> String {
+    s.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase()
+}
+
+/// Detect running headers/footers in the top or bottom 0.85" margin that repeat verbatim across
+/// 3+ pages (e.g. confidential draft footers or document titles) so they aren't misclassified as Dialogue.
+fn detect_repeated_running_headers_footers(
+    pages: &[Vec<PdfStyledFragment>],
+    page_h_in: f64,
+) -> std::collections::HashSet<String> {
+    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for page in pages {
+        let mut sorted = page.clone();
+        sorted.sort_by(|a, b| {
+            a.y_in
+                .partial_cmp(&b.y_in)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.x_in.partial_cmp(&b.x_in).unwrap_or(std::cmp::Ordering::Equal))
+        });
+        let mut seen_on_page = std::collections::HashSet::new();
+        for row in group_fragments_into_rows(sorted) {
+            if let PdfRow::Single(l) = row {
+                if l.y_in < 0.85 || l.y_in > page_h_in - 0.85 {
+                    let norm = normalize_running_margin_text(&l.text);
+                    if norm.len() >= 6 && seen_on_page.insert(norm.clone()) {
+                        *counts.entry(norm).or_insert(0) += 1;
+                    }
+                }
+            }
+        }
+    }
+    counts
+        .into_iter()
+        .filter(|(_, c)| *c >= 3)
+        .map(|(k, _)| k)
+        .collect()
+}
+
+fn populate_title_page_from_rows(doc: &mut Document, rows: &[PdfRow]) {
+    let lines: Vec<&str> = rows
+        .iter()
+        .filter_map(|r| match r {
+            PdfRow::Single(l) => {
+                let t = l.text.trim();
+                if t.is_empty() {
+                    None
+                } else {
+                    Some(t)
+                }
+            }
+            PdfRow::Dual { .. } => None,
+        })
+        .collect();
+    if lines.is_empty() {
+        return;
+    }
+    doc.title_page.enabled = true;
+
+    let is_credit_marker = |s: &str| {
+        let low = s.to_ascii_lowercase();
+        low == "by"
+            || low == "written"
+            || low == "written by"
+            || low.starts_with("written by")
+            || low.starts_with("screenplay by")
+            || low.starts_with("original story")
+            || low.starts_with("story by")
+            || low.starts_with("teleplay by")
+            || low.starts_with("a screenplay")
+            || low.starts_with("based on")
+            || low == "&"
+            || low == "screenplay"
+    };
+
+    let first_credit = lines.iter().position(|l| is_credit_marker(l));
+    let title_end = first_credit.unwrap_or(1).clamp(1, lines.len());
+    doc.title_page.title = lines[..title_end].join(" ");
+
+    if let Some(by_idx) = lines.iter().position(|l| {
+        let low = l.to_ascii_lowercase();
+        low == "by" || low.ends_with(" by")
+    }) {
+        if let Some(author) = lines.get(by_idx + 1) {
+            doc.title_page.author = (*author).to_string();
+        }
+    } else if let Some(third) = lines.get(2) {
+        doc.title_page.author = (*third).to_string();
+    }
+}
+
 fn looks_like_title_page(rows: &[PdfRow]) -> bool {
-    if rows.len() > 12 {
+    if rows.len() > 14 {
         return false;
     }
     let has_slug = rows.iter().any(|r| match r {
@@ -524,7 +623,7 @@ fn looks_like_title_page(rows: &[PdfRow]) -> bool {
     });
     !has_slug
         && rows.iter().any(|r| match r {
-            PdfRow::Single(l) => l.y_in >= 2.8 && l.y_in <= 5.5 && l.x_in >= 2.0,
+            PdfRow::Single(l) => l.y_in >= 1.5 && l.y_in <= 6.0 && l.x_in >= 2.0,
             _ => false,
         })
 }

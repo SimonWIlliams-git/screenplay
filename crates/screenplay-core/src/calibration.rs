@@ -424,6 +424,8 @@ pub fn extract_pdf_styled_pages(pdf_bytes: &[u8]) -> Vec<Vec<PdfStyledFragment>>
     let mut pages_out: Vec<Vec<PdfStyledFragment>> = Vec::new();
     for stream in decoded_streams {
         let is_top_down_96dpi = stream.contains("-0.750000") || stream.contains("-0.75 ");
+        let is_top_down_72dpi =
+            !is_top_down_96dpi && (stream.contains("1 0 0 -1 0 ") || stream.contains("0 -12 "));
         let mut frags: Vec<PdfStyledFragment> = Vec::new();
         let mut pos = 0;
         let mut cur_style = (false, false);
@@ -444,6 +446,8 @@ pub fn extract_pdf_styled_pages(pdf_bytes: &[u8]) -> Vec<Vec<PdfStyledFragment>>
             let (x_raw, y_raw) = parse_tm_xy(block).unwrap_or((0.0, 0.0));
             let (x_in, y_in) = if is_top_down_96dpi {
                 (x_raw * 0.75 / 72.0, y_raw * 0.75 / 72.0)
+            } else if is_top_down_72dpi {
+                (x_raw / 72.0, y_raw / 72.0)
             } else {
                 (x_raw / 72.0, (792.0 - y_raw) / 72.0)
             };

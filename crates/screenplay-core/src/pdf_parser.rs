@@ -118,8 +118,9 @@ fn sanitize_extracted_text(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {
-            '\u{00A0}' | '\u{2007}' | '\u{202F}' => out.push(' '),
-            '\u{0000}'..='\u{001F}' | '\u{007F}' | '\u{FFFD}' => {}
+            '\u{00A0}' | '\u{1680}' | '\u{2000}'..='\u{200A}' | '\u{2028}' | '\u{2029}'
+            | '\u{202F}' | '\u{205F}' | '\u{3000}' => out.push(' '),
+            '\u{200B}' | '\u{FEFF}' | '\u{0000}'..='\u{001F}' | '\u{007F}' | '\u{FFFD}' => {}
             _ => out.push(ch),
         }
     }
@@ -1663,15 +1664,41 @@ fn find_exact_key(dict: &str, key: &str) -> Option<usize> {
     None
 }
 
+fn next_pdf_scalar_tokens(s: &str, max_tokens: usize) -> Vec<&str> {
+    let mut out = Vec::with_capacity(max_tokens);
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && out.len() < max_tokens {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if matches!(b, b'/' | b'<' | b'>' | b'[' | b']' | b'(' | b')' | b'{' | b'}' | b'%') {
+            break;
+        }
+        let start = i;
+        while i < bytes.len()
+            && !bytes[i].is_ascii_whitespace()
+            && !matches!(
+                bytes[i],
+                b'/' | b'<' | b'>' | b'[' | b']' | b'(' | b')' | b'{' | b'}' | b'%'
+            )
+        {
+            i += 1;
+        }
+        out.push(&s[start..i]);
+    }
+    out
+}
+
 fn parse_direct_int(dict: &str, key: &str) -> Option<usize> {
     let idx = find_exact_key(dict, key)?;
     let after = &dict[idx + key.len()..];
-    let mut toks = after.split_whitespace();
-    let first = toks.next()?;
-    if let (Some(sec), Some(thr)) = (toks.next(), toks.next()) {
-        if sec == "0" && thr == "R" {
-            return None;
-        }
+    let toks = next_pdf_scalar_tokens(after, 3);
+    let first = *toks.first()?;
+    if toks.len() >= 3 && toks[1].chars().all(|c| c.is_ascii_digit()) && toks[2] == "R" {
+        return None;
     }
     first.parse::<usize>().ok()
 }
@@ -1689,12 +1716,13 @@ fn parse_ref_value(dict: &str, key: &str) -> Option<usize> {
             continue;
         }
         let after = &dict[after_idx..];
-        let mut toks = after.split_whitespace();
-        if let (Some(a), Some(b), Some(c)) = (toks.next(), toks.next(), toks.next()) {
-            if b.chars().all(|ch| ch.is_ascii_digit()) && c.starts_with('R') {
-                if let Ok(id) = a.parse::<usize>() {
-                    return Some(id);
-                }
+        let toks = next_pdf_scalar_tokens(after, 3);
+        if toks.len() == 3
+            && toks[1].chars().all(|ch| ch.is_ascii_digit())
+            && toks[2] == "R"
+        {
+            if let Ok(id) = toks[0].parse::<usize>() {
+                return Some(id);
             }
         }
         pos = after_idx;
@@ -1781,7 +1809,12 @@ fn parse_mediabox(dict: &str) -> Option<[f64; 4]> {
         .filter_map(|t| t.parse::<f64>().ok())
         .collect();
     if nums.len() == 4 {
-        Some([nums[0], nums[1], nums[2], nums[3]])
+        Some([
+            nums[0].min(nums[2]),
+            nums[1].min(nums[3]),
+            nums[0].max(nums[2]),
+            nums[1].max(nums[3]),
+        ])
     } else {
         None
     }

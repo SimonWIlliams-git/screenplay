@@ -1238,4 +1238,106 @@ ET\n",
         .expect("bundled Courier Prime must always load cross-platform");
         assert_eq!(fam.faces[0].postscript_name, "CourierPrime");
     }
+
+    #[test]
+    fn compact_pdf16_objstm_and_top_down_ctm_import_cleanly() {
+        use flate2::{write::ZlibEncoder, Compression};
+        use std::io::Write;
+
+        let compress = |raw: &[u8]| -> Vec<u8> {
+            let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
+            enc.write_all(raw).expect("compress");
+            enc.finish().expect("finish")
+        };
+
+        // Compact PDF 1.6 /ObjStm (no spaces before `/` or `>>`) holding Catalog, Pages, and 2 Page dicts
+        let obj1 = b"<</Type/Catalog/Pages 2 0 R>>";
+        let obj2 = b"<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2/MediaBox[0 0 612 792]>>";
+        let obj3 = b"<</Type/Page/Parent 2 0 R/Contents 5 0 R>>";
+        let obj4 = b"<</Type/Page/Parent 2 0 R/Contents 6 0 R>>";
+        let off2 = obj1.len();
+        let off3 = off2 + obj2.len();
+        let off4 = off3 + obj3.len();
+        let header = format!("1 0 2 {} 3 {} 4 {} ", off2, off3, off4);
+        let first_off = header.len();
+        let mut objstm_raw = header.into_bytes();
+        objstm_raw.extend_from_slice(obj1);
+        objstm_raw.extend_from_slice(obj2);
+        objstm_raw.extend_from_slice(obj3);
+        objstm_raw.extend_from_slice(obj4);
+        let objstm_z = compress(&objstm_raw);
+
+        // Page 1: Multi-line centered Title Page (standard bottom-up coords)
+        let page1_stream = b"BT 24 0 0 24 278 665 Tm /F1 1 Tf (Live) Tj ET \
+            BT 24 0 0 24 299 617 Tm /F1 1 Tf (2) Tj ET \
+            BT 24 0 0 24 278 569 Tm /F1 1 Tf (Tell) Tj ET \
+            BT 12 0 0 12 281 425 Tm /F1 1 Tf (Written) Tj ET \
+            BT 18 0 0 18 295 382 Tm /F1 1 Tf (by) Tj ET \
+            BT 18 0 0 18 240 346 Tm /F1 1 Tf (Jane Doe) Tj ET";
+        let page1_z = compress(page1_stream);
+
+        // Page 2: Top-down `1 0 0 -1 0 792 cm` + `12 0 0 -12 x y Tm` (Acrobat/Quartz style)
+        let page2_stream = b"q 1 0 0 -1 0 792 cm BT 12 0 0 -12 396 85 Tm /F1 1 Tf (FADE IN:) Tj ET Q \
+            q 1 0 0 -1 0 792 cm BT 12 0 0 -12 108 109 Tm /F1 1 Tf (INT. ROW HOUSE - DAY) Tj ET Q \
+            q 1 0 0 -1 0 792 cm BT 12 0 0 -12 108 133 Tm /F1 1 Tf (First action line at top.) Tj ET Q \
+            q 1 0 0 -1 0 792 cm BT 12 0 0 -12 108 145 Tm /F1 1 Tf (Second action line below.) Tj ET Q \
+            q 1 0 0 -1 0 792 cm BT 12 0 0 -12 108 205 Tm /F1 1 Tf (INT. APARTMENT - NIGHT) Tj ET Q \
+            q 1 0 0 -1 0 792 cm BT 12 0 0 -12 108 229 Tm /F1 1 Tf (Bottom scene action.) Tj ET Q";
+        let page2_z = compress(page2_stream);
+
+        let mut pdf = Vec::new();
+        pdf.extend_from_slice(b"%PDF-1.6\r\n");
+        pdf.extend_from_slice(
+            format!(
+                "10 0 obj\r<</Filter/FlateDecode/First {}/Length {}/N 4/Type/ObjStm>>stream\r\n",
+                first_off,
+                objstm_z.len()
+            )
+            .as_bytes(),
+        );
+        pdf.extend_from_slice(&objstm_z);
+        pdf.extend_from_slice(b"\r\nendstream\rendobj\r");
+        pdf.extend_from_slice(
+            format!(
+                "5 0 obj\r<</Filter/FlateDecode/Length {}>>stream\r\n",
+                page1_z.len()
+            )
+            .as_bytes(),
+        );
+        pdf.extend_from_slice(&page1_z);
+        pdf.extend_from_slice(b"\r\nendstream\rendobj\r");
+        pdf.extend_from_slice(
+            format!(
+                "6 0 obj\r<</Filter/FlateDecode/Length {}>>stream\r\n",
+                page2_z.len()
+            )
+            .as_bytes(),
+        );
+        pdf.extend_from_slice(&page2_z);
+        pdf.extend_from_slice(b"\r\nendstream\rendobj\rtrailer<</Root 1 0 R>>\r%%EOF\r");
+
+        let doc = crate::pdf_import::import_pdf(&pdf).expect("import compact PDF 1.6");
+        assert!(doc.title_page.enabled);
+        assert_eq!(doc.title_page.title, "Live 2 Tell");
+        assert_eq!(doc.title_page.author, "Jane Doe");
+
+        let texts: Vec<String> = doc
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                ContentBlock::Paragraph(p) => Some(p.plain_text()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts[0], "FADE IN:");
+        assert_eq!(texts[1], "INT. ROW HOUSE - DAY");
+        assert!(
+            texts[2].starts_with("First action line at top.")
+                && texts[2].ends_with("Second action line below."),
+            "Expected top-to-bottom paragraph merge, got: {:?}",
+            texts[2]
+        );
+        assert_eq!(texts[3], "INT. APARTMENT - NIGHT");
+        assert_eq!(texts[4], "Bottom scene action.");
+    }
 }
