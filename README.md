@@ -114,4 +114,6 @@ Contributions, bug reports, translations, and feedback from real screenwriters a
 
 Screenplay is licensed under the **GNU General Public License v3.0 (GPL-3.0-or-later)**. See [LICENSE](LICENSE) for details.
 
+The bundled **Courier Prime** typeface (Copyright 2015 The Courier Prime Project Authors / Quote-Unquote Apps) is licensed under the **SIL Open Font License 1.1** — see [OFL.txt](crates/screenplay-core/assets/fonts/OFL.txt).
+
 *Screenplay is an independent open-source project and is not affiliated with, endorsed by, or sponsored by Final Draft, Cast & Crew, Movie Magic, or StudioBinder. All trademarks belong to their respective owners.*
