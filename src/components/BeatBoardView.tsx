@@ -1,4 +1,6 @@
 import React, { useMemo, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { save } from "@tauri-apps/plugin-dialog";
 import {
   ArrowUpRight,
   Download,
@@ -138,14 +140,6 @@ function buildTemplateBeats(
     });
   }
   return { beats, connections };
-}
-
-function escapeSvg(s: string): string {
-  return s
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
 }
 
 export const BeatBoardView: React.FC<BeatBoardViewProps> = ({
@@ -362,73 +356,22 @@ export const BeatBoardView: React.FC<BeatBoardViewProps> = ({
     }
   };
 
-  const handleExportSvg = () => {
-    const parts: string[] = [];
-    parts.push(
-      `<svg xmlns="http://www.w3.org/2000/svg" width="${canvasWidth}" height="${canvasHeight}" viewBox="0 0 ${canvasWidth} ${canvasHeight}">`
-    );
-    parts.push(
-      `<defs><marker id="sp-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#4f6ef7"/></marker></defs>`
-    );
-    parts.push(`<rect width="100%" height="100%" fill="#f8fafc"/>`);
-    for (const ln of lanes) {
-      parts.push(
-        `<rect x="${ln.x}" y="14" width="${ln.width}" height="${canvasHeight - 28}" rx="10" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.5"/>`
-      );
-      parts.push(
-        `<rect x="${ln.x}" y="14" width="${ln.width}" height="48" rx="10" fill="${ln.accent}" opacity="0.14"/>`
-      );
-      parts.push(
-        `<text x="${ln.x + 14}" y="35" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700" fill="#0f172a">${escapeSvg(
-          language === "it" ? ln.titleIt : ln.titleEn
-        )}</text>`
-      );
-      parts.push(
-        `<text x="${ln.x + 14}" y="52" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" fill="#475569">${escapeSvg(
-          ln.subtitle
-        )}</text>`
-      );
-    }
-    for (const conn of connections) {
-      const d = computeArrowPath(conn.from_id, conn.to_id);
-      if (d) {
-        parts.push(
-          `<path d="${d}" fill="none" stroke="#4f6ef7" stroke-width="2.2" marker-end="url(#sp-arrow)"/>`
-        );
-      }
-    }
-    for (const b of beats) {
-      const bx = Number.isFinite(b.x) ? b.x : 0;
-      const by = Number.isFinite(b.y) ? b.y : 0;
-      const bw = Number.isFinite(b.width) ? Math.max(80, b.width) : 248;
-      parts.push(
-        `<rect x="${bx}" y="${by}" width="${bw}" height="146" rx="8" fill="${escapeSvg(
-          b.color
-        )}" stroke="#cbd5e1" stroke-width="1.2"/>`
-      );
-      parts.push(
-        `<text x="${bx + 12}" y="${by + 28}" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700" fill="#0f172a">${escapeSvg(
-          b.title.slice(0, 34)
-        )}</text>`
-      );
-      const bodyLines = b.body.split("\n").slice(0, 4);
-      bodyLines.forEach((line, li) => {
-        parts.push(
-          `<text x="${bx + 12}" y="${by + 52 + li * 18}" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" fill="#334155">${escapeSvg(
-            line.slice(0, 42)
-          )}</text>`
-        );
+  const handleExportSvg = async () => {
+    const safeName = `${(doc.title_page.title || "beat_board").replace(/[^a-zA-Z0-9_-]+/g, "_")}_beats.svg`;
+    const picked = await save({
+      defaultPath: safeName,
+      filters: [{ name: "Scalable Vector Graphics (.svg)", extensions: ["svg"] }],
+    });
+    if (!picked) return;
+    try {
+      await invoke<number>("export_beat_board_svg_cmd", {
+        doc: null,
+        path: picked,
+        language,
       });
+    } catch (err) {
+      console.error("Beat Board SVG export failed:", err);
     }
-    parts.push(`</svg>`);
-
-    const blob = new Blob([parts.join("\n")], { type: "image/svg+xml;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `${(doc.title_page.title || "beat_board").replace(/[^a-zA-Z0-9_-]+/g, "_")}_beats.svg`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   return (

@@ -17,14 +17,14 @@ This roadmap tracks completed foundations and upcoming priorities for **Screenpl
 
 ---
 
-## v0.2.0 — Deeper Rust Core & Cross-Platform Parity (Planned)
+## v0.2.0 — Deeper Rust Core & Cross-Platform Parity (Completed)
 
-- [ ] **Move Undo/Redo Stack into Rust (`TabCache`)**: store delta & structural history inside `screenplay-core` / `src-tauri` to cut WebView RAM usage and eliminate full-document round-trips on `Ctrl+Z` / `Ctrl+Y`
-- [ ] **Native Spellcheck for macOS & Linux**: integrate `NSSpellChecker` on macOS and `hunspell` / `enchant` on Linux behind the existing cross-platform `spellcheck.rs` trait
-- [ ] **Move Beat Board SVG Exporter into `screenplay-core`**: enable pure-Rust unit testing and CLI/batch SVG export while keeping the frontend thin
-- [ ] **Rust Full-Text Search & Multi-Line Paste Engine**: move `Ctrl+F` block matching and smart multi-line screenplay paste / `TextRun` operations into `screenplay-core` for a single source of truth
-- [ ] **Modularize `PageEditor.tsx`**: decompose the editor component into focused hooks and sub-components to make UI contributions easier to review
-- [ ] **Incremental Checkpoint Pagination**: resume pagination from the page preceding the edited block so 200+ page screenplays paginate in `< 0.5 ms`
+- [x] **Move Undo/Redo Stack into Rust (`TabCache`)**: delta, metadata & `Arc<Document>` structural history live inside `src-tauri` `TabCache` with 650ms typing coalescing and zero full-document JS snapshots
+- [x] **Native Spellcheck for macOS & Linux**: integrated native AppKit `NSSpellChecker` on macOS and persistent pipe-mode `hunspell` / `aspell` worker on Linux alongside the Windows STA COM backend in `spellcheck.rs`
+- [x] **Move Beat Board SVG Exporter into `screenplay-core`**: pure-Rust `beat_svg.rs` with full XML escaping, template lanes, Bézier arrows, and unit tests
+- [x] **Rust Full-Text Search & Multi-Line Paste Engine**: `search_blocks`, `parse_multiline_paste`, `paste_screenplay_text`, and UTF-16-safe `toggle_run_style_utf16` implemented in `screenplay-core::ops`
+- [x] **Modularize `PageEditor.tsx`**: decomposed into focused hooks (`useCrossSelection.ts`, `useSmartType.ts`) and `EditorFormatStrip.tsx`
+- [x] **Incremental Checkpoint Pagination**: scene-boundary `PaginationCheckpoint` snapshots inside `PaginationWrapCache` skip untouched leading pages with guaranteed bit-for-bit parity
 
 ---
 

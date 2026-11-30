@@ -48,8 +48,6 @@ export interface ScriptTab {
   filePath: string | null;
   dirty: boolean;
   selectedBlockIndex: number;
-  undoStack: UndoEntry[];
-  redoStack: UndoEntry[];
   initialWords: number;
   currentWords: number;
 }

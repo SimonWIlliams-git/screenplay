@@ -517,13 +517,36 @@ struct CachedWrap {
     lines: Vec<WrappedLine>,
 }
 
-/// Reusable per-paragraph word-wrap cache that persists across keystrokes.
-/// Eliminates both duplicate lookahead wraps within a single pass and re-wrapping
-/// thousands of unchanged paragraphs during live delta typing (`update_paragraph_delta`).
+#[derive(Debug, Clone)]
+struct PaginationCheckpoint {
+    block_index: usize,
+    completed_page_count: usize,
+    completed_scene_count: usize,
+    current_lines: Vec<PositionedLine>,
+    current_line_cursor: f64,
+    base_page_number: u32,
+    a_page_suffix: u32,
+    in_scene: bool,
+    scene_continued_count: u32,
+    current_page_revision_ids: Vec<u32>,
+    auto_scene_counter: usize,
+    last_locked_scene_base: Option<String>,
+    locked_a_scene_suffix: u32,
+    last_speaker_in_scene: Option<String>,
+    interrupted_by_action: bool,
+}
+
+/// Reusable per-paragraph word-wrap + scene-boundary checkpoint cache that persists across keystrokes.
+/// Eliminates both duplicate lookahead wraps and re-paginating untouched pages before the edited scene!
 #[derive(Debug, Clone, Default)]
 pub struct PaginationWrapCache {
     layout_fingerprint: u64,
+    pagination_fingerprint: u64,
     entries: HashMap<String, CachedWrap>,
+    block_fingerprints: Vec<u64>,
+    cached_pages: Vec<LayoutPage>,
+    cached_scenes: Vec<SceneLayoutSummary>,
+    checkpoints: Vec<PaginationCheckpoint>,
 }
 
 impl PaginationWrapCache {
@@ -534,6 +557,15 @@ impl PaginationWrapCache {
     pub fn clear(&mut self) {
         self.entries.clear();
         self.layout_fingerprint = 0;
+        self.clear_checkpoints();
+    }
+
+    fn clear_checkpoints(&mut self) {
+        self.pagination_fingerprint = 0;
+        self.block_fingerprints.clear();
+        self.cached_pages.clear();
+        self.cached_scenes.clear();
+        self.checkpoints.clear();
     }
 
     pub fn len(&self) -> usize {
@@ -549,10 +581,106 @@ impl PaginationWrapCache {
         if self.layout_fingerprint != fp {
             self.entries.clear();
             self.layout_fingerprint = fp;
+            self.clear_checkpoints();
         } else if self.entries.len() > doc.blocks.len().saturating_mul(3).max(512) {
             self.entries.clear();
         }
     }
+}
+
+fn doc_pagination_fingerprint(doc: &Document) -> u64 {
+    let mut h = DefaultHasher::new();
+    doc_wrap_fingerprint(doc).hash(&mut h);
+    let hf = &doc.header_and_footer;
+    hf.header_visible.hash(&mut h);
+    hf.header_first_page.hash(&mut h);
+    hf.footer_visible.hash(&mut h);
+    hf.footer_first_page.hash(&mut h);
+    hf.starting_page.hash(&mut h);
+    hf.show_page_number.hash(&mut h);
+    hf.header_left_text.hash(&mut h);
+    hf.header_center_text.hash(&mut h);
+    hf.header_right_text.hash(&mut h);
+    hf.footer_text.hash(&mut h);
+    let mc = &doc.mores_and_continueds;
+    mc.dialogue_breaks_bottom.hash(&mut h);
+    mc.dialogue_breaks_top.hash(&mut h);
+    mc.dialogue_bottom_text.hash(&mut h);
+    mc.dialogue_top_text.hash(&mut h);
+    mc.automatic_character_continueds.hash(&mut h);
+    mc.character_continued_text.hash(&mut h);
+    mc.scene_breaks_bottom.hash(&mut h);
+    mc.scene_breaks_top.hash(&mut h);
+    mc.scene_bottom_text.hash(&mut h);
+    mc.scene_top_text.hash(&mut h);
+    mc.scene_continued_number.hash(&mut h);
+    doc.locked_pages.pages_locked.hash(&mut h);
+    doc.locked_pages.scenes_locked.hash(&mut h);
+    doc.revisions.active.hash(&mut h);
+    doc.revisions.active_set_id.hash(&mut h);
+    doc.revisions.show_page_colors.hash(&mut h);
+    doc.revisions.sets.len().hash(&mut h);
+    for rs in &doc.revisions.sets {
+        rs.id.hash(&mut h);
+        rs.name.hash(&mut h);
+        rs.mark.hash(&mut h);
+        rs.color_hex.hash(&mut h);
+    }
+    doc.title_page.title.hash(&mut h);
+    doc.title_page.author.hash(&mut h);
+    h.finish()
+}
+
+fn hash_paragraph_into(p: &Paragraph, h: &mut DefaultHasher) {
+    p.id.hash(h);
+    p.element_type.to_fdx_name().hash(h);
+    p.starts_new_page.hash(h);
+    format!("{:?}", p.alignment_override).hash(h);
+    p.space_before_override.map(f64::to_bits).hash(h);
+    p.left_indent_override.map(f64::to_bits).hash(h);
+    p.right_indent_override.map(f64::to_bits).hash(h);
+    p.revision_id.hash(h);
+    p.locked_page_break.hash(h);
+    if let Some(sp) = &p.scene_properties {
+        true.hash(h);
+        sp.number.hash(h);
+        sp.omitted.hash(h);
+    } else {
+        false.hash(h);
+    }
+    p.runs.len().hash(h);
+    for r in &p.runs {
+        r.text.hash(h);
+        r.style.bold.hash(h);
+        r.style.italic.hash(h);
+        r.style.underline.hash(h);
+        r.style.all_caps.hash(h);
+        r.style.strikethrough.hash(h);
+        r.revision_id.hash(h);
+    }
+}
+
+fn block_fingerprint(blk: &ContentBlock) -> u64 {
+    let mut h = DefaultHasher::new();
+    match blk {
+        ContentBlock::Paragraph(p) => {
+            0u8.hash(&mut h);
+            hash_paragraph_into(p, &mut h);
+        }
+        ContentBlock::DualDialogue(dd) => {
+            1u8.hash(&mut h);
+            dd.id.hash(&mut h);
+            dd.left.len().hash(&mut h);
+            for p in &dd.left {
+                hash_paragraph_into(p, &mut h);
+            }
+            dd.right.len().hash(&mut h);
+            for p in &dd.right {
+                hash_paragraph_into(p, &mut h);
+            }
+        }
+    }
+    h.finish()
 }
 
 fn doc_wrap_fingerprint(doc: &Document) -> u64 {
@@ -663,7 +791,8 @@ pub fn paginate(doc: &Document) -> LayoutDocument {
     paginate_with_cache(doc, &mut cache)
 }
 
-/// Paginate a `Document` reusing a persistent `PaginationWrapCache` across incremental edits.
+/// Paginate a `Document` reusing a persistent `PaginationWrapCache` and scene-boundary
+/// incremental checkpoints across edits.
 /// Guaranteed bit-for-bit identical to `paginate(doc)`.
 pub fn paginate_with_cache(doc: &Document, cache: &mut PaginationWrapCache) -> LayoutDocument {
     cache.sync_for_doc(doc);
@@ -678,9 +807,97 @@ pub fn paginate_with_cache(doc: &Document, cache: &mut PaginationWrapCache) -> L
     let mut locked_a_scene_suffix: u32 = 0;
     let mut last_speaker_in_scene: Option<String> = None;
     let mut interrupted_by_action = false;
+    let mut i = 0usize;
 
-    let mut i = 0;
+    let pag_fp = doc_pagination_fingerprint(doc);
+    let new_block_fps: Vec<u64> = doc.blocks.iter().map(block_fingerprint).collect();
+    let checkpoints_allowed = !doc.locked_pages.scenes_locked;
+
+    let mut next_checkpoints: Vec<PaginationCheckpoint> = Vec::new();
+    let mut last_cp_page: usize = 0;
+
+    if checkpoints_allowed
+        && cache.pagination_fingerprint == pag_fp
+        && !cache.checkpoints.is_empty()
+    {
+        let common_len = new_block_fps.len().min(cache.block_fingerprints.len());
+        let mut first_dirty = common_len;
+        for k in 0..common_len {
+            if new_block_fps[k] != cache.block_fingerprints[k] {
+                first_dirty = k;
+                break;
+            }
+        }
+        // Only resume from a checkpoint strictly BEFORE `first_dirty` (so blocks 0..=cp.block_index,
+        // including the SceneHeading at `cp.block_index` itself, are 100% unchanged).
+        if let Some(cp_idx) = cache
+            .checkpoints
+            .iter()
+            .rposition(|cp| cp.block_index < first_dirty)
+        {
+            let cp = &cache.checkpoints[cp_idx];
+            if cp.completed_page_count <= cache.cached_pages.len()
+                && cp.completed_scene_count <= cache.cached_scenes.len()
+            {
+                pb.pages = cache.cached_pages[..cp.completed_page_count].to_vec();
+                pb.current_lines = cp.current_lines.clone();
+                pb.current_line_cursor = cp.current_line_cursor;
+                pb.base_page_number = cp.base_page_number;
+                pb.a_page_suffix = cp.a_page_suffix;
+                pb.in_scene = cp.in_scene;
+                pb.scene_continued_count = cp.scene_continued_count;
+                pb.current_page_revision_ids = cp.current_page_revision_ids.clone();
+
+                scenes = cache.cached_scenes[..cp.completed_scene_count].to_vec();
+                if let Some(last) = scenes.last_mut() {
+                    last.total_lines = 1;
+                    last.length_eighths = "1/8".into();
+                }
+                auto_scene_counter = cp.auto_scene_counter;
+                last_locked_scene_base = cp.last_locked_scene_base.clone();
+                locked_a_scene_suffix = cp.locked_a_scene_suffix;
+                last_speaker_in_scene = cp.last_speaker_in_scene.clone();
+                interrupted_by_action = cp.interrupted_by_action;
+                i = cp.block_index;
+
+                next_checkpoints = cache.checkpoints[..=cp_idx].to_vec();
+                last_cp_page = cp.completed_page_count;
+            }
+        }
+    }
+
     while i < doc.blocks.len() {
+        // Record a lightweight scene-boundary checkpoint every >= 2 completed pages (capped at 64).
+        if checkpoints_allowed
+            && i > 0
+            && next_checkpoints.len() < 64
+            && pb.pages.len() >= last_cp_page + 2
+            && matches!(
+                &doc.blocks[i],
+                ContentBlock::Paragraph(p) if p.element_type == ElementType::SceneHeading
+            )
+            && next_checkpoints.last().is_none_or(|c| c.block_index < i)
+        {
+            last_cp_page = pb.pages.len();
+            next_checkpoints.push(PaginationCheckpoint {
+                block_index: i,
+                completed_page_count: pb.pages.len(),
+                completed_scene_count: scenes.len(),
+                current_lines: pb.current_lines.clone(),
+                current_line_cursor: pb.current_line_cursor,
+                base_page_number: pb.base_page_number,
+                a_page_suffix: pb.a_page_suffix,
+                in_scene: pb.in_scene,
+                scene_continued_count: pb.scene_continued_count,
+                current_page_revision_ids: pb.current_page_revision_ids.clone(),
+                auto_scene_counter,
+                last_locked_scene_base: last_locked_scene_base.clone(),
+                locked_a_scene_suffix,
+                last_speaker_in_scene: last_speaker_in_scene.clone(),
+                interrupted_by_action,
+            });
+        }
+
         match &doc.blocks[i] {
             ContentBlock::DualDialogue(dd) => {
                 // Dual dialogue resets single-speaker continuation tracking
@@ -1065,6 +1282,16 @@ pub fn paginate_with_cache(doc: &Document, cache: &mut PaginationWrapCache) -> L
 
     let pages = pb.finish(doc);
     let total_pages = pages.len();
+
+    if checkpoints_allowed {
+        cache.pagination_fingerprint = pag_fp;
+        cache.block_fingerprints = new_block_fps;
+        cache.cached_pages = pages.clone();
+        cache.cached_scenes = scenes.clone();
+        cache.checkpoints = next_checkpoints;
+    } else {
+        cache.clear_checkpoints();
+    }
 
     // Estimate screen time: ~1 minute per page (refine using final page fill ratio)
     let estimated_minutes = if total_pages == 0 {

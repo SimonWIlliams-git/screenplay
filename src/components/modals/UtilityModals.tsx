@@ -275,8 +275,8 @@ export const SpellcheckModal: React.FC<{
               }}
             >
               {language === "it"
-                ? "Il controllo ortografico nativo di sistema è attualmente supportato su Windows. Il supporto per macOS e Linux è in roadmap."
-                : "Native OS spellcheck is currently supported on Windows. Native macOS and Linux support is on the roadmap."}
+                ? "Nessun motore ortografico di sistema rilevato. Su Linux installa `hunspell` (es. `sudo apt install hunspell hunspell-it hunspell-en-us`) e riavvia l'app."
+                : "No system spellcheck engine detected. On Linux, install `hunspell` (e.g. `sudo apt install hunspell hunspell-en-us`) and restart the app."}
             </div>
           )}
           <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>

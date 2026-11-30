@@ -670,3 +670,279 @@ pub fn delete_text_range(
     doc.refresh_smart_type();
     sb.min(doc.blocks.len().saturating_sub(1))
 }
+
+/// Full-text block search across both `Paragraph` and `DualDialogue` blocks.
+/// Returns sorted 0-based block indices containing `query`.
+pub fn search_blocks(doc: &Document, query: &str, case_sensitive: bool) -> Vec<usize> {
+    if query.trim().is_empty() {
+        return Vec::new();
+    }
+    let needle = if case_sensitive {
+        query.to_string()
+    } else {
+        query.to_lowercase()
+    };
+    let mut hits = Vec::new();
+    for (idx, blk) in doc.blocks.iter().enumerate() {
+        let matched = match blk {
+            ContentBlock::Paragraph(p) => {
+                let txt = p.plain_text();
+                if case_sensitive {
+                    txt.contains(&needle)
+                } else {
+                    txt.to_lowercase().contains(&needle)
+                }
+            }
+            ContentBlock::DualDialogue(dd) => dd.left.iter().chain(dd.right.iter()).any(|p| {
+                let txt = p.plain_text();
+                if case_sensitive {
+                    txt.contains(&needle)
+                } else {
+                    txt.to_lowercase().contains(&needle)
+                }
+            }),
+        };
+        if matched {
+            hits.push(idx);
+        }
+    }
+    hits
+}
+
+/// Smart screenplay clipboard parser: turns pasted multi-line text into properly typed
+/// `(ElementType, text)` blocks matching standard cinema syntax.
+pub fn parse_multiline_paste(raw: &str) -> Vec<(ElementType, String)> {
+    let mut out = Vec::new();
+    let mut prev_type = ElementType::Action;
+
+    for raw_line in raw.replace("\r\n", "\n").replace('\r', "\n").split('\n') {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let upper = line.to_uppercase();
+        let char_len = line.chars().count();
+        let el = if upper.starts_with("INT. ")
+            || upper.starts_with("EXT. ")
+            || upper.starts_with("INT./EXT. ")
+            || upper.starts_with("EXT./INT. ")
+            || upper.starts_with("I/E. ")
+            || upper.starts_with("EST. ")
+        {
+            ElementType::SceneHeading
+        } else if (upper.ends_with("TO:")
+            || upper == "FADE IN:"
+            || upper == "FADE OUT."
+            || upper == "INTERCUT:"
+            || upper == "DISSOLVE:")
+            && char_len <= 32
+        {
+            ElementType::Transition
+        } else if line.starts_with('(')
+            && line.ends_with(')')
+            && matches!(prev_type, ElementType::Character | ElementType::Dialogue)
+        {
+            ElementType::Parenthetical
+        } else if line == upper
+            && (2..=36).contains(&char_len)
+            && line.chars().any(|c| c.is_alphabetic())
+            && !line.ends_with('.')
+            && !line.ends_with('!')
+            && !line.ends_with('?')
+            && prev_type != ElementType::Character
+        {
+            ElementType::Character
+        } else if matches!(prev_type, ElementType::Character | ElementType::Parenthetical) {
+            ElementType::Dialogue
+        } else {
+            ElementType::Action
+        };
+
+        out.push((el.clone(), line.to_string()));
+        prev_type = el;
+    }
+    out
+}
+
+/// Parse and insert multi-line screenplay clipboard text at `block_index`.
+/// Replaces `block_index` if it is an empty paragraph; otherwise inserts immediately after it.
+/// Returns `(target_block_index, inserted_count)`.
+pub fn paste_screenplay_text(
+    doc: &mut Document,
+    block_index: usize,
+    raw: &str,
+) -> Option<(usize, usize)> {
+    let parsed = parse_multiline_paste(raw);
+    if parsed.is_empty() {
+        return None;
+    }
+    let active_rev = if doc.revisions.active {
+        Some(doc.revisions.active_set_id)
+    } else {
+        None
+    };
+
+    let created: Vec<ContentBlock> = parsed
+        .into_iter()
+        .map(|(et, text)| {
+            let mut p = Paragraph::new(et, text);
+            p.revision_id = active_rev;
+            if let Some(rev) = active_rev {
+                for r in &mut p.runs {
+                    r.revision_id = Some(rev);
+                }
+            }
+            ContentBlock::Paragraph(p)
+        })
+        .collect();
+    let count = created.len();
+
+    let safe_idx = block_index.min(doc.blocks.len().saturating_sub(1));
+    let is_current_empty = matches!(
+        doc.blocks.get(safe_idx),
+        Some(ContentBlock::Paragraph(p)) if p.plain_text().trim().is_empty()
+    );
+
+    let target_idx = if doc.blocks.is_empty() {
+        doc.blocks.extend(created);
+        count.saturating_sub(1)
+    } else if is_current_empty {
+        doc.blocks.splice(safe_idx..=safe_idx, created);
+        safe_idx + count - 1
+    } else {
+        doc.blocks.splice((safe_idx + 1)..(safe_idx + 1), created);
+        safe_idx + count
+    };
+
+    doc.refresh_smart_type();
+    Some((target_idx, count))
+}
+
+/// Toggle inline style (`"bold"`, `"italic"`, `"underline"`, `"strikethrough"`) across UTF-16
+/// code-unit range `[start_utf16, end_utf16)` (or the entire paragraph if `start == end`).
+pub fn toggle_run_style_utf16(
+    runs: &[TextRun],
+    prop: &str,
+    start_utf16: usize,
+    end_utf16: usize,
+    active_rev_id: Option<u32>,
+) -> Vec<TextRun> {
+    let mut cells: Vec<(char, TextStyle, Option<u32>)> = Vec::new();
+    let mut u16_offsets: Vec<usize> = Vec::new();
+    let mut pos = 0usize;
+    for r in runs {
+        for ch in r.text.chars() {
+            u16_offsets.push(pos);
+            pos += ch.len_utf16();
+            cells.push((ch, r.style.clone(), r.revision_id));
+        }
+    }
+    if cells.is_empty() {
+        return vec![TextRun::plain("")];
+    }
+
+    let (lo_u16, hi_u16) = if start_utf16 == end_utf16 {
+        (0, pos)
+    } else if start_utf16 < end_utf16 {
+        (start_utf16.min(pos), end_utf16.min(pos))
+    } else {
+        (end_utf16.min(pos), start_utf16.min(pos))
+    };
+
+    let get_prop = |s: &TextStyle| -> bool {
+        match prop {
+            "bold" => s.bold,
+            "italic" => s.italic,
+            "underline" => s.underline,
+            "strikethrough" => s.strikethrough,
+            _ => false,
+        }
+    };
+    let set_prop = |s: &mut TextStyle, val: bool| match prop {
+        "bold" => s.bold = val,
+        "italic" => s.italic = val,
+        "underline" => s.underline = val,
+        "strikethrough" => s.strikethrough = val,
+        _ => {}
+    };
+
+    let mut any_in_range = false;
+    let mut all_already_set = true;
+    for (i, (_, style, _)) in cells.iter().enumerate() {
+        let u = u16_offsets[i];
+        if u >= lo_u16 && u < hi_u16 {
+            any_in_range = true;
+            if !get_prop(style) {
+                all_already_set = false;
+            }
+        }
+    }
+    let next_val = if any_in_range { !all_already_set } else { true };
+
+    for (i, (_, style, rev)) in cells.iter_mut().enumerate() {
+        let u = u16_offsets[i];
+        if u >= lo_u16 && u < hi_u16 {
+            set_prop(style, next_val);
+            if let Some(rid) = active_rev_id {
+                *rev = Some(rid);
+            }
+        }
+    }
+
+    // Coalesce adjacent runs sharing identical style & revision_id
+    let mut out: Vec<TextRun> = Vec::new();
+    for (ch, style, rev) in cells {
+        if let Some(last) = out.last_mut() {
+            if last.style == style && last.revision_id == rev {
+                last.text.push(ch);
+                continue;
+            }
+        }
+        out.push(TextRun {
+            text: ch.to_string(),
+            style,
+            font: None,
+            size: None,
+            color: None,
+            revision_id: rev,
+        });
+    }
+    if out.is_empty() {
+        out.push(TextRun::plain(""));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_blocks_paste_and_toggle_run_style_work() {
+        let mut doc = Document::new_us_letter_screenplay();
+        doc.blocks.clear();
+        let paste = "INT. COFFEE SHOP - DAY\nElena enters.\nELENA\n(whispering)\nWe have to leave now.\nCUT TO:";
+        let (target, count) = paste_screenplay_text(&mut doc, 0, paste).expect("paste");
+        assert_eq!(count, 6);
+        assert_eq!(target, 5);
+
+        let hits = search_blocks(&doc, "elena", false);
+        assert_eq!(hits.len(), 2);
+        let cs_hits = search_blocks(&doc, "ELENA", true);
+        assert_eq!(cs_hits.len(), 1);
+
+        let runs = vec![TextRun::plain("Hello world")];
+        let bolded = toggle_run_style_utf16(&runs, "bold", 6, 11, None);
+        assert_eq!(bolded.len(), 2);
+        assert!(!bolded[0].style.bold);
+        assert_eq!(bolded[0].text, "Hello ");
+        assert!(bolded[1].style.bold);
+        assert_eq!(bolded[1].text, "world");
+
+        // Toggle off coalesces back into a single plain run
+        let unbolded = toggle_run_style_utf16(&bolded, "bold", 6, 11, None);
+        assert_eq!(unbolded.len(), 1);
+        assert!(!unbolded[0].style.bold);
+        assert_eq!(unbolded[0].text, "Hello world");
+    }
+}

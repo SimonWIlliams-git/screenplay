@@ -1,5 +1,6 @@
 mod spellcheck;
 
+use screenplay_core::beat_svg::export_beat_board_svg;
 use screenplay_core::calibration::{
     compare_with_reference_pdf, generate_fd13_calibration_script, CalibrationReport,
 };
@@ -11,12 +12,12 @@ use screenplay_core::fdx::{parse_fdx, serialize_fdx};
 use screenplay_core::fountain::{export_fountain, import_fountain};
 use screenplay_core::model::{
     BeatCard, BeatConnection, Bookmark, ContentBlock, Document, ElementType, OutlineGroup,
-    ScriptTag, TextRun,
+    Paragraph, ScriptTag, TextRun,
 };
 use screenplay_core::ops::{
     clear_all_revisions, compare_with_previous_draft, delete_text_range, merge_into_dual_dialogue,
-    rename_character, rename_location, reorder_scene, replace_all_text, split_dual_dialogue,
-    toggle_omit_scene,
+    paste_screenplay_text, rename_character, rename_location, reorder_scene, replace_all_text,
+    search_blocks, split_dual_dialogue, toggle_omit_scene, toggle_run_style_utf16,
 };
 use screenplay_core::paginator::{
     diff_layout, lock_pages, number_and_lock_scenes, paginate_with_cache, unlock_pages,
@@ -38,11 +39,158 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, Manager, State, WindowEvent};
 
+const MAX_UNDO_ENTRIES: usize = 200;
+const MAX_SNAPSHOT_ENTRIES: usize = 35;
+
+#[derive(Clone)]
+pub struct MetaSnapshot {
+    pub beats: Vec<BeatCard>,
+    pub beat_connections: Vec<BeatConnection>,
+    pub beat_board_template: String,
+    pub character_highlights: std::collections::BTreeMap<String, String>,
+    pub outline_groups: Vec<OutlineGroup>,
+    pub bookmarks: Vec<Bookmark>,
+    pub tags: Vec<ScriptTag>,
+}
+
+impl MetaSnapshot {
+    fn from_doc(doc: &Document) -> Self {
+        Self {
+            beats: doc.beats.clone(),
+            beat_connections: doc.beat_connections.clone(),
+            beat_board_template: doc.beat_board_template.clone(),
+            character_highlights: doc.character_highlights.clone(),
+            outline_groups: doc.outline_groups.clone(),
+            bookmarks: doc.bookmarks.clone(),
+            tags: doc.tags.clone(),
+        }
+    }
+
+    fn apply_to(&self, doc: &mut Document) {
+        doc.beats = self.beats.clone();
+        doc.beat_connections = self.beat_connections.clone();
+        doc.beat_board_template = self.beat_board_template.clone();
+        doc.character_highlights = self.character_highlights.clone();
+        doc.outline_groups = self.outline_groups.clone();
+        doc.bookmarks = self.bookmarks.clone();
+        doc.tags = self.tags.clone();
+    }
+}
+
+#[derive(Clone)]
+pub enum HistoryEntry {
+    Paragraph {
+        block_index: usize,
+        before: Box<Paragraph>,
+        after: Box<Paragraph>,
+    },
+    Meta {
+        before: Box<MetaSnapshot>,
+        after: Box<MetaSnapshot>,
+    },
+    Snapshot {
+        doc: Arc<Document>,
+    },
+}
+
+fn now_epoch_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}
+
+fn push_bounded_history(stack: &mut Vec<HistoryEntry>, entry: HistoryEntry) {
+    stack.push(entry);
+    if stack.len() <= MAX_UNDO_ENTRIES {
+        let snaps = stack
+            .iter()
+            .filter(|e| matches!(e, HistoryEntry::Snapshot { .. }))
+            .count();
+        if snaps <= MAX_SNAPSHOT_ENTRIES {
+            return;
+        }
+    }
+    let mut kept = Vec::with_capacity(MAX_UNDO_ENTRIES);
+    let mut snap_count = 0usize;
+    for item in stack.drain(..).rev() {
+        if matches!(item, HistoryEntry::Snapshot { .. }) {
+            if snap_count >= MAX_SNAPSHOT_ENTRIES {
+                continue;
+            }
+            snap_count += 1;
+        }
+        kept.push(item);
+        if kept.len() >= MAX_UNDO_ENTRIES {
+            break;
+        }
+    }
+    kept.reverse();
+    *stack = kept;
+}
+
 pub struct TabCache {
     pub doc: Arc<Document>,
     pub layout: Arc<LayoutDocument>,
     pub wrap_cache: PaginationWrapCache,
     pub dirty: bool,
+    pub undo_stack: Vec<HistoryEntry>,
+    pub redo_stack: Vec<HistoryEntry>,
+    pub last_para_undo_ms: u128,
+}
+
+impl TabCache {
+    fn new(
+        doc: Arc<Document>,
+        layout: Arc<LayoutDocument>,
+        wrap_cache: PaginationWrapCache,
+        dirty: bool,
+    ) -> Self {
+        Self {
+            doc,
+            layout,
+            wrap_cache,
+            dirty,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            last_para_undo_ms: 0,
+        }
+    }
+
+    fn record_undo(&mut self, entry: HistoryEntry) {
+        push_bounded_history(&mut self.undo_stack, entry);
+        self.redo_stack.clear();
+    }
+
+    fn record_paragraph_undo(
+        &mut self,
+        block_index: usize,
+        before: Paragraph,
+        after: Paragraph,
+        coalesce: bool,
+    ) {
+        let now = now_epoch_ms();
+        if coalesce && now.saturating_sub(self.last_para_undo_ms) <= 650 {
+            if let Some(HistoryEntry::Paragraph {
+                block_index: prev_idx,
+                after: prev_after,
+                ..
+            }) = self.undo_stack.last_mut()
+            {
+                if *prev_idx == block_index {
+                    **prev_after = after;
+                    self.redo_stack.clear();
+                    return;
+                }
+            }
+        }
+        self.last_para_undo_ms = now;
+        self.record_undo(HistoryEntry::Paragraph {
+            block_index,
+            before: Box::new(before),
+            after: Box::new(after),
+        });
+    }
 }
 
 pub struct AppRuntimeState {
@@ -164,6 +312,27 @@ pub struct ReorderResult {
 pub struct ReplaceResult {
     pub bundle: DocumentBundle,
     pub replaced_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PasteResult {
+    pub bundle: DocumentBundle,
+    pub target_block_index: Option<usize>,
+    pub pasted_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct HistoryState {
+    pub can_undo: bool,
+    pub can_redo: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UndoRedoResult {
+    pub bundle: DocumentBundle,
+    pub selected_block_index: Option<usize>,
+    pub can_undo: bool,
+    pub can_redo: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -402,15 +571,7 @@ fn cache_doc_and_layout(
 ) {
     let key = active_tab_key(state);
     if let Ok(mut tabs) = state.tabs.lock() {
-        tabs.insert(
-            key,
-            TabCache {
-                doc,
-                layout,
-                wrap_cache,
-                dirty,
-            },
-        );
+        tabs.insert(key, TabCache::new(doc, layout, wrap_cache, dirty));
     }
     sync_global_dirty_from_tabs(state);
 }
@@ -424,15 +585,7 @@ fn cache_doc_only(state: &State<'_, AppRuntimeState>, doc: Arc<Document>, dirty:
         } else {
             let mut wc = PaginationWrapCache::new();
             let layout = Arc::new(paginate_with_cache(&doc, &mut wc));
-            tabs.insert(
-                key,
-                TabCache {
-                    doc,
-                    layout,
-                    wrap_cache: wc,
-                    dirty,
-                },
-            );
+            tabs.insert(key, TabCache::new(doc, layout, wc, dirty));
         }
     }
     sync_global_dirty_from_tabs(state);
@@ -515,21 +668,52 @@ fn new_document(state: State<'_, AppRuntimeState>) -> DocumentBundle {
 }
 
 #[tauri::command]
-fn paginate_document(mut doc: Document, state: State<'_, AppRuntimeState>) -> DocumentBundle {
+fn paginate_document(
+    mut doc: Document,
+    record_undo: Option<bool>,
+    state: State<'_, AppRuntimeState>,
+) -> DocumentBundle {
     doc.refresh_smart_type();
     let key = active_tab_key(&state);
-    let mut wc = state
-        .tabs
-        .lock()
-        .ok()
-        .and_then(|mut t| t.get_mut(&key).map(|tab| std::mem::take(&mut tab.wrap_cache)))
-        .unwrap_or_default();
-    let layout = Arc::new(paginate_with_cache(&doc, &mut wc));
-    let doc_arc = Arc::new(doc);
-    cache_doc_and_layout(&state, Arc::clone(&doc_arc), Arc::clone(&layout), wc, true);
+    let mut tabs = match state.tabs.lock() {
+        Ok(g) => g,
+        Err(_) => {
+            let (d, l, _) = paginate_fresh_bundle(doc);
+            return DocumentBundle {
+                document: d,
+                layout: l,
+            };
+        }
+    };
+    let (doc_arc, layout_arc) = if let Some(tab) = tabs.get_mut(&key) {
+        if record_undo.unwrap_or(true) {
+            let prev_arc = Arc::clone(&tab.doc);
+            tab.record_undo(HistoryEntry::Snapshot { doc: prev_arc });
+        }
+        let layout_arc = Arc::new(paginate_with_cache(&doc, &mut tab.wrap_cache));
+        let doc_arc = Arc::new(doc);
+        tab.doc = Arc::clone(&doc_arc);
+        tab.layout = Arc::clone(&layout_arc);
+        tab.dirty = true;
+        (doc_arc, layout_arc)
+    } else {
+        let mut wc = PaginationWrapCache::new();
+        let layout_arc = Arc::new(paginate_with_cache(&doc, &mut wc));
+        let doc_arc = Arc::new(doc);
+        tabs.insert(
+            key,
+            TabCache::new(Arc::clone(&doc_arc), Arc::clone(&layout_arc), wc, true),
+        );
+        (doc_arc, layout_arc)
+    };
+    let any_dirty = tabs.values().any(|t| t.dirty);
+    drop(tabs);
+    if let Ok(mut d) = state.dirty.lock() {
+        *d = any_dirty;
+    }
     DocumentBundle {
         document: doc_arc,
-        layout,
+        layout: layout_arc,
     }
 }
 
@@ -543,6 +727,7 @@ fn update_paragraph_delta(
     runs: Vec<TextRun>,
     element_type: Option<ElementType>,
     revision_id: Option<u32>,
+    coalesce: Option<bool>,
     state: State<'_, AppRuntimeState>,
 ) -> Result<LayoutDelta, String> {
     let key = active_tab_key(&state);
@@ -550,27 +735,32 @@ fn update_paragraph_delta(
     let tab = tabs
         .get_mut(&key)
         .ok_or_else(|| "No active document cached in Rust state".to_string())?;
-    let doc = Arc::make_mut(&mut tab.doc);
-    let blk = doc
-        .blocks
-        .get_mut(block_index)
-        .ok_or_else(|| format!("Block index {} out of range", block_index))?;
-    match blk {
-        ContentBlock::Paragraph(p) => {
-            p.runs = runs;
-            if let Some(et) = element_type {
-                p.element_type = et;
+    let (before_para, after_para) = {
+        let doc = Arc::make_mut(&mut tab.doc);
+        let blk = doc
+            .blocks
+            .get_mut(block_index)
+            .ok_or_else(|| format!("Block index {} out of range", block_index))?;
+        match blk {
+            ContentBlock::Paragraph(p) => {
+                let before = p.clone();
+                p.runs = runs;
+                if let Some(et) = element_type {
+                    p.element_type = et;
+                }
+                p.revision_id = revision_id;
+                if !p.alternates.is_empty() && p.active_alternate < p.alternates.len() {
+                    p.alternates[p.active_alternate] = p.plain_text();
+                }
+                (before, p.clone())
             }
-            p.revision_id = revision_id;
-            if !p.alternates.is_empty() && p.active_alternate < p.alternates.len() {
-                p.alternates[p.active_alternate] = p.plain_text();
+            ContentBlock::DualDialogue(_) => {
+                return Err("Delta update targets DualDialogue block".to_string());
             }
         }
-        ContentBlock::DualDialogue(_) => {
-            return Err("Delta update targets DualDialogue block".to_string());
-        }
-    }
-    let next_layout = paginate_with_cache(doc, &mut tab.wrap_cache);
+    };
+    tab.record_paragraph_undo(block_index, before_para, after_para, coalesce.unwrap_or(true));
+    let next_layout = paginate_with_cache(&tab.doc, &mut tab.wrap_cache);
     let delta = diff_layout(Some(tab.layout.as_ref()), &next_layout);
     tab.layout = Arc::new(next_layout);
     tab.dirty = true;
@@ -626,28 +816,36 @@ fn update_doc_meta(
     let key = active_tab_key(&state);
     let mut tabs = state.tabs.lock().map_err(|e| e.to_string())?;
     if let Some(tab) = tabs.get_mut(&key) {
-        let doc = Arc::make_mut(&mut tab.doc);
-        if let Some(b) = beats {
-            doc.beats = b;
+        let before = MetaSnapshot::from_doc(&tab.doc);
+        {
+            let doc = Arc::make_mut(&mut tab.doc);
+            if let Some(b) = beats {
+                doc.beats = b;
+            }
+            if let Some(bc) = beat_connections {
+                doc.beat_connections = bc;
+            }
+            if let Some(tpl) = beat_board_template {
+                doc.beat_board_template = tpl;
+            }
+            if let Some(h) = character_highlights {
+                doc.character_highlights = h;
+            }
+            if let Some(og) = outline_groups {
+                doc.outline_groups = og;
+            }
+            if let Some(bm) = bookmarks {
+                doc.bookmarks = bm;
+            }
+            if let Some(tg) = tags {
+                doc.tags = tg;
+            }
         }
-        if let Some(bc) = beat_connections {
-            doc.beat_connections = bc;
-        }
-        if let Some(tpl) = beat_board_template {
-            doc.beat_board_template = tpl;
-        }
-        if let Some(h) = character_highlights {
-            doc.character_highlights = h;
-        }
-        if let Some(og) = outline_groups {
-            doc.outline_groups = og;
-        }
-        if let Some(bm) = bookmarks {
-            doc.bookmarks = bm;
-        }
-        if let Some(tg) = tags {
-            doc.tags = tg;
-        }
+        let after = MetaSnapshot::from_doc(&tab.doc);
+        tab.record_undo(HistoryEntry::Meta {
+            before: Box::new(before),
+            after: Box::new(after),
+        });
         tab.dirty = true;
     }
     drop(tabs);
@@ -1113,7 +1311,23 @@ async fn compare_with_fdx(
         .await
         .map_err(|e| format!("Compare FDX task failed: {}", e))??;
 
-    cache_doc_and_layout(&state, Arc::clone(&next_doc), Arc::clone(&next_layout), wc, true);
+    let key = active_tab_key(&state);
+    if let Ok(mut tabs) = state.tabs.lock() {
+        if let Some(tab) = tabs.get_mut(&key) {
+            let prev = Arc::clone(&tab.doc);
+            tab.record_undo(HistoryEntry::Snapshot { doc: prev });
+            tab.doc = Arc::clone(&next_doc);
+            tab.layout = Arc::clone(&next_layout);
+            tab.wrap_cache = wc;
+            tab.dirty = true;
+        } else {
+            tabs.insert(
+                key,
+                TabCache::new(Arc::clone(&next_doc), Arc::clone(&next_layout), wc, true),
+            );
+        }
+    }
+    sync_global_dirty_from_tabs(&state);
     Ok(CompareResult {
         bundle: DocumentBundle {
             document: next_doc,
@@ -1135,25 +1349,29 @@ where
     let key = active_tab_key(state);
     let mut tabs = state.tabs.lock().map_err(|e| e.to_string())?;
     let (doc_arc, layout_arc, res) = if let Some(mut d) = doc {
-        let mut wc = tabs
-            .get_mut(&key)
-            .map(|t| std::mem::take(&mut t.wrap_cache))
-            .unwrap_or_default();
         let res = f(&mut d);
-        let layout_arc = Arc::new(paginate_with_cache(&d, &mut wc));
-        let doc_arc = Arc::new(d);
-        tabs.insert(
-            key,
-            TabCache {
-                doc: Arc::clone(&doc_arc),
-                layout: Arc::clone(&layout_arc),
-                wrap_cache: wc,
-                dirty: true,
-            },
-        );
-        (doc_arc, layout_arc, res)
+        if let Some(tab) = tabs.get_mut(&key) {
+            let prev_arc = Arc::clone(&tab.doc);
+            tab.record_undo(HistoryEntry::Snapshot { doc: prev_arc });
+            let layout_arc = Arc::new(paginate_with_cache(&d, &mut tab.wrap_cache));
+            let doc_arc = Arc::new(d);
+            tab.doc = Arc::clone(&doc_arc);
+            tab.layout = Arc::clone(&layout_arc);
+            tab.dirty = true;
+            (doc_arc, layout_arc, res)
+        } else {
+            let mut wc = PaginationWrapCache::new();
+            let layout_arc = Arc::new(paginate_with_cache(&d, &mut wc));
+            let doc_arc = Arc::new(d);
+            tabs.insert(
+                key,
+                TabCache::new(Arc::clone(&doc_arc), Arc::clone(&layout_arc), wc, true),
+            );
+            (doc_arc, layout_arc, res)
+        }
     } else if let Some(tab) = tabs.get_mut(&key) {
-        // Zero-copy in-place mutation when Arc strong_count == 1
+        let prev_arc = Arc::clone(&tab.doc);
+        tab.record_undo(HistoryEntry::Snapshot { doc: prev_arc });
         let doc_mut = Arc::make_mut(&mut tab.doc);
         let res = f(doc_mut);
         let next_layout = Arc::new(paginate_with_cache(doc_mut, &mut tab.wrap_cache));
@@ -1176,6 +1394,132 @@ where
         },
         res,
     ))
+}
+
+#[tauri::command]
+fn get_history_state_cmd(state: State<'_, AppRuntimeState>) -> HistoryState {
+    let key = active_tab_key(&state);
+    state
+        .tabs
+        .lock()
+        .ok()
+        .and_then(|tabs| {
+            tabs.get(&key).map(|t| HistoryState {
+                can_undo: !t.undo_stack.is_empty(),
+                can_redo: !t.redo_stack.is_empty(),
+            })
+        })
+        .unwrap_or(HistoryState {
+            can_undo: false,
+            can_redo: false,
+        })
+}
+
+fn apply_history_step(
+    state: &State<'_, AppRuntimeState>,
+    is_undo: bool,
+) -> Result<Option<UndoRedoResult>, String> {
+    let key = active_tab_key(state);
+    let mut tabs = state.tabs.lock().map_err(|e| e.to_string())?;
+    let Some(tab) = tabs.get_mut(&key) else {
+        return Ok(None);
+    };
+    let entry = if is_undo {
+        tab.undo_stack.pop()
+    } else {
+        tab.redo_stack.pop()
+    };
+    let Some(entry) = entry else {
+        return Ok(None);
+    };
+
+    let mut selected_block_index = None;
+    match entry {
+        HistoryEntry::Paragraph {
+            block_index,
+            before,
+            after,
+        } => {
+            let target_para = if is_undo {
+                (*before).clone()
+            } else {
+                (*after).clone()
+            };
+            {
+                let doc_mut = Arc::make_mut(&mut tab.doc);
+                if let Some(blk) = doc_mut.blocks.get_mut(block_index) {
+                    *blk = ContentBlock::Paragraph(target_para);
+                }
+            }
+            let next_layout = Arc::new(paginate_with_cache(&tab.doc, &mut tab.wrap_cache));
+            tab.layout = next_layout;
+            selected_block_index = Some(block_index);
+            let pushed = HistoryEntry::Paragraph {
+                block_index,
+                before,
+                after,
+            };
+            if is_undo {
+                push_bounded_history(&mut tab.redo_stack, pushed);
+            } else {
+                push_bounded_history(&mut tab.undo_stack, pushed);
+            }
+        }
+        HistoryEntry::Meta { before, after } => {
+            {
+                let doc_mut = Arc::make_mut(&mut tab.doc);
+                if is_undo {
+                    before.apply_to(doc_mut);
+                } else {
+                    after.apply_to(doc_mut);
+                }
+            }
+            let pushed = HistoryEntry::Meta { before, after };
+            if is_undo {
+                push_bounded_history(&mut tab.redo_stack, pushed);
+            } else {
+                push_bounded_history(&mut tab.undo_stack, pushed);
+            }
+        }
+        HistoryEntry::Snapshot { doc: restored } => {
+            let current_arc = Arc::clone(&tab.doc);
+            let pushed = HistoryEntry::Snapshot { doc: current_arc };
+            if is_undo {
+                push_bounded_history(&mut tab.redo_stack, pushed);
+            } else {
+                push_bounded_history(&mut tab.undo_stack, pushed);
+            }
+            let next_layout = Arc::new(paginate_with_cache(&restored, &mut tab.wrap_cache));
+            tab.doc = restored;
+            tab.layout = next_layout;
+        }
+    }
+
+    tab.dirty = true;
+    let res = UndoRedoResult {
+        bundle: DocumentBundle {
+            document: Arc::clone(&tab.doc),
+            layout: Arc::clone(&tab.layout),
+        },
+        selected_block_index,
+        can_undo: !tab.undo_stack.is_empty(),
+        can_redo: !tab.redo_stack.is_empty(),
+    };
+    drop(tabs);
+    if let Ok(mut d) = state.dirty.lock() {
+        *d = true;
+    }
+    Ok(Some(res))
+}
+
+#[tauri::command]
+fn undo_cmd(state: State<'_, AppRuntimeState>) -> Result<Option<UndoRedoResult>, String> {
+    apply_history_step(&state, true)
+}
+
+#[tauri::command]
+fn redo_cmd(state: State<'_, AppRuntimeState>) -> Result<Option<UndoRedoResult>, String> {
+    apply_history_step(&state, false)
 }
 
 #[tauri::command]
@@ -1312,6 +1656,86 @@ fn replace_all_cmd(
         bundle,
         replaced_count,
     })
+}
+
+#[tauri::command]
+fn search_blocks_cmd(
+    query: String,
+    case_sensitive: bool,
+    state: State<'_, AppRuntimeState>,
+) -> Result<Vec<usize>, String> {
+    let doc_arc = resolve_doc_arc(None, &state)?;
+    Ok(search_blocks(&doc_arc, &query, case_sensitive))
+}
+
+#[tauri::command]
+fn paste_screenplay_text_cmd(
+    doc: Option<Document>,
+    block_index: usize,
+    raw_text: String,
+    state: State<'_, AppRuntimeState>,
+) -> Result<PasteResult, String> {
+    let (bundle, outcome) =
+        mutate_active_doc(doc, &state, |d| paste_screenplay_text(d, block_index, &raw_text))?;
+    let (target_block_index, pasted_count) = match outcome {
+        Some((t, c)) => (Some(t), c),
+        None => (None, 0),
+    };
+    Ok(PasteResult {
+        bundle,
+        target_block_index,
+        pasted_count,
+    })
+}
+
+#[tauri::command]
+fn toggle_paragraph_style_cmd(
+    block_index: usize,
+    prop: String,
+    sel_start: usize,
+    sel_end: usize,
+    state: State<'_, AppRuntimeState>,
+) -> Result<LayoutDelta, String> {
+    let key = active_tab_key(&state);
+    let mut tabs = state.tabs.lock().map_err(|e| e.to_string())?;
+    let tab = tabs
+        .get_mut(&key)
+        .ok_or_else(|| "No active document cached in Rust state".to_string())?;
+    let (before_para, after_para) = {
+        let doc = Arc::make_mut(&mut tab.doc);
+        let active_rev = if doc.revisions.active {
+            Some(doc.revisions.active_set_id)
+        } else {
+            None
+        };
+        let blk = doc
+            .blocks
+            .get_mut(block_index)
+            .ok_or_else(|| format!("Block index {} out of range", block_index))?;
+        match blk {
+            ContentBlock::Paragraph(p) => {
+                let before = p.clone();
+                p.runs = toggle_run_style_utf16(&p.runs, &prop, sel_start, sel_end, active_rev);
+                if let Some(rev) = active_rev {
+                    p.revision_id = Some(rev);
+                }
+                (before, p.clone())
+            }
+            ContentBlock::DualDialogue(_) => {
+                return Err("Style toggle targets DualDialogue block".to_string());
+            }
+        }
+    };
+    tab.record_paragraph_undo(block_index, before_para, after_para, false);
+    let next_layout = paginate_with_cache(&tab.doc, &mut tab.wrap_cache);
+    let delta = diff_layout(Some(tab.layout.as_ref()), &next_layout);
+    tab.layout = Arc::new(next_layout);
+    tab.dirty = true;
+    drop(tabs);
+    if let Ok(mut d) = state.dirty.lock() {
+        *d = true;
+    }
+    Ok(delta)
 }
 
 #[tauri::command]
@@ -1635,6 +2059,25 @@ async fn export_diff_pdf_cmd(
 }
 
 #[tauri::command]
+async fn export_beat_board_svg_cmd(
+    doc: Option<Document>,
+    path: String,
+    language: String,
+    state: State<'_, AppRuntimeState>,
+) -> Result<usize, String> {
+    validate_ipc_path_ext(Path::new(&path), &["svg"])?;
+    let doc_arc = resolve_doc_arc(doc, &state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let svg = export_beat_board_svg(&doc_arc, &language);
+        let len = svg.len();
+        write_bytes_atomic(Path::new(&path), svg.as_bytes())?;
+        Ok(len)
+    })
+    .await
+    .map_err(|e| format!("Beat Board SVG export task failed: {}", e))?
+}
+
+#[tauri::command]
 async fn export_docx_cmd(
     doc: Option<Document>,
     path: String,
@@ -1678,6 +2121,9 @@ pub fn run() {
             paginate_document,
             update_paragraph_delta,
             update_doc_meta,
+            undo_cmd,
+            redo_cmd,
+            get_history_state_cmd,
             set_scene_color_cmd,
             set_paragraph_alternates_cmd,
             register_active_tab_id_cmd,
@@ -1694,6 +2140,7 @@ pub fn run() {
             import_rtf_file,
             import_fdr_file,
             export_fountain_file,
+            export_beat_board_svg_cmd,
             export_docx_cmd,
             export_pdf_file,
             export_pdf_with_options_file,
@@ -1720,6 +2167,9 @@ pub fn run() {
             remove_custom_dictionary_word_cmd,
             toggle_omit_scene_cmd,
             replace_all_cmd,
+            search_blocks_cmd,
+            paste_screenplay_text_cmd,
+            toggle_paragraph_style_cmd,
             load_user_settings,
             save_user_settings,
             autosave_backup,

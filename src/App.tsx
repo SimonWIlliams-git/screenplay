@@ -12,17 +12,13 @@ import { StatusBar } from "./components/StatusBar";
 import { TabBar, TabBarItem } from "./components/TabBar";
 import type { PaletteCommand } from "./components/modals/UtilityModals";
 import {
-  ParsedPasteBlock,
   applyLayoutDelta,
   countDocWords,
   countTextWords,
 } from "./layoutUtils";
 import {
   ScriptTab,
-  UndoEntry,
-  captureDocMeta,
   makeParagraph,
-  pushBoundedUndo,
   tabDisplayLabel,
 } from "./hooks/undoHistory";
 import { useUserSettings } from "./hooks/useUserSettings";
@@ -162,10 +158,9 @@ export const App: React.FC = () => {
   const [prefillTagText, setPrefillTagText] = useState("");
   const paginationSeqRef = useRef(0);
 
-  // Lightweight Delta Undo / Redo history (200B paragraph deltas + bounded structural snapshots)
-  const [undoStack, setUndoStack] = useState<UndoEntry[]>([]);
-  const [redoStack, setRedoStack] = useState<UndoEntry[]>([]);
-  const lastUndoPushRef = useRef<number>(0);
+  // Rust-backed Undo / Redo availability flags (history stacks live inside Rust TabCache!)
+  const [canUndo, setCanUndo] = useState(false);
+  const [canRedo, setCanRedo] = useState(false);
 
   // Find & Replace bar
   const [showFindBar, setShowFindBar] = useState(false);
@@ -230,22 +225,19 @@ export const App: React.FC = () => {
   }, []);
 
   const repaginate = useCallback(
-    async (nextDoc: DocumentModel, recordUndo = true, coalesceTyping = false) => {
-      if (recordUndo && doc) {
-        const now = Date.now();
-        if (!coalesceTyping || now - lastUndoPushRef.current > 650) {
-          setUndoStack((prev) => pushBoundedUndo(prev, { kind: "snapshot", doc }));
-          setRedoStack([]);
-          lastUndoPushRef.current = now;
-        }
-      }
+    async (nextDoc: DocumentModel, recordUndo = true, _coalesceTyping = false) => {
       const seq = ++paginationSeqRef.current;
       setDoc(nextDoc);
       setCurrentWords(countDocWords(nextDoc));
       setDirty(true);
+      if (recordUndo) {
+        setCanUndo(true);
+        setCanRedo(false);
+      }
       try {
         const bundle = await invoke<DocumentBundle>("paginate_document", {
           doc: nextDoc,
+          recordUndo,
         });
         if (seq !== paginationSeqRef.current) return;
         setDoc(bundle.document);
@@ -254,7 +246,7 @@ export const App: React.FC = () => {
         setStatusMessage(`Pagination error: ${String(err)}`);
       }
     },
-    [doc]
+    []
   );
 
   // 1-frame (20 ms) coalescing queue for rapid key-repeat bursts (e.g. holding Backspace at 30 chars/sec)
@@ -267,6 +259,7 @@ export const App: React.FC = () => {
       runs: TextRun[];
       elementType: ElementType | null;
       revisionId: number | null;
+      coalesce: boolean;
     } | null;
   }>({ timer: null, payload: null });
 
@@ -285,6 +278,7 @@ export const App: React.FC = () => {
         runs: p.runs,
         elementType: p.elementType,
         revisionId: p.revisionId,
+        coalesce: p.coalesce,
       });
       if (p.seq !== paginationSeqRef.current) return;
       setLayout((prevLayout) => applyLayoutDelta(prevLayout, delta));
@@ -294,8 +288,8 @@ export const App: React.FC = () => {
     }
   }, [repaginate]);
 
-  // Ultra-fast bidirectional delta pagination + 200-byte Delta Undo + O(1) incremental word count + 1-frame coalescing:
-  // - Sends only ~100B paragraph delta to Rust
+  // Ultra-fast bidirectional delta pagination + Rust-backed Delta Undo + O(1) incremental word count + 1-frame coalescing:
+  // - Sends only ~100B paragraph delta to Rust (which also records coalesced Undo history in TabCache!)
   // - Receives only the 1-2 changed pages (`LayoutDelta`, ~3 KB instead of 600 KB!)
   // - Coalesces rapid key-repeat bursts within 20 ms while keeping React typing latency at 0 ms!
   const repaginateParagraphDelta = useCallback(
@@ -319,28 +313,8 @@ export const App: React.FC = () => {
             setCurrentWords((w) => Math.max(0, w + wordDelta));
           }
           if (recordUndo) {
-            const now = Date.now();
-            setUndoStack((prev) => {
-              const top = prev[prev.length - 1];
-              if (
-                coalesceTyping &&
-                now - lastUndoPushRef.current <= 650 &&
-                top?.kind === "paragraph" &&
-                top.blockIndex === blockIndex
-              ) {
-                const updated = [...prev];
-                updated[updated.length - 1] = { ...top, after: nextBlk.data };
-                return updated;
-              }
-              lastUndoPushRef.current = now;
-              return pushBoundedUndo(prev, {
-                kind: "paragraph",
-                blockIndex,
-                before: prevBlk.data,
-                after: nextBlk.data,
-              });
-            });
-            setRedoStack([]);
+            setCanUndo(true);
+            setCanRedo(false);
           }
         }
       }
@@ -353,7 +327,15 @@ export const App: React.FC = () => {
       setDoc(nextDoc);
       setDirty(true);
 
-      const payload = { seq, nextDoc, blockIndex, runs, elementType, revisionId };
+      const payload = {
+        seq,
+        nextDoc,
+        blockIndex,
+        runs,
+        elementType,
+        revisionId,
+        coalesce: coalesceTyping,
+      };
       if (coalesceTyping) {
         if (pendingDeltaRef.current.timer !== null) {
           window.clearTimeout(pendingDeltaRef.current.timer);
@@ -408,13 +390,13 @@ export const App: React.FC = () => {
                 filePath: initialPath,
                 dirty: initialDirty,
                 selectedBlockIndex: 0,
-                undoStack: [],
-                redoStack: [],
                 initialWords: words,
                 currentWords: words,
               },
             ]);
             setActiveTabId(tabId);
+            setCanUndo(false);
+            setCanRedo(false);
             invoke("register_active_tab_id_cmd", { tabId }).catch(() => {});
             setStatusMessage(
               `Opened ${startupPath} (${bundle.layout.total_pages} pages).`
@@ -434,13 +416,13 @@ export const App: React.FC = () => {
               filePath: null,
               dirty: false,
               selectedBlockIndex: 0,
-              undoStack: [],
-              redoStack: [],
               initialWords: words,
               currentWords: words,
             },
           ]);
           setActiveTabId(tabId);
+          setCanUndo(false);
+          setCanRedo(false);
           invoke("register_active_tab_id_cmd", { tabId }).catch(() => {});
         });
       })
@@ -549,100 +531,58 @@ export const App: React.FC = () => {
   };
 
   const handleUndo = useCallback(async () => {
-    if (undoStack.length === 0 || !doc) return;
-    const entry = undoStack[undoStack.length - 1];
-    setUndoStack((s) => s.slice(0, -1));
-    if (entry.kind === "paragraph") {
-      const blocks = [...doc.blocks];
-      blocks[entry.blockIndex] = { kind: "Paragraph", data: entry.before };
-      const nextDoc = { ...doc, blocks };
-      setRedoStack((s) => pushBoundedUndo(s, entry));
-      setSelectedBlockIndex(entry.blockIndex);
-      await repaginateParagraphDelta(
-        nextDoc,
-        entry.blockIndex,
-        entry.before.runs,
-        entry.before.element_type,
-        entry.before.revision_id,
-        false,
-        false
-      );
-    } else if (entry.kind === "meta") {
-      const m = entry.before;
-      setRedoStack((s) => pushBoundedUndo(s, entry));
-      setDoc({ ...doc, ...m });
-      setDirty(true);
-      invoke("update_doc_meta", {
-        beats: m.beats,
-        beatConnections: m.beat_connections,
-        beatBoardTemplate: m.beat_board_template,
-        characterHighlights: null,
-        outlineGroups: m.outline_groups,
-        bookmarks: m.bookmarks,
-        tags: m.tags,
-      }).catch(() => {});
-    } else {
-      try {
-        const bundle = await invoke<DocumentBundle>("paginate_document", { doc: entry.doc });
-        setRedoStack((s) => pushBoundedUndo(s, { kind: "snapshot", doc }));
-        applyBundle(bundle);
-        setDirty(true);
-      } catch (err) {
-        setUndoStack((s) => [...s, entry]);
-        setStatusMessage(`Undo failed: ${String(err)}`);
+    if (!canUndo || !doc) return;
+    try {
+      await flushPendingDelta();
+      const res = await invoke<{
+        bundle: DocumentBundle;
+        selected_block_index: number | null;
+        can_undo: boolean;
+        can_redo: boolean;
+      } | null>("undo_cmd");
+      if (!res) {
+        setCanUndo(false);
         return;
       }
+      applyBundle(res.bundle);
+      if (res.selected_block_index !== null) {
+        setSelectedBlockIndex(res.selected_block_index);
+      }
+      setCanUndo(res.can_undo);
+      setCanRedo(res.can_redo);
+      setDirty(true);
+      setStatusMessage("Undid last edit.");
+    } catch (err) {
+      setStatusMessage(`Undo failed: ${String(err)}`);
     }
-    setStatusMessage("Undid last edit.");
-  }, [undoStack, doc, repaginateParagraphDelta, applyBundle]);
+  }, [canUndo, doc, flushPendingDelta, applyBundle]);
 
   const handleRedo = useCallback(async () => {
-    if (redoStack.length === 0 || !doc) return;
-    const entry = redoStack[redoStack.length - 1];
-    setRedoStack((s) => s.slice(0, -1));
-    if (entry.kind === "paragraph") {
-      const blocks = [...doc.blocks];
-      blocks[entry.blockIndex] = { kind: "Paragraph", data: entry.after };
-      const nextDoc = { ...doc, blocks };
-      setUndoStack((s) => pushBoundedUndo(s, entry));
-      setSelectedBlockIndex(entry.blockIndex);
-      await repaginateParagraphDelta(
-        nextDoc,
-        entry.blockIndex,
-        entry.after.runs,
-        entry.after.element_type,
-        entry.after.revision_id,
-        false,
-        false
-      );
-    } else if (entry.kind === "meta") {
-      const m = entry.after;
-      setUndoStack((s) => pushBoundedUndo(s, entry));
-      setDoc({ ...doc, ...m });
-      setDirty(true);
-      invoke("update_doc_meta", {
-        beats: m.beats,
-        beatConnections: m.beat_connections,
-        beatBoardTemplate: m.beat_board_template,
-        characterHighlights: null,
-        outlineGroups: m.outline_groups,
-        bookmarks: m.bookmarks,
-        tags: m.tags,
-      }).catch(() => {});
-    } else {
-      try {
-        const bundle = await invoke<DocumentBundle>("paginate_document", { doc: entry.doc });
-        setUndoStack((s) => pushBoundedUndo(s, { kind: "snapshot", doc }));
-        applyBundle(bundle);
-        setDirty(true);
-      } catch (err) {
-        setRedoStack((s) => [...s, entry]);
-        setStatusMessage(`Redo failed: ${String(err)}`);
+    if (!canRedo || !doc) return;
+    try {
+      await flushPendingDelta();
+      const res = await invoke<{
+        bundle: DocumentBundle;
+        selected_block_index: number | null;
+        can_undo: boolean;
+        can_redo: boolean;
+      } | null>("redo_cmd");
+      if (!res) {
+        setCanRedo(false);
         return;
       }
+      applyBundle(res.bundle);
+      if (res.selected_block_index !== null) {
+        setSelectedBlockIndex(res.selected_block_index);
+      }
+      setCanUndo(res.can_undo);
+      setCanRedo(res.can_redo);
+      setDirty(true);
+      setStatusMessage("Redid edit.");
+    } catch (err) {
+      setStatusMessage(`Redo failed: ${String(err)}`);
     }
-    setStatusMessage("Redid edit.");
-  }, [redoStack, doc, repaginateParagraphDelta, applyBundle]);
+  }, [canRedo, doc, flushPendingDelta, applyBundle]);
 
   const snapshotCurrentIntoTabs = useCallback(
     (sourceTabs: ScriptTab[]): ScriptTab[] => {
@@ -655,15 +595,13 @@ export const App: React.FC = () => {
         filePath,
         dirty,
         selectedBlockIndex,
-        undoStack,
-        redoStack,
         initialWords: initialWordsRef.current ?? currentWords,
         currentWords,
       };
       if (!exists) return [...sourceTabs, currentEntry];
       return sourceTabs.map((t) => (t.id === activeTabId ? currentEntry : t));
     },
-    [doc, layout, activeTabId, filePath, dirty, selectedBlockIndex, undoStack, redoStack, currentWords]
+    [doc, layout, activeTabId, filePath, dirty, selectedBlockIndex, currentWords]
   );
 
   const activateTabEntry = useCallback(
@@ -681,8 +619,6 @@ export const App: React.FC = () => {
       setFilePath(target.filePath);
       setDirty(target.dirty);
       setSelectedBlockIndex(target.selectedBlockIndex);
-      setUndoStack(target.undoStack);
-      setRedoStack(target.redoStack);
       initialWordsRef.current = target.initialWords;
       setCurrentWords(target.currentWords);
       setDiffState(null);
@@ -701,6 +637,11 @@ export const App: React.FC = () => {
               tabId: target.id,
             });
           }
+        })
+        .then(() => invoke<{ can_undo: boolean; can_redo: boolean }>("get_history_state_cmd"))
+        .then((hist) => {
+          setCanUndo(hist.can_undo);
+          setCanRedo(hist.can_redo);
         })
         .catch(() => {});
     },
@@ -734,8 +675,6 @@ export const App: React.FC = () => {
         filePath: null,
         dirty: false,
         selectedBlockIndex: 0,
-        undoStack: [],
-        redoStack: [],
         initialWords: words,
         currentWords: words,
       };
@@ -797,8 +736,6 @@ export const App: React.FC = () => {
         filePath: isFdx ? picked : null,
         dirty: !isFdx,
         selectedBlockIndex: 0,
-        undoStack: [],
-        redoStack: [],
         initialWords: words,
         currentWords: words,
       };
@@ -873,8 +810,8 @@ export const App: React.FC = () => {
         const bundle = await invoke<DocumentBundle>("new_document_from_template", { templateId });
         applyBundle(bundle);
         initialWordsRef.current = countDocWords(bundle.document);
-        setUndoStack([]);
-        setRedoStack([]);
+        setCanUndo(false);
+        setCanRedo(false);
         setFilePath(null);
         setDirty(false);
         setSelectedBlockIndex(0);
@@ -888,14 +825,14 @@ export const App: React.FC = () => {
   const handleApplyFormatTemplate = async (templateId: string) => {
     if (!doc) return;
     await flushPendingDelta();
-    setUndoStack((prev) => pushBoundedUndo(prev, { kind: "snapshot", doc }));
-    setRedoStack([]);
     try {
       const bundle = await invoke<DocumentBundle>("apply_format_template_cmd", {
         doc: null,
         templateId,
       });
       applyBundle(bundle);
+      setCanUndo(true);
+      setCanRedo(false);
       setDirty(true);
       setStatusMessage(
         language === "it"
@@ -924,8 +861,8 @@ export const App: React.FC = () => {
       const bundle = await invoke<DocumentBundle>(cmd, { path: picked });
       applyBundle(bundle);
       initialWordsRef.current = countDocWords(bundle.document);
-      setUndoStack([]);
-      setRedoStack([]);
+      setCanUndo(false);
+      setCanRedo(false);
       setFilePath(lower.endsWith(".fdx") ? picked : null);
       setDirty(!lower.endsWith(".fdx"));
       setSelectedBlockIndex(0);
@@ -1044,20 +981,31 @@ export const App: React.FC = () => {
     }
   };
 
-  // Search matches across document blocks
-  const searchMatches = useMemo(() => {
-    if (!doc || !searchQuery.trim()) return [];
-    const q = caseSensitive ? searchQuery : searchQuery.toLowerCase();
-    const hits: number[] = [];
-    doc.blocks.forEach((blk, idx) => {
-      if (blk.kind === "Paragraph") {
-        const txt = paragraphPlainText(blk.data);
-        const cmp = caseSensitive ? txt : txt.toLowerCase();
-        if (cmp.includes(q)) hits.push(idx);
+  // Search matches across document blocks (computed in Rust screenplay-core with zero JS payload)
+  const [searchMatches, setSearchMatches] = useState<number[]>([]);
+  useEffect(() => {
+    if (!doc || !searchQuery.trim()) {
+      setSearchMatches([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      try {
+        await flushPendingDelta();
+        const hits = await invoke<number[]>("search_blocks_cmd", {
+          query: searchQuery,
+          caseSensitive,
+        });
+        if (!cancelled) setSearchMatches(hits);
+      } catch {
+        if (!cancelled) setSearchMatches([]);
       }
-    });
-    return hits;
-  }, [doc, searchQuery, caseSensitive]);
+    }, 50);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [doc, searchQuery, caseSensitive, flushPendingDelta]);
 
   const jumpToBlock = useCallback(
     (blockIndex: number, caretPos?: number) => {
@@ -1087,7 +1035,6 @@ export const App: React.FC = () => {
     if (!doc || !searchQuery.trim()) return;
     try {
       await flushPendingDelta();
-      const prevDoc = doc;
       const res = await invoke<ReplaceResult>("replace_all_cmd", {
         doc: null,
         needle: searchQuery,
@@ -1095,8 +1042,8 @@ export const App: React.FC = () => {
         caseSensitive,
       });
       if (res.replaced_count > 0) {
-        setUndoStack((prev) => pushBoundedUndo(prev, { kind: "snapshot", doc: prevDoc }));
-        setRedoStack([]);
+        setCanUndo(true);
+        setCanRedo(false);
         setDirty(true);
       }
       setDoc(res.bundle.document);
@@ -1186,28 +1133,33 @@ export const App: React.FC = () => {
     repaginateParagraphDelta({ ...doc, blocks }, blockIndex, newRuns, null, revId, false);
   };
 
-  const handlePasteBlocks = (blockIndex: number, parsed: ParsedPasteBlock[]) => {
-    if (!doc || parsed.length === 0) return;
-    const blocks = [...doc.blocks];
-    const cur = blocks[blockIndex];
-    const isCurrentEmpty =
-      cur?.kind === "Paragraph" && paragraphPlainText(cur.data).trim().length === 0;
-    const created: ContentBlock[] = parsed.map((p) => ({
-      kind: "Paragraph",
-      data: makeParagraph(p.element_type, p.text, activeRevId),
-    }));
-    if (isCurrentEmpty) {
-      blocks.splice(blockIndex, 1, ...created);
-    } else {
-      blocks.splice(blockIndex + 1, 0, ...created);
+  const handlePasteRawText = async (blockIndex: number, rawText: string) => {
+    if (!doc || !rawText.trim()) return;
+    try {
+      await flushPendingDelta();
+      const res = await invoke<{
+        bundle: DocumentBundle;
+        target_block_index: number | null;
+        pasted_count: number;
+      }>("paste_screenplay_text_cmd", {
+        doc: null,
+        blockIndex,
+        rawText,
+      });
+      if (res.pasted_count > 0) {
+        setCanUndo(true);
+        setCanRedo(false);
+        applyBundle(res.bundle);
+        setDirty(true);
+        if (res.target_block_index !== null) {
+          setSelectedBlockIndex(res.target_block_index);
+          setFocusCaretSignal({ blockIndex: res.target_block_index, nonce: Date.now() });
+        }
+        setStatusMessage(`Pasted ${res.pasted_count} screenplay blocks.`);
+      }
+    } catch (err) {
+      setStatusMessage(`Paste failed: ${String(err)}`);
     }
-    const targetIdx = isCurrentEmpty
-      ? blockIndex + created.length - 1
-      : blockIndex + created.length;
-    setSelectedBlockIndex(targetIdx);
-    setFocusCaretSignal({ blockIndex: targetIdx, nonce: Date.now() });
-    repaginate({ ...doc, blocks }, true, false);
-    setStatusMessage(`Pasted ${created.length} screenplay blocks.`);
   };
 
   const handleDeleteBlockRange = (startIdx: number, endIdx: number) => {
@@ -1418,14 +1370,13 @@ export const App: React.FC = () => {
     if (!doc) return;
     try {
       await flushPendingDelta();
-      const prevDoc = doc;
       const res = await invoke<ReorderResult>("reorder_scene_cmd", {
         doc: null,
         fromSceneOrd: fromOrd,
         toSceneOrd: toOrd,
       });
-      setUndoStack((prev) => pushBoundedUndo(prev, { kind: "snapshot", doc: prevDoc }));
-      setRedoStack([]);
+      setCanUndo(true);
+      setCanRedo(false);
       setDoc(res.bundle.document);
       setLayout(res.bundle.layout);
       setDirty(true);
@@ -1442,13 +1393,12 @@ export const App: React.FC = () => {
     if (!doc) return;
     try {
       await flushPendingDelta();
-      const prevDoc = doc;
       const bundle = await invoke<DocumentBundle>("toggle_omit_scene_cmd", {
         doc: null,
         blockIndex,
       });
-      setUndoStack((prev) => pushBoundedUndo(prev, { kind: "snapshot", doc: prevDoc }));
-      setRedoStack([]);
+      setCanUndo(true);
+      setCanRedo(false);
       setDoc(bundle.document);
       setLayout(bundle.layout);
       setDirty(true);
@@ -1595,14 +1545,14 @@ export const App: React.FC = () => {
     if (!doc || !diffState) return;
     try {
       await flushPendingDelta();
-      setUndoStack((prev) => pushBoundedUndo(prev, { kind: "snapshot", doc }));
-      setRedoStack([]);
       if (diffState.baselinePath.toLowerCase().endsWith(".fdx")) {
         const res = await invoke<CompareResult>("compare_with_fdx", {
           doc: null,
           baselinePath: diffState.baselinePath,
         });
         applyBundle(res.bundle);
+        setCanUndo(true);
+        setCanRedo(false);
         setDirty(true);
         setDiffState(null);
         setStatusMessage(
@@ -1667,12 +1617,9 @@ export const App: React.FC = () => {
     }
   };
 
-  const pushMetaUndo = (nextDoc: DocumentModel) => {
-    if (!doc) return;
-    const before = captureDocMeta(doc);
-    const after = captureDocMeta(nextDoc);
-    setUndoStack((prev) => pushBoundedUndo(prev, { kind: "meta", before, after }));
-    setRedoStack([]);
+  const pushMetaUndo = (_nextDoc: DocumentModel) => {
+    setCanUndo(true);
+    setCanRedo(false);
   };
 
   const handleUpdateBeats = (beats: BeatCard[]) => {
@@ -1978,11 +1925,10 @@ export const App: React.FC = () => {
     if (!doc) return;
     try {
       await flushPendingDelta();
-      const prevDoc = doc;
       const res = await invoke<ReorderResult>("merge_dual_dialogue_cmd", { doc: null, blockIndex });
       if (res.new_block_index !== null) {
-        setUndoStack((prev) => pushBoundedUndo(prev, { kind: "snapshot", doc: prevDoc }));
-        setRedoStack([]);
+        setCanUndo(true);
+        setCanRedo(false);
         applyBundle(res.bundle);
         setSelectedBlockIndex(res.new_block_index);
         setDirty(true);
@@ -1999,11 +1945,10 @@ export const App: React.FC = () => {
     if (!doc) return;
     try {
       await flushPendingDelta();
-      const prevDoc = doc;
       const res = await invoke<ReorderResult>("split_dual_dialogue_cmd", { doc: null, blockIndex });
       if (res.new_block_index !== null) {
-        setUndoStack((prev) => pushBoundedUndo(prev, { kind: "snapshot", doc: prevDoc }));
-        setRedoStack([]);
+        setCanUndo(true);
+        setCanRedo(false);
         applyBundle(res.bundle);
         setSelectedBlockIndex(res.new_block_index);
         setDirty(true);
@@ -2022,7 +1967,6 @@ export const App: React.FC = () => {
     if (!doc) return;
     try {
       await flushPendingDelta();
-      const prevDoc = doc;
       const res = await invoke<ReplaceResult>("rename_character_cmd", {
         doc: null,
         oldName,
@@ -2030,8 +1974,8 @@ export const App: React.FC = () => {
         alsoInBody,
       });
       if (res.replaced_count > 0) {
-        setUndoStack((prev) => pushBoundedUndo(prev, { kind: "snapshot", doc: prevDoc }));
-        setRedoStack([]);
+        setCanUndo(true);
+        setCanRedo(false);
         setDirty(true);
       }
       applyBundle(res.bundle);
@@ -2047,15 +1991,14 @@ export const App: React.FC = () => {
     if (!doc) return;
     try {
       await flushPendingDelta();
-      const prevDoc = doc;
       const res = await invoke<ReplaceResult>("rename_location_cmd", {
         doc: null,
         oldLoc,
         newLoc,
       });
       if (res.replaced_count > 0) {
-        setUndoStack((prev) => pushBoundedUndo(prev, { kind: "snapshot", doc: prevDoc }));
-        setRedoStack([]);
+        setCanUndo(true);
+        setCanRedo(false);
         setDirty(true);
       }
       applyBundle(res.bundle);
@@ -2076,7 +2019,6 @@ export const App: React.FC = () => {
     if (!doc) return;
     try {
       await flushPendingDelta();
-      const prevDoc = doc;
       const res = await invoke<ReorderResult>("delete_text_range_cmd", {
         doc: null,
         startBlock,
@@ -2084,8 +2026,8 @@ export const App: React.FC = () => {
         endBlock,
         endOffset,
       });
-      setUndoStack((prev) => pushBoundedUndo(prev, { kind: "snapshot", doc: prevDoc }));
-      setRedoStack([]);
+      setCanUndo(true);
+      setCanRedo(false);
       applyBundle(res.bundle);
       setDirty(true);
       if (res.new_block_index !== null) {
@@ -2142,10 +2084,9 @@ export const App: React.FC = () => {
     if (!doc) return;
     try {
       await flushPendingDelta();
-      const prevDoc = doc;
       const bundle = await invoke<DocumentBundle>("clear_revisions_cmd", { doc: null });
-      setUndoStack((prev) => pushBoundedUndo(prev, { kind: "snapshot", doc: prevDoc }));
-      setRedoStack([]);
+      setCanUndo(true);
+      setCanRedo(false);
       applyBundle(bundle);
       setDirty(true);
       setStatusMessage("Cleared all revision marks.");
@@ -2397,8 +2338,8 @@ export const App: React.FC = () => {
           viewMode={viewMode}
           splitMode={splitMode}
           showFindBar={showFindBar}
-          canUndo={undoStack.length > 0}
-          canRedo={redoStack.length > 0}
+          canUndo={canUndo}
+          canRedo={canRedo}
           onToggleNavigator={() => setShowNavigator((v) => !v)}
           onSetOpenMenu={setOpenMenu}
           onSetViewMode={setViewMode}
@@ -2627,7 +2568,7 @@ export const App: React.FC = () => {
             onToggleStyle={handleToggleStyle}
             onChangeParagraphType={handleChangeParagraphType}
             onInsertParagraphAfter={handleInsertParagraphAfter}
-            onPasteBlocks={handlePasteBlocks}
+            onPasteRawText={handlePasteRawText}
             onDeleteBlockRange={handleDeleteBlockRange}
             onMoveBlock={handleMoveBlock}
             onSplitParagraphAt={handleSplitParagraphAt}

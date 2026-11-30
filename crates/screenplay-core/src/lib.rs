@@ -1,3 +1,4 @@
+pub mod beat_svg;
 pub mod calibration;
 pub mod diff;
 pub mod doc_import;
@@ -1512,5 +1513,59 @@ ET\n",
             drama_lh,
             drama_delta
         );
+    }
+
+    #[test]
+    fn incremental_checkpoint_pagination_is_bit_for_bit_identical() {
+        let mut doc = generate_fd13_calibration_script();
+        let mut cache = PaginationWrapCache::new();
+
+        // Warm cache & build scene-boundary checkpoints across 42+ pages
+        let base_cached = paginate_with_cache(&doc, &mut cache);
+        let base_fresh = paginate(&doc);
+        assert_eq!(format!("{:?}", base_cached), format!("{:?}", base_fresh));
+
+        // 1. Edit near the end of the 42-page script (resumes from late checkpoint!)
+        let late_idx = doc.blocks.len() - 3;
+        if let ContentBlock::Paragraph(p) = &mut doc.blocks[late_idx] {
+            p.runs = vec![TextRun::plain(
+                "A brand new extended action paragraph near page 42 that forces multiple extra wrapped lines and tests late checkpoint resume.",
+            )];
+        }
+        let cached_1 = paginate_with_cache(&doc, &mut cache);
+        let fresh_1 = paginate(&doc);
+        assert_eq!(format!("{:?}", cached_1), format!("{:?}", fresh_1));
+
+        // 2. Insert a brand new scene in the middle (~page 20)
+        let mid_idx = doc.blocks.len() / 2;
+        doc.blocks.insert(
+            mid_idx,
+            ContentBlock::Paragraph(Paragraph::new(
+                ElementType::SceneHeading,
+                "INT. CHECKPOINT LAB - NIGHT",
+            )),
+        );
+        doc.blocks.insert(
+            mid_idx + 1,
+            ContentBlock::Paragraph(Paragraph::new(
+                ElementType::Action,
+                "Monitors flash green as incremental pagination resumes from the exact preceding scene.",
+            )),
+        );
+        let cached_2 = paginate_with_cache(&doc, &mut cache);
+        let fresh_2 = paginate(&doc);
+        assert_eq!(format!("{:?}", cached_2), format!("{:?}", fresh_2));
+
+        // 3. Delete a block near the start (~page 2)
+        doc.blocks.remove(4);
+        let cached_3 = paginate_with_cache(&doc, &mut cache);
+        let fresh_3 = paginate(&doc);
+        assert_eq!(format!("{:?}", cached_3), format!("{:?}", fresh_3));
+
+        // 4. Change header text (invalidates pagination fingerprint cleanly)
+        doc.header_and_footer.header_left_text = "REVISED DRAFT".into();
+        let cached_4 = paginate_with_cache(&doc, &mut cache);
+        let fresh_4 = paginate(&doc);
+        assert_eq!(format!("{:?}", cached_4), format!("{:?}", fresh_4));
     }
 }

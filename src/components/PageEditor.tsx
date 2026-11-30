@@ -16,26 +16,24 @@ import {
   nextElementOnEnter,
   nextElementOnTab,
   paragraphPlainText,
-  parseElementTypeKey,
   resolveBlockIndex,
 } from "../types";
-import { t } from "../i18n";
 import { ScriptContextMenu, ScriptContextMenuState } from "./ScriptContextMenu";
 import {
   NormalizedCrossSel,
   PageLinesLayer,
   PageNotePin,
 } from "./PageLinesLayer";
+import { EditorFormatStrip } from "./EditorFormatStrip";
+import { useSmartType } from "../hooks/useSmartType";
 import {
-  ParsedPasteBlock,
-  buildFlatVisualLines,
-  findVisualLineIndex,
-  parseMultiLineScreenplayPaste,
-  stepVisualCaretLine,
-} from "../layoutUtils";
+  extractCrossSelectionText,
+  normalizeCrossSelection,
+  useCrossSelection,
+} from "../hooks/useCrossSelection";
+import { findVisualLineIndex } from "../layoutUtils";
 
 export type PaperTheme = "white" | "warm" | "night";
-export type { ParsedPasteBlock };
 
 interface PageEditorProps {
   doc: DocumentModel;
@@ -61,7 +59,7 @@ interface PageEditorProps {
     elementType: ElementType,
     initialText?: string
   ) => void;
-  onPasteBlocks: (blockIndex: number, blocks: ParsedPasteBlock[]) => void;
+  onPasteRawText: (blockIndex: number, rawText: string) => void;
   onDeleteBlockRange: (startIndex: number, endIndex: number) => void;
   onMoveBlock: (blockIndex: number, delta: -1 | 1) => void;
   onSplitParagraphAt: (blockIndex: number, splitPos: number) => void;
@@ -98,61 +96,6 @@ interface PageEditorProps {
   onZoomDelta: (delta: number) => void;
   scrollToPageSignal: { pageLabel: string; nonce: number } | null;
   focusCaretSignal: { blockIndex: number; caretPos?: number; nonce: number } | null;
-}
-
-interface CrossSelection {
-  anchorBlock: number;
-  anchorOffset: number;
-  focusBlock: number;
-  focusOffset: number;
-}
-
-function normalizeCrossSelection(sel: CrossSelection): {
-  sb: number;
-  so: number;
-  eb: number;
-  eo: number;
-} {
-  if (
-    sel.anchorBlock < sel.focusBlock ||
-    (sel.anchorBlock === sel.focusBlock && sel.anchorOffset <= sel.focusOffset)
-  ) {
-    return {
-      sb: sel.anchorBlock,
-      so: sel.anchorOffset,
-      eb: sel.focusBlock,
-      eo: sel.focusOffset,
-    };
-  }
-  return {
-    sb: sel.focusBlock,
-    so: sel.focusOffset,
-    eb: sel.anchorBlock,
-    eo: sel.anchorOffset,
-  };
-}
-
-function extractCrossSelectionText(doc: DocumentModel, sel: CrossSelection): string {
-  const { sb, so, eb, eo } = normalizeCrossSelection(sel);
-  const parts: string[] = [];
-  for (let i = sb; i <= eb; i++) {
-    const blk = doc.blocks[i];
-    if (!blk) continue;
-    const raw =
-      blk.kind === "Paragraph"
-        ? paragraphPlainText(blk.data)
-        : [...blk.data.left, ...blk.data.right].map(paragraphPlainText).join("\n");
-    if (sb === eb) {
-      parts.push(raw.slice(so, eo));
-    } else if (i === sb) {
-      parts.push(raw.slice(so));
-    } else if (i === eb) {
-      parts.push(raw.slice(0, eo));
-    } else {
-      parts.push(raw);
-    }
-  }
-  return parts.join("\n\n");
 }
 
 const PT_TO_PX_BASE = 96 / 72;
@@ -209,7 +152,7 @@ export const PageEditor: React.FC<PageEditorProps> = ({
   onToggleStyle,
   onChangeParagraphType,
   onInsertParagraphAfter,
-  onPasteBlocks,
+  onPasteRawText,
   onDeleteBlockRange,
   onMoveBlock,
   onSplitParagraphAt,
@@ -240,17 +183,7 @@ export const PageEditor: React.FC<PageEditorProps> = ({
   const inlineRef = useRef<HTMLTextAreaElement | null>(null);
   const pageRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-  const [smartIndex, setSmartIndex] = useState(0);
-  const [smartDismissed, setSmartDismissed] = useState(false);
   const [multiSelectRange, setMultiSelectRange] = useState<[number, number] | null>(null);
-  const [crossSelection, setCrossSelection] = useState<CrossSelection | null>(null);
-  const dragAnchorRef = useRef<{
-    blockIndex: number;
-    offset: number;
-    startX: number;
-    startY: number;
-    isCross: boolean;
-  } | null>(null);
   const [activeSpellIssues, setActiveSpellIssues] = useState<SpellIssue[]>([]);
   const [visiblePageRange, setVisiblePageRange] = useState<[number, number]>([0, 8]);
   const [isPrinting, setIsPrinting] = useState(false);
@@ -290,315 +223,25 @@ export const PageEditor: React.FC<PageEditorProps> = ({
   const lineHeightPx = layout.line_height_pt * scale;
   const charWidthPx = layout.char_width_pt * scale;
 
-  const getCaretPointFromMouse = useCallback(
-    (clientX: number, clientY: number): { blockIndex: number; offset: number } | null => {
-      const els = document.elementsFromPoint(clientX, clientY);
-      let lineEl: HTMLElement | null = null;
-      for (const el of els) {
-        if (el instanceof HTMLElement && el.dataset.blockIndex !== undefined) {
-          lineEl = el;
-          break;
-        }
-      }
-      // Fallback: find nearest .script-line vertically on the page under cursor
-      if (!lineEl) {
-        const container = scrollContainerRef.current;
-        if (!container) return null;
-        const candidates = container.querySelectorAll<HTMLElement>(".script-line[data-block-index]");
-        let bestDist = Infinity;
-        candidates.forEach((cand) => {
-          const r = cand.getBoundingClientRect();
-          const dy = clientY < r.top ? r.top - clientY : clientY > r.bottom ? clientY - r.bottom : 0;
-          const dx = clientX < r.left ? r.left - clientX : clientX > r.right ? clientX - r.right : 0;
-          const dist = dy * 4 + dx;
-          if (dist < bestDist) {
-            bestDist = dist;
-            lineEl = cand;
-          }
-        });
-        if (!lineEl || bestDist > 120) return null;
-      }
-
-      const blockIndex = parseInt(lineEl.dataset.blockIndex || "-1", 10);
-      if (isNaN(blockIndex) || blockIndex < 0) return null;
-      const charStart = parseInt(lineEl.dataset.charStart || "0", 10);
-      const lineLen = parseInt(lineEl.dataset.lineLen || "0", 10);
-      const align = lineEl.dataset.align || "Left";
-      const rect = lineEl.getBoundingClientRect();
-      const textWidth = lineLen * charWidthPx;
-      let textLeft = rect.left;
-      if (align === "Right") {
-        textLeft = rect.right - textWidth;
-      } else if (align === "Center") {
-        textLeft = rect.left + Math.max(0, (rect.width - textWidth) / 2);
-      }
-      const col = Math.max(
-        0,
-        Math.min(lineLen, Math.round((clientX - textLeft) / Math.max(charWidthPx, 1)))
-      );
-      return { blockIndex, offset: charStart + col };
-    },
-    [charWidthPx]
-  );
-
-  // Continuous cross-paragraph mouse drag selection (Word / FD13 style)
-  useEffect(() => {
-    const onMouseMove = (e: MouseEvent) => {
-      const anchor = dragAnchorRef.current;
-      if (!anchor) return;
-      if ((e.buttons & 1) === 0) {
-        dragAnchorRef.current = null;
-        return;
-      }
-      const moved = Math.hypot(e.clientX - anchor.startX, e.clientY - anchor.startY);
-      if (moved < 4 && !anchor.isCross) return;
-      const pt = getCaretPointFromMouse(e.clientX, e.clientY);
-      if (!pt) return;
-      if (pt.blockIndex !== anchor.blockIndex || anchor.isCross) {
-        if (!anchor.isCross) {
-          anchor.isCross = true;
-          inlineRef.current?.blur();
-          window.getSelection()?.removeAllRanges();
-        }
-        e.preventDefault();
-        setMultiSelectRange(null);
-        setCrossSelection({
-          anchorBlock: anchor.blockIndex,
-          anchorOffset: anchor.offset,
-          focusBlock: pt.blockIndex,
-          focusOffset: pt.offset,
-        });
-      }
-    };
-    const onMouseUp = () => {
-      dragAnchorRef.current = null;
-    };
-    window.addEventListener("mousemove", onMouseMove);
-    window.addEventListener("mouseup", onMouseUp);
-    return () => {
-      window.removeEventListener("mousemove", onMouseMove);
-      window.removeEventListener("mouseup", onMouseUp);
-    };
-  }, [getCaretPointFromMouse]);
-
-  const preferredColRef = useRef<number | null>(null);
-  const flatVisualLines = useMemo(() => buildFlatVisualLines(layout), [layout]);
-
-  const scrollBlockLineIntoView = useCallback((blockIdx: number) => {
-    const container = scrollContainerRef.current;
-    if (!container) return;
-    const el = container.querySelector<HTMLElement>(`.script-line[data-block-index="${blockIdx}"]`);
-    if (el) {
-      el.scrollIntoView({ block: "nearest" });
-    }
-  }, []);
-
-  const focusBlockAtOffset = useCallback(
-    (blockIdx: number, startOffset: number, endOffset?: number, dir?: "forward" | "backward") => {
-      onSelectBlock(blockIdx);
-      const lo = endOffset !== undefined ? Math.min(startOffset, endOffset) : startOffset;
-      const hi = endOffset !== undefined ? Math.max(startOffset, endOffset) : startOffset;
-      requestAnimationFrame(() => {
-        const ta = inlineRef.current;
-        if (ta) {
-          ta.focus();
-          const len = ta.value.length;
-          ta.setSelectionRange(Math.min(lo, len), Math.min(hi, len), dir ?? "forward");
-        }
-      });
-    },
-    [onSelectBlock]
-  );
-
-  // Cross-paragraph selection keyboard shortcuts + continuous Shift+Arrow extension/contraction!
-  useEffect(() => {
-    if (!crossSelection) return;
-    const onKey = (e: KeyboardEvent) => {
-      // Ignore keys typed inside inputs/modals outside the script
-      const targetTag = (e.target as HTMLElement | null)?.tagName;
-      if (targetTag === "INPUT" || (targetTag === "TEXTAREA" && e.target !== inlineRef.current)) {
-        return;
-      }
-
-      const norm = normalizeCrossSelection(crossSelection);
-      if (e.key === "Escape") {
-        e.preventDefault();
-        setCrossSelection(null);
-        preferredColRef.current = null;
-        focusBlockAtOffset(crossSelection.focusBlock, crossSelection.focusOffset);
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
-        e.preventDefault();
-        if (doc.blocks.length > 0) {
-          const lastIdx = doc.blocks.length - 1;
-          const lastBlk = doc.blocks[lastIdx];
-          const lastLen =
-            lastBlk.kind === "Paragraph" ? paragraphPlainText(lastBlk.data).length : 0;
-          setCrossSelection({
-            anchorBlock: 0,
-            anchorOffset: 0,
-            focusBlock: lastIdx,
-            focusOffset: lastLen,
-          });
-        }
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c") {
-        e.preventDefault();
-        const txt = extractCrossSelectionText(doc, crossSelection);
-        navigator.clipboard?.writeText(txt).catch(() => {});
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "x") {
-        e.preventDefault();
-        const txt = extractCrossSelectionText(doc, crossSelection);
-        navigator.clipboard?.writeText(txt).catch(() => {});
-        onDeleteTextRange(norm.sb, norm.so, norm.eb, norm.eo);
-        setCrossSelection(null);
-        preferredColRef.current = null;
-        return;
-      }
-      if (e.key === "Delete" || e.key === "Backspace") {
-        e.preventDefault();
-        onDeleteTextRange(norm.sb, norm.so, norm.eb, norm.eo);
-        setCrossSelection(null);
-        preferredColRef.current = null;
-        return;
-      }
-
-      // Collapse cross-selection cleanly on plain Arrow keys (without Shift)
-      if (
-        !e.shiftKey &&
-        !e.ctrlKey &&
-        !e.metaKey &&
-        !e.altKey &&
-        (e.key === "ArrowUp" ||
-          e.key === "ArrowDown" ||
-          e.key === "ArrowLeft" ||
-          e.key === "ArrowRight")
-      ) {
-        e.preventDefault();
-        setCrossSelection(null);
-        preferredColRef.current = null;
-        if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
-          focusBlockAtOffset(norm.sb, norm.so);
-        } else {
-          focusBlockAtOffset(norm.eb, norm.eo);
-        }
-        return;
-      }
-
-      // Continuous Shift+Arrow / Shift+Home / Shift+End keyboard selection!
-      if (e.shiftKey && !e.altKey) {
-        const applyNextFocus = (nextBlock: number, nextOffset: number) => {
-          // If focus returned back inside the starting anchor paragraph, hand off seamlessly to native textarea!
-          if (nextBlock === crossSelection.anchorBlock) {
-            setCrossSelection(null);
-            const dir = nextOffset < crossSelection.anchorOffset ? "backward" : "forward";
-            focusBlockAtOffset(nextBlock, crossSelection.anchorOffset, nextOffset, dir);
-            return;
-          }
-          setCrossSelection({
-            anchorBlock: crossSelection.anchorBlock,
-            anchorOffset: crossSelection.anchorOffset,
-            focusBlock: nextBlock,
-            focusOffset: nextOffset,
-          });
-          scrollBlockLineIntoView(nextBlock);
-        };
-
-        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-          e.preventDefault();
-          const dir: -1 | 1 = e.key === "ArrowDown" ? 1 : -1;
-          const stepped = stepVisualCaretLine(
-            flatVisualLines,
-            crossSelection.focusBlock,
-            crossSelection.focusOffset,
-            dir,
-            preferredColRef.current ?? undefined
-          );
-          if (stepped) {
-            preferredColRef.current = stepped.col;
-            applyNextFocus(stepped.blockIndex, stepped.offset);
-          }
-          return;
-        }
-
-        if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
-          e.preventDefault();
-          preferredColRef.current = null;
-          const curBlk = doc.blocks[crossSelection.focusBlock];
-          const curLen =
-            curBlk?.kind === "Paragraph" ? paragraphPlainText(curBlk.data).length : 0;
-          if (e.key === "ArrowRight") {
-            if (crossSelection.focusOffset < curLen) {
-              applyNextFocus(crossSelection.focusBlock, crossSelection.focusOffset + 1);
-            } else {
-              // Step to next Paragraph block
-              for (let bi = crossSelection.focusBlock + 1; bi < doc.blocks.length; bi++) {
-                if (doc.blocks[bi].kind === "Paragraph") {
-                  applyNextFocus(bi, 0);
-                  break;
-                }
-              }
-            }
-          } else {
-            if (crossSelection.focusOffset > 0) {
-              applyNextFocus(crossSelection.focusBlock, crossSelection.focusOffset - 1);
-            } else {
-              for (let bi = crossSelection.focusBlock - 1; bi >= 0; bi--) {
-                const b = doc.blocks[bi];
-                if (b.kind === "Paragraph") {
-                  applyNextFocus(bi, paragraphPlainText(b.data).length);
-                  break;
-                }
-              }
-            }
-          }
-          return;
-        }
-
-        if (e.key === "Home" || e.key === "End") {
-          e.preventDefault();
-          preferredColRef.current = null;
-          if (e.ctrlKey || e.metaKey) {
-            if (e.key === "Home") {
-              applyNextFocus(0, 0);
-            } else {
-              const lastIdx = doc.blocks.length - 1;
-              const lastBlk = doc.blocks[lastIdx];
-              const lastLen =
-                lastBlk?.kind === "Paragraph" ? paragraphPlainText(lastBlk.data).length : 0;
-              applyNextFocus(lastIdx, lastLen);
-            }
-          } else {
-            const li = findVisualLineIndex(
-              flatVisualLines,
-              crossSelection.focusBlock,
-              crossSelection.focusOffset
-            );
-            const vline = flatVisualLines[li];
-            if (vline) {
-              applyNextFocus(
-                vline.blockIndex,
-                e.key === "Home" ? vline.charStart : vline.charEnd
-              );
-            }
-          }
-        }
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [
+  const {
     crossSelection,
-    doc,
+    setCrossSelection,
+    dragAnchorRef,
+    preferredColRef,
     flatVisualLines,
-    onDeleteTextRange,
-    focusBlockAtOffset,
+    getCaretPointFromMouse,
     scrollBlockLineIntoView,
-  ]);
+    focusBlockAtOffset,
+  } = useCrossSelection({
+    doc,
+    layout,
+    charWidthPx,
+    inlineRef,
+    scrollContainerRef,
+    onSelectBlock,
+    onDeleteTextRange,
+    setMultiSelectRange,
+  });
 
   // Viewport virtualization tracker: renders full DOM lines ONLY for visible pages (±3 buffer)
   // so 150-page screenplays scroll & edit at 60fps with minimal DOM nodes!
@@ -740,11 +383,12 @@ export const PageEditor: React.FC<PageEditorProps> = ({
     return opts;
   }, [doc.element_settings, activeParagraph]);
 
-  // Reset SmartType popup state when switching blocks
-  useEffect(() => {
-    setSmartIndex(0);
-    setSmartDismissed(false);
-  }, [selectedBlockIndex, activeText]);
+  const { smartIndex, setSmartIndex, setSmartDismissed, smartSuggestions } = useSmartType(
+    activeParagraph,
+    activeText,
+    selectedBlockIndex,
+    doc.smart_type
+  );
 
   // Live debounced native Windows Spellcheck on the active paragraph
   useEffect(() => {
@@ -859,66 +503,6 @@ export const PageEditor: React.FC<PageEditorProps> = ({
     }
     return pieces;
   }, [activeParagraph, activeText, activeSpellIssues, activeElementSetting]);
-
-  // SmartType live suggestions
-  const smartSuggestions = useMemo(() => {
-    if (!activeParagraph || smartDismissed) return [];
-    const upper = activeText.toUpperCase();
-    const trimmed = upper.trim();
-
-    if (activeParagraph.element_type === "Character") {
-      if (upper.includes("(")) {
-        const prefix = upper.slice(upper.lastIndexOf("("));
-        return doc.smart_type.extensions
-          .filter((ext) => ext.toUpperCase().startsWith(prefix))
-          .map((ext) => {
-            const base = activeText.slice(0, activeText.lastIndexOf("(")).trimEnd();
-            return `${base} ${ext}`;
-          })
-          .slice(0, 6);
-      }
-      if (!trimmed) return doc.smart_type.characters.slice(0, 6);
-      return doc.smart_type.characters
-        .filter((c) => c.startsWith(trimmed) && c !== trimmed)
-        .slice(0, 6);
-    }
-
-    if (activeParagraph.element_type === "SceneHeading") {
-      if (!trimmed) return doc.smart_type.scene_intros.map((i) => `${i} `).slice(0, 5);
-      if (!trimmed.includes(".") && trimmed.length <= 8) {
-        return doc.smart_type.scene_intros
-          .filter((i) => i.startsWith(trimmed))
-          .map((i) => `${i} `)
-          .slice(0, 5);
-      }
-      if (upper.includes(" - ")) {
-        const afterDash = upper.slice(upper.lastIndexOf(" - ") + 3).trim();
-        const prefix = activeText.slice(0, activeText.lastIndexOf(" - ") + 3);
-        return doc.smart_type.times_of_day
-          .filter((t) => t.startsWith(afterDash) && t !== afterDash)
-          .map((t) => `${prefix}${t}`)
-          .slice(0, 6);
-      }
-      const introMatch = doc.smart_type.scene_intros.find((intro) =>
-        upper.startsWith(`${intro} `)
-      );
-      if (introMatch) {
-        const locPrefix = upper.slice(introMatch.length + 1).trim();
-        return doc.smart_type.locations
-          .filter((l) => l.startsWith(locPrefix) && l !== locPrefix)
-          .map((l) => `${introMatch} ${l} - `)
-          .slice(0, 6);
-      }
-    }
-
-    if (activeParagraph.element_type === "Transition") {
-      return doc.smart_type.transitions
-        .filter((t) => t.startsWith(trimmed) && t !== trimmed)
-        .slice(0, 6);
-    }
-
-    return [];
-  }, [activeParagraph, activeText, doc.smart_type, smartDismissed]);
 
   const handleInlineChange = (val: string) => {
     if (!activeParagraph) return;
@@ -1182,14 +766,18 @@ export const PageEditor: React.FC<PageEditorProps> = ({
     }
   };
 
-  // Smart multi-paragraph screenplay paste: turns pasted multi-line blocks into proper elements!
+  // Smart multi-paragraph screenplay paste: delegated to Rust screenplay-core!
   const handleInlinePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
     const pasted = e.clipboardData.getData("text/plain");
     if (!pasted || !pasted.includes("\n")) return;
-    const parsed = parseMultiLineScreenplayPaste(pasted);
-    if (parsed.length > 1) {
+    const nonEmptyLines = pasted
+      .replace(/\r\n/g, "\n")
+      .replace(/\r/g, "\n")
+      .split("\n")
+      .filter((l) => l.trim().length > 0);
+    if (nonEmptyLines.length > 1) {
       e.preventDefault();
-      onPasteBlocks(selectedBlockIndex, parsed);
+      onPasteRawText(selectedBlockIndex, pasted);
     }
   };
 
@@ -1345,294 +933,34 @@ export const PageEditor: React.FC<PageEditorProps> = ({
 
   return (
     <div className="editor-column">
-      {/* Slim Compact Format & Element Ribbon (No detached text box!) */}
-      <div className="format-strip">
-        {activeParagraph ? (
-          <>
-            <select
-              className="select-control"
-              value={elementTypeKey(activeParagraph.element_type)}
-              onChange={(e) => {
-                onChangeParagraphType(
-                  selectedBlockIndex,
-                  parseElementTypeKey(e.target.value)
-                );
-                inlineRef.current?.focus();
-              }}
-              style={{ minWidth: 150 }}
-            >
-              {availableElementOptions.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-
-            <div className="fmt-buttons">
-              <button
-                className={`btn fmt-btn ${activeParagraph.runs.some((r) => r.style.bold) ? "active" : ""}`}
-                title="Bold (Ctrl+B)"
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  const ta = inlineRef.current;
-                  onToggleStyle(
-                    selectedBlockIndex,
-                    "bold",
-                    ta?.selectionStart ?? 0,
-                    ta?.selectionEnd ?? 0
-                  );
-                }}
-              >
-                <strong>B</strong>
-              </button>
-              <button
-                className={`btn fmt-btn ${activeParagraph.runs.some((r) => r.style.italic) ? "active" : ""}`}
-                title="Italic (Ctrl+I)"
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  const ta = inlineRef.current;
-                  onToggleStyle(
-                    selectedBlockIndex,
-                    "italic",
-                    ta?.selectionStart ?? 0,
-                    ta?.selectionEnd ?? 0
-                  );
-                }}
-              >
-                <em>I</em>
-              </button>
-              <button
-                className={`btn fmt-btn ${activeParagraph.runs.some((r) => r.style.underline) ? "active" : ""}`}
-                title="Underline (Ctrl+U)"
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  const ta = inlineRef.current;
-                  onToggleStyle(
-                    selectedBlockIndex,
-                    "underline",
-                    ta?.selectionStart ?? 0,
-                    ta?.selectionEnd ?? 0
-                  );
-                }}
-              >
-                <u>U</u>
-              </button>
-            </div>
-
-            <button
-              className={`btn ${activeParagraph.starts_new_page ? "active" : ""}`}
-              title="Toggle Forced Page Break before this paragraph (Ctrl+Enter)"
-              onClick={() => onTogglePageBreak(selectedBlockIndex)}
-            >
-              Page Break
-            </button>
-            <button
-              className="btn"
-              title="Insert Dual Dialogue block below"
-              onClick={() => onInsertDualDialogueAfter(selectedBlockIndex)}
-            >
-              || Dual
-            </button>
-            {(activeParagraph.element_type === "Character" ||
-              activeParagraph.element_type === "Parenthetical" ||
-              activeParagraph.element_type === "Dialogue") && (
-              <button
-                className="btn"
-                title={
-                  language === "it"
-                    ? "Unisci questa battuta con la successiva in Dual Dialogue (1 click)"
-                    : "Merge this dialogue with the next speaker into Dual Dialogue (1 click)"
-                }
-                onClick={() => onMergeDualDialogue(selectedBlockIndex)}
-              >
-                {language === "it" ? "Unisci Dual" : "Merge Dual"}
-              </button>
-            )}
-            <button
-              className={`btn ${activeParagraph.notes.length > 0 ? "active" : ""}`}
-              title="Open ScriptNotes for this paragraph"
-              onClick={() => onOpenNotesForBlock(selectedBlockIndex)}
-            >
-              {t(language, "notes")} ({activeParagraph.notes.length})
-            </button>
-
-            {/* FD13-style Alternate Dialogues Switcher */}
-            {(activeParagraph.element_type === "Dialogue" ||
-              (activeParagraph.alternates && activeParagraph.alternates.length > 0)) && (
-              <div style={{ display: "inline-flex", alignItems: "center", gap: 3 }}>
-                {activeParagraph.alternates && activeParagraph.alternates.length > 1 && (
-                  <>
-                    <button
-                      className="btn"
-                      style={{ padding: "2px 6px", fontSize: 11 }}
-                      title={language === "it" ? "Versione alternativa precedente" : "Previous alternate take"}
-                      onClick={() => {
-                        const total = activeParagraph.alternates!.length;
-                        const cur = activeParagraph.active_alternate ?? 0;
-                        onSwitchAlternate(selectedBlockIndex, (cur - 1 + total) % total);
-                      }}
-                    >
-                      ◀
-                    </button>
-                    <span style={{ fontSize: 11, fontWeight: 700, color: "var(--accent)", padding: "0 3px" }}>
-                      Alt {(activeParagraph.active_alternate ?? 0) + 1}/{activeParagraph.alternates.length}
-                    </span>
-                    <button
-                      className="btn"
-                      style={{ padding: "2px 6px", fontSize: 11 }}
-                      title={language === "it" ? "Versione alternativa successiva" : "Next alternate take"}
-                      onClick={() => {
-                        const total = activeParagraph.alternates!.length;
-                        const cur = activeParagraph.active_alternate ?? 0;
-                        onSwitchAlternate(selectedBlockIndex, (cur + 1) % total);
-                      }}
-                    >
-                      ▶
-                    </button>
-                    <button
-                      className="btn"
-                      style={{ padding: "2px 5px", fontSize: 11 }}
-                      title={language === "it" ? "Elimina questa alternativa" : "Delete current alternate"}
-                      onClick={() => onDeleteAlternate(selectedBlockIndex)}
-                    >
-                      ×
-                    </button>
-                  </>
-                )}
-                <button
-                  className="btn"
-                  style={{ padding: "2px 7px", fontSize: 11 }}
-                  title={
-                    language === "it"
-                      ? "Salva una nuova battuta alternativa dentro questo blocco"
-                      : "Create an alternate dialogue take inside this block"
-                  }
-                  onClick={() => onAddAlternate(selectedBlockIndex)}
-                >
-                  + Alt
-                </button>
-              </div>
-            )}
-          </>
-        ) : activeBlock?.kind === "DualDialogue" ? (
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <span style={{ fontSize: 12, color: "var(--accent)", fontWeight: 700 }}>
-              || DUAL DIALOGUE
-            </span>
-            <button
-              className="btn"
-              onClick={() => onSplitDualDialogue(selectedBlockIndex)}
-              title={
-                language === "it"
-                  ? "Dividi in dialoghi normali sequenziali"
-                  : "Split back into normal sequential dialogue"
-              }
-            >
-              {language === "it" ? "Dividi Dual" : "Split Dual"}
-            </button>
-            <button
-              className="btn"
-              onClick={() => onDeleteParagraph(selectedBlockIndex)}
-            >
-              {language === "it" ? "Elimina" : "Delete"}
-            </button>
-          </div>
-        ) : null}
-
-        {crossSelection ? (
-          <span
-            style={{
-              marginLeft: "auto",
-              fontSize: 11,
-              color: "var(--accent)",
-              fontWeight: 600,
-              display: "flex",
-              alignItems: "center",
-              gap: 6,
-            }}
-          >
-            {language === "it" ? "Selezione continua" : "Text selection"}
-            <button
-              className="btn"
-              style={{ padding: "2px 7px", fontSize: 11 }}
-              onClick={() => {
-                const txt = extractCrossSelectionText(doc, crossSelection);
-                navigator.clipboard?.writeText(txt).catch(() => {});
-              }}
-            >
-              {language === "it" ? "Copia" : "Copy"}
-            </button>
-            <button
-              className="btn"
-              style={{ padding: "2px 7px", fontSize: 11 }}
-              onClick={() => {
-                const norm = normalizeCrossSelection(crossSelection);
-                const txt = extractCrossSelectionText(doc, crossSelection);
-                navigator.clipboard?.writeText(txt).catch(() => {});
-                onDeleteTextRange(norm.sb, norm.so, norm.eb, norm.eo);
-                setCrossSelection(null);
-              }}
-            >
-              {language === "it" ? "Taglia" : "Cut"}
-            </button>
-            <button
-              className="btn"
-              style={{ padding: "2px 7px", fontSize: 11 }}
-              onClick={() => setCrossSelection(null)}
-            >
-              Esc
-            </button>
-          </span>
-        ) : multiSelectRange ? (
-          <span
-            style={{
-              marginLeft: "auto",
-              fontSize: 11,
-              color: "var(--accent)",
-              fontWeight: 600,
-              display: "flex",
-              alignItems: "center",
-              gap: 8,
-            }}
-          >
-            {Math.abs(multiSelectRange[1] - multiSelectRange[0]) + 1}{" "}
-            {t(language, "multiSelected")}
-            <button
-              className="btn"
-              style={{ padding: "2px 7px", fontSize: 11 }}
-              onClick={() => setMultiSelectRange(null)}
-            >
-              Esc
-            </button>
-          </span>
-        ) : (
-          <span
-            style={{
-              marginLeft: "auto",
-              fontSize: 11,
-              color: "var(--text-muted)",
-              display: "flex",
-              alignItems: "center",
-              gap: 8,
-            }}
-          >
-            <button
-              className={`btn ${activeSpellIssues.length > 0 ? "active" : ""}`}
-              style={{ padding: "2px 8px", fontSize: 11 }}
-              title={
-                language === "it"
-                  ? "Controllo ortografico e dizionario personalizzato"
-                  : "Spellcheck & Custom Dictionary"
-              }
-              onClick={onOpenSpellcheckModal}
-            >
-              ABC {spellcheckLanguage}
-              {activeSpellIssues.length > 0 ? ` (${activeSpellIssues.length})` : ""}
-            </button>
-            <span>{t(language, "pasteHint")}</span>
-          </span>
-        )}
-      </div>
+      <EditorFormatStrip
+        doc={doc}
+        language={language}
+        selectedBlockIndex={selectedBlockIndex}
+        activeBlock={activeBlock}
+        activeParagraph={activeParagraph}
+        availableElementOptions={availableElementOptions}
+        inlineRef={inlineRef}
+        crossSelection={crossSelection}
+        multiSelectRange={multiSelectRange}
+        activeSpellIssues={activeSpellIssues}
+        spellcheckLanguage={spellcheckLanguage}
+        onChangeParagraphType={onChangeParagraphType}
+        onToggleStyle={onToggleStyle}
+        onTogglePageBreak={onTogglePageBreak}
+        onInsertDualDialogueAfter={onInsertDualDialogueAfter}
+        onMergeDualDialogue={onMergeDualDialogue}
+        onSplitDualDialogue={onSplitDualDialogue}
+        onOpenNotesForBlock={onOpenNotesForBlock}
+        onAddAlternate={onAddAlternate}
+        onSwitchAlternate={onSwitchAlternate}
+        onDeleteAlternate={onDeleteAlternate}
+        onDeleteParagraph={onDeleteParagraph}
+        onDeleteTextRange={onDeleteTextRange}
+        onClearCrossSelection={() => setCrossSelection(null)}
+        onClearMultiSelect={() => setMultiSelectRange(null)}
+        onOpenSpellcheckModal={onOpenSpellcheckModal}
+      />
 
       {/* Exact Coordinate Rust-Paginated Cinema Pages with Viewport Virtualization */}
       <div
@@ -1993,9 +1321,13 @@ export const PageEditor: React.FC<PageEditorProps> = ({
               const para = blk?.kind === "Paragraph" ? blk.data : null;
               const txt = await navigator.clipboard.readText();
               if (txt && para) {
-                const parsed = parseMultiLineScreenplayPaste(txt);
-                if (parsed.length > 1) {
-                  onPasteBlocks(blockIdx, parsed);
+                const nonEmptyLines = txt
+                  .replace(/\r\n/g, "\n")
+                  .replace(/\r/g, "\n")
+                  .split("\n")
+                  .filter((l) => l.trim().length > 0);
+                if (nonEmptyLines.length > 1) {
+                  onPasteRawText(blockIdx, txt);
                 } else {
                   onUpdateParagraphText(blockIdx, paragraphPlainText(para) + txt);
                 }
