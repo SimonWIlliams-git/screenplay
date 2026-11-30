@@ -7,7 +7,17 @@
 [![Rust](https://img.shields.io/badge/Core-Rust-orange.svg)](https://www.rust-lang.org/)
 [![Tauri v2](https://img.shields.io/badge/Desktop-Tauri%20v2-24C8DB.svg)](https://v2.tauri.app/)
 
-Screenplay is a 100% local, zero-account, **~10 MB** desktop screenwriting studio designed for feature films, TV, stageplays, and production workflows — with deterministic cinema pagination, lossless `.fdx` compatibility, embedded Unicode PDF export, and modern Dark/Light Studio UI.
+Screenplay is a 100% local, zero-account, **~12 MB** desktop screenwriting studio designed for feature films, TV, stageplays, and production workflows — with deterministic cinema pagination, lossless `.fdx` compatibility, bundled Courier Prime (SIL OFL) Unicode PDF export, and modern Dark/Light Studio UI.
+
+---
+
+## Screenshots
+
+![Screenplay Studio — Cinema Script Editor](docs/screenshots/editor-dark.png)
+
+| Index Cards & Story Outline | Visual 2D Beat Board |
+| :---: | :---: |
+| ![Index Cards View](docs/screenshots/index-cards.png) | ![Visual 2D Beat Board](docs/screenshots/beat-board.jpg) |
 
 ---
 
