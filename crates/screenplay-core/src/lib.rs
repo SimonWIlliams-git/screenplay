@@ -2,6 +2,7 @@ pub mod calibration;
 pub mod diff;
 pub mod doc_import;
 pub mod docx_export;
+pub mod fdr_import;
 pub mod fdx;
 pub mod fountain;
 pub mod metrics;
@@ -1382,5 +1383,62 @@ ET\n",
             .expect("action line");
         assert!(action_line.spans[0].style.italic);
         assert!(action_line.x_pt >= 2.9 * 72.0);
+    }
+
+    #[test]
+    fn legacy_fdr_import_supports_binary_zlib_utf16_and_exports_fdx_and_pdf() {
+        use flate2::{write::ZlibEncoder, Compression};
+        use std::io::Write;
+
+        let script_body = "FADE IN:\r\
+            INT. OLD EDITING BAY - NIGHT\r\
+            Dusty reels sit beside a glowing monitor.\r\
+            MARA\r\
+            (softly)\r\
+            We rescued the whole script from 2003.\r\
+            CUT TO:\r";
+
+        // 1. Uncompressed FD5! binary with trailing font & SmartType metadata noise
+        let mut fd5 = Vec::new();
+        fd5.extend_from_slice(b"FD5!\x00\x01\x00\x00\x00\x00");
+        fd5.extend_from_slice(script_body.as_bytes());
+        fd5.extend_from_slice(b"\x00\x00\x00Courier Final Draft\x00\x00Scene Heading\rAction\rCharacter\rParenthetical\rDialogue\rTransition\x00");
+
+        let doc1 = crate::fdr_import::import_fdr(&fd5).expect("import uncompressed FD5!");
+        assert_eq!(doc1.blocks.len(), 7);
+        assert!(matches!(&doc1.blocks[0], ContentBlock::Paragraph(p) if p.element_type == ElementType::Transition));
+        assert!(matches!(&doc1.blocks[1], ContentBlock::Paragraph(p) if p.element_type == ElementType::SceneHeading && p.plain_text() == "INT. OLD EDITING BAY - NIGHT"));
+        assert!(matches!(&doc1.blocks[3], ContentBlock::Paragraph(p) if p.element_type == ElementType::Character && p.plain_text() == "MARA"));
+        assert!(matches!(&doc1.blocks[4], ContentBlock::Paragraph(p) if p.element_type == ElementType::Parenthetical));
+        assert!(matches!(&doc1.blocks[5], ContentBlock::Paragraph(p) if p.element_type == ElementType::Dialogue));
+
+        // Verify direct conversion from legacy `.fdr` to modern `.fdx` XML and `.pdf`!
+        let fdx_xml = serialize_fdx(&doc1).expect("export .fdr to .fdx");
+        assert!(fdx_xml.contains("INT. OLD EDITING BAY - NIGHT"));
+        let pdf_bytes = export_pdf(&doc1);
+        assert!(pdf_bytes.starts_with(b"%PDF-1.4"));
+
+        // 2. Zlib-compressed FD7! binary container
+        let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(script_body.as_bytes()).expect("compress fdr");
+        let zbytes = enc.finish().expect("finish fdr");
+        let mut fd7_z = Vec::new();
+        fd7_z.extend_from_slice(b"FD7!\x00\x02\x00\x00");
+        fd7_z.extend_from_slice(&zbytes);
+        fd7_z.extend_from_slice(b"\x00\x00Courier Final Draft\x00");
+
+        let doc2 = crate::fdr_import::import_fdr(&fd7_z).expect("import zlib FD7!");
+        assert_eq!(doc2.blocks.len(), 7);
+
+        // 3. UTF-16LE FD7! binary container
+        let mut fd7_u16 = Vec::new();
+        fd7_u16.extend_from_slice(b"FD7!\x00\x03\x00\x00");
+        for u in script_body.encode_utf16() {
+            fd7_u16.extend_from_slice(&u.to_le_bytes());
+        }
+        fd7_u16.extend_from_slice(b"\x00\x00\x00\x00");
+
+        let doc3 = crate::fdr_import::import_fdr(&fd7_u16).expect("import UTF-16LE FD7!");
+        assert_eq!(doc3.blocks.len(), 7);
     }
 }

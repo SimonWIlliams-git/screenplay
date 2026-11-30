@@ -42,7 +42,7 @@ Screenplay is a 100% local, zero-account, **~12 MB** desktop screenwriting studi
 - **Lossless `.fdx` Round-Trip**: Reads and writes standard `.fdx` XML while preserving unknown third-party XML sections verbatim.
 - **Embedded TrueType Unicode PDF Export**: Pure-Rust TrueType glyph subsetter (`-85%` file size) with full `/ToUnicode` CMap support for Italian, Polish, Greek, Cyrillic, and `€`.
 - **Multi-Format Import & Export**:
-  - Import: `.fdx`, `.fountain`, `.docx`, `.rtf`, `.pdf`
+  - Import: `.fdx`, `.fdr` / `.fdt` (legacy Final Draft 5–7), `.fountain`, `.docx`, `.rtf`, `.pdf`
   - Export: `.fdx`, `.pdf` (full / revised-only / Production Sides / watermarked), `.docx` (Microsoft Word), `.fountain`, **Production Breakdown CSV** (StudioBinder), **`.sex`** (Movie Magic Scheduling), and Beat Board `.svg`.
 - **Studio Dark & Light Themes**: Distraction-free Focus Mode (`F11`), Typewriter scrolling, paper tints (White / Warm / Night), and bilingual UI (**English / Italiano**).
 

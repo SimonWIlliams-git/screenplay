@@ -9,7 +9,8 @@ All notable changes to **Screenplay** will be documented in this file.
   - Deterministic cinema pagination engine (US Letter 54 lines/page & European A4) with `(MORE)` / `(CONT'D)`, orphan protection, sentence-boundary dialogue splitting, Locked Pages (`42A`), and Locked A-Scenes.
   - Lossless `.fdx` XML reader & writer preserving unknown sections verbatim.
   - Pure-Rust PDF exporter with bundled **Courier Prime (SIL OFL)** TrueType Unicode glyph subsetter (`Identity-H` + `/ToUnicode` CMap), watermarks, Production Sides, single-revision export, and WGA colored pages.
-  - Pure-Rust Word `.docx` exporter and `.docx` / `.rtf` / `.pdf` (including compact PDF 1.5+/1.6+ Object Streams, top-down CTM transforms, multi-line Title Pages, and repeated running footer stripping) / `.fountain` importers.
+  - Pure-Rust Word `.docx` exporter and `.fdr` / `.fdt` (legacy Final Draft 5–7 binary/zlib/UTF-16LE), `.docx`, `.rtf`, `.pdf` (including compact PDF 1.5+/1.6+ Object Streams, top-down CTM transforms, multi-line Title Pages, and repeated running footer stripping), and `.fountain` importers.
+  - Industry-standard writing templates (Feature US/A4, **1-Hour TV Drama**, Multi-Cam Sitcom, Stageplay, Comic, 2-Col A/V) with 1-click **in-place format switching** (reformats open scripts instantly without losing text, undoable with `Ctrl+Z`).
   - Word-level Visual Script Diff (Track Changes) engine and Unicode Diff PDF exporter.
   - Production Reports & Script Breakdown exports (StudioBinder `.csv` and Movie Magic `.sex`).
 - **Studio Desktop UI (Tauri v2 + React)**:

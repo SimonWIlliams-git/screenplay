@@ -382,6 +382,8 @@ export const App: React.FC = () => {
           const lower = startupPath.toLowerCase();
           const cmd = lower.endsWith(".pdf")
             ? "import_pdf_file"
+            : lower.endsWith(".fdr") || lower.endsWith(".fdt")
+            ? "import_fdr_file"
             : lower.endsWith(".fountain")
             ? "import_fountain_file"
             : lower.endsWith(".docx")
@@ -739,8 +741,8 @@ export const App: React.FC = () => {
       multiple: false,
       filters: [
         {
-          name: "Screenplay Files (.fdx, .fountain, .pdf, .docx, .rtf)",
-          extensions: ["fdx", "fountain", "pdf", "docx", "rtf"],
+          name: "Screenplay Files (.fdx, .fdr, .fountain, .pdf, .docx, .rtf)",
+          extensions: ["fdx", "fdr", "fdt", "fountain", "pdf", "docx", "rtf"],
         },
       ],
     });
@@ -763,6 +765,8 @@ export const App: React.FC = () => {
       const lower = picked.toLowerCase();
       const cmd = lower.endsWith(".pdf")
         ? "import_pdf_file"
+        : lower.endsWith(".fdr") || lower.endsWith(".fdt")
+        ? "import_fdr_file"
         : lower.endsWith(".fountain")
         ? "import_fountain_file"
         : lower.endsWith(".docx")
@@ -890,6 +894,8 @@ export const App: React.FC = () => {
       const lower = picked.toLowerCase();
       const cmd = lower.endsWith(".pdf")
         ? "import_pdf_file"
+        : lower.endsWith(".fdr") || lower.endsWith(".fdt")
+        ? "import_fdr_file"
         : lower.endsWith(".fountain")
         ? "import_fountain_file"
         : lower.endsWith(".docx")
@@ -922,10 +928,11 @@ export const App: React.FC = () => {
         multiple: false,
         filters: [
           {
-            name: "Screenplay Files (.fdx, .fountain, .pdf, .docx, .rtf)",
-            extensions: ["fdx", "fountain", "pdf", "docx", "rtf"],
+            name: "Screenplay Files (.fdx, .fdr, .fountain, .pdf, .docx, .rtf)",
+            extensions: ["fdx", "fdr", "fdt", "fountain", "pdf", "docx", "rtf"],
           },
           { name: "Screenplay (.fdx)", extensions: ["fdx"] },
+          { name: "Legacy Final Draft 5–7 (.fdr, .fdt)", extensions: ["fdr", "fdt"] },
           { name: "Word Document (.docx)", extensions: ["docx"] },
           { name: "Rich Text (.rtf)", extensions: ["rtf"] },
           { name: "Screenplay PDF (.pdf)", extensions: ["pdf"] },

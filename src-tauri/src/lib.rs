@@ -6,6 +6,7 @@ use screenplay_core::calibration::{
 use screenplay_core::diff::{compute_script_diff, export_diff_pdf, ScriptDiffReport};
 use screenplay_core::doc_import::{import_docx, import_rtf};
 use screenplay_core::docx_export::export_docx_bytes;
+use screenplay_core::fdr_import::import_fdr;
 use screenplay_core::fdx::{parse_fdx, serialize_fdx};
 use screenplay_core::fountain::{export_fountain, import_fountain};
 use screenplay_core::model::{
@@ -766,6 +767,8 @@ fn get_startup_file() -> Option<String> {
     std::env::args().skip(1).find(|arg| {
         let lower = arg.to_ascii_lowercase();
         (lower.ends_with(".fdx")
+            || lower.ends_with(".fdr")
+            || lower.ends_with(".fdt")
             || lower.ends_with(".fountain")
             || lower.ends_with(".pdf")
             || lower.ends_with(".docx")
@@ -808,6 +811,29 @@ async fn import_rtf_file(
     .map_err(|e| format!("RTF import task failed: {}", e))??;
 
     cache_doc_and_layout(&state, Arc::clone(&doc_arc), Arc::clone(&layout_arc), wc);
+    Ok(DocumentBundle {
+        document: doc_arc,
+        layout: layout_arc,
+    })
+}
+
+#[tauri::command]
+async fn import_fdr_file(
+    path: String,
+    state: State<'_, AppRuntimeState>,
+) -> Result<DocumentBundle, String> {
+    let (doc_arc, layout_arc, wc) = tauri::async_runtime::spawn_blocking(move || {
+        let bytes = read_bytes_bounded(&path, &["fdr", "fdt"])?;
+        let doc = import_fdr(&bytes)?;
+        Ok::<_, String>(paginate_fresh_bundle(doc))
+    })
+    .await
+    .map_err(|e| format!("FDR import task failed: {}", e))??;
+
+    cache_doc_and_layout(&state, Arc::clone(&doc_arc), Arc::clone(&layout_arc), wc);
+    if let Ok(mut d) = state.dirty.lock() {
+        *d = true;
+    }
     Ok(DocumentBundle {
         document: doc_arc,
         layout: layout_arc,
@@ -1628,6 +1654,7 @@ pub fn run() {
             import_pdf_file,
             import_docx_file,
             import_rtf_file,
+            import_fdr_file,
             export_fountain_file,
             export_docx_cmd,
             export_pdf_file,
