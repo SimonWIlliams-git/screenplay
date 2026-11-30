@@ -104,6 +104,12 @@ Screenplay/
 
 ---
 
+## Roadmap
+
+See [ROADMAP.md](ROADMAP.md) and the open [Milestones](https://github.com/SimonWIlliams-git/screenplay/milestones) for upcoming work toward `v0.2.0` (Rust Undo/Redo stack, native macOS/Linux spellcheck, Rust Beat Board SVG & search engine, and frontend modularization).
+
+---
+
 ## Contributing
 
 Contributions, bug reports, translations, and feedback from real screenwriters are very welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a Pull Request.
