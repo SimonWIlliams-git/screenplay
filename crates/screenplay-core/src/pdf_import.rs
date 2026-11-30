@@ -3,7 +3,7 @@ use crate::model::{
     ContentBlock, Document, DualDialogueBlock, ElementType, PaperSizePreset, Paragraph, TextRun,
     TextStyle,
 };
-use crate::pdf_parser::extract_universal_pdf_pages;
+use crate::pdf_parser::extract_universal_pdf_pages_checked;
 
 struct StyledLine {
     x_in: f64,
@@ -25,13 +25,13 @@ enum PdfRow {
 /// - Strips synthetic `(MORE)` / `(CONT'D)` / `(CONTINUED)` page-break markers
 /// - Merges wrapped lines cleanly (including cross-page Action paragraphs).
 pub fn import_pdf(pdf_bytes: &[u8]) -> Result<Document, String> {
-    let universal_pages = extract_universal_pdf_pages(pdf_bytes);
+    let universal_pages = extract_universal_pdf_pages_checked(pdf_bytes)?;
     let is_a4 = universal_pages
         .first()
         .map(|p| p.height_pt > 820.0)
         .unwrap_or_else(|| detect_a4_mediabox(pdf_bytes));
 
-    let raw_pages: Vec<Vec<PdfStyledFragment>> = if !universal_pages.is_empty() {
+    let mut raw_pages: Vec<Vec<PdfStyledFragment>> = if !universal_pages.is_empty() {
         universal_pages.into_iter().map(|p| p.fragments).collect()
     } else {
         extract_pdf_styled_pages(pdf_bytes)
@@ -42,6 +42,16 @@ pub fn import_pdf(pdf_bytes: &[u8]) -> Result<Document, String> {
             "No extractable text found in this PDF (it may be scanned images without OCR, or encrypted)."
                 .to_string(),
         );
+    }
+
+    // Some legacy screenplay PDFs embed a single bold font (e.g. `CourierNew,Bold`) for the
+    // entire document. When 100% of fragments in a multi-block PDF are marked bold, treat it as
+    // the base body font rather than inline bold emphasis on every paragraph.
+    let total_frags: usize = raw_pages.iter().map(|p| p.len()).sum();
+    if total_frags >= 12 && raw_pages.iter().flatten().all(|f| f.bold) {
+        for frag in raw_pages.iter_mut().flatten() {
+            frag.bold = false;
+        }
     }
 
     let mut doc = Document::new_us_letter_screenplay();

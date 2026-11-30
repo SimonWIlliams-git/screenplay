@@ -2,6 +2,15 @@
 
 All notable changes to **Screenplay** will be documented in this file.
 
+## [0.1.1] - Encrypted PDF Import Fix
+
+### Fixed
+- **Encrypted Screenplay PDF Import (`screenplay-core`)**:
+  - Added pure-Rust PDF Standard Security Handler decryption (`V=1/R=2` 40-bit RC4, `V=2/R=3` 40–128-bit RC4, and `V=4/R=4` 128-bit RC4 & **AES-128-CBC**) with zero new external dependencies, automatically decrypting distributed screenplay PDFs protected with an empty user password (owner-password permission restrictions).
+  - Resolved indirect `/Length N 0 R` stream references before decryption and decrypted PDF 1.5+ `/ObjStm` object streams prior to unpacking.
+  - Added clear diagnostic error messaging (`"This PDF is password-protected and requires a password to open."`) for PDFs requiring a non-empty user password.
+  - Normalized legacy single-bold-font PDFs (e.g., `CourierNew,Bold` across 100% of fragments) so body text imports at normal weight instead of bolding every paragraph.
+
 ## [0.1.0] - Initial Open-Source Release
 
 ### Added

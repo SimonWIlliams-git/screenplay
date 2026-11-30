@@ -11,6 +11,7 @@
 //!   `TL`, `T*`, `Tz`, `Tj`, `TJ` kerning spaces, `'`, `"`) so multi-line `BT..ET` blocks work reliably.
 
 use crate::calibration::PdfStyledFragment;
+use crate::pdf_crypto::{parse_trailer_id0, PdfDecryptor};
 use flate2::read::{DeflateDecoder, ZlibDecoder};
 use std::collections::HashMap;
 use std::io::Read;
@@ -30,8 +31,11 @@ pub struct ExtractedPdfPage {
 
 #[derive(Debug, Clone)]
 struct PdfObject {
+    gen_num: u16,
+    dict_bytes: Vec<u8>,
     dict_text: String,
     raw_stream: Option<Vec<u8>>,
+    explicit_length: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -217,7 +221,17 @@ fn decode_single_byte(b: u8, mac_roman: bool) -> Option<char> {
 
 /// Extract all pages with styled, positioned text fragments from any standard PDF.
 pub fn extract_universal_pdf_pages(pdf_bytes: &[u8]) -> Vec<ExtractedPdfPage> {
+    extract_universal_pdf_pages_checked(pdf_bytes).unwrap_or_default()
+}
+
+/// Extract all pages with styled, positioned text fragments from any standard PDF,
+/// returning a descriptive error when the PDF is password-protected or uses unsupported encryption.
+pub fn extract_universal_pdf_pages_checked(
+    pdf_bytes: &[u8],
+) -> Result<Vec<ExtractedPdfPage>, String> {
     let mut objects = index_indirect_objects(pdf_bytes);
+    resolve_indirect_stream_lengths(&mut objects);
+    decrypt_encrypted_streams(pdf_bytes, &mut objects)?;
     expand_object_streams(&mut objects);
 
     // Pre-cache parsed font objects
@@ -346,7 +360,7 @@ pub fn extract_universal_pdf_pages(pdf_bytes: &[u8]) -> Vec<ExtractedPdfPage> {
         }
     }
 
-    pages_out
+    Ok(pages_out)
 }
 
 fn looks_like_page_num(s: &str) -> bool {
@@ -380,12 +394,9 @@ fn index_indirect_objects(pdf_bytes: &[u8]) -> HashMap<usize, PdfObject> {
         let lookback_start = obj_kw.saturating_sub(32);
         let head = String::from_utf8_lossy(&pdf_bytes[lookback_start..obj_kw]);
         let mut rev = head.split_whitespace().rev();
-        let gen_ok = rev
-            .next()
-            .and_then(|g| g.parse::<u32>().ok())
-            .is_some();
+        let gen_num_opt = rev.next().and_then(|g| g.parse::<u16>().ok());
         let obj_num = rev.next().and_then(|n| n.parse::<usize>().ok());
-        let Some(id) = obj_num.filter(|_| gen_ok) else {
+        let (Some(id), Some(gen_num)) = (obj_num, gen_num_opt) else {
             pos = after_kw;
             continue;
         };
@@ -403,7 +414,8 @@ fn index_indirect_objects(pdf_bytes: &[u8]) -> HashMap<usize, PdfObject> {
 
         if let Some(s_rel) = stream_pos_opt {
             let s_abs = body_start + s_rel;
-            let dict_text = String::from_utf8_lossy(&pdf_bytes[body_start..s_abs]).into_owned();
+            let dict_bytes = pdf_bytes[body_start..s_abs].to_vec();
+            let dict_text = String::from_utf8_lossy(&dict_bytes).into_owned();
             let mut data_start = s_abs + 6;
             if pdf_bytes.get(data_start) == Some(&b'\r')
                 && pdf_bytes.get(data_start + 1) == Some(&b'\n')
@@ -416,9 +428,11 @@ fn index_indirect_objects(pdf_bytes: &[u8]) -> HashMap<usize, PdfObject> {
             }
 
             let explicit_len = parse_direct_int(&dict_text, "/Length");
+            let mut used_explicit_len = false;
             let (raw_stream, after_stream) = if let Some(s_end) =
                 explicit_len.and_then(|slen| data_start.checked_add(slen)).filter(|&e| e <= len)
             {
+                used_explicit_len = true;
                 let probe = s_end.saturating_add(64).min(len);
                 let es_end = find_bytes(&pdf_bytes[s_end..probe], b"endstream")
                     .map(|p| s_end.saturating_add(p).saturating_add(9))
@@ -444,18 +458,25 @@ fn index_indirect_objects(pdf_bytes: &[u8]) -> HashMap<usize, PdfObject> {
             map.insert(
                 id,
                 PdfObject {
+                    gen_num,
+                    dict_bytes,
                     dict_text,
                     raw_stream: Some(raw_stream),
+                    explicit_length: used_explicit_len,
                 },
             );
             pos = endobj_pos.saturating_add(6).min(len);
         } else {
-            let dict_text = String::from_utf8_lossy(&pdf_bytes[body_start..endobj_pos]).into_owned();
+            let dict_bytes = pdf_bytes[body_start..endobj_pos].to_vec();
+            let dict_text = String::from_utf8_lossy(&dict_bytes).into_owned();
             map.insert(
                 id,
                 PdfObject {
+                    gen_num,
+                    dict_bytes,
                     dict_text,
                     raw_stream: None,
+                    explicit_length: false,
                 },
             );
             pos = (endobj_pos + 6).min(len);
@@ -463,6 +484,162 @@ fn index_indirect_objects(pdf_bytes: &[u8]) -> HashMap<usize, PdfObject> {
     }
 
     map
+}
+
+/// Resolve indirect `/Length N 0 R` stream lengths so encrypted streams (especially AES-128-CBC)
+/// have exact ciphertext lengths with no trailing EOL bytes before `endstream`.
+fn resolve_indirect_stream_lengths(objects: &mut HashMap<usize, PdfObject>) {
+    let resolved: Vec<(usize, Option<usize>)> = objects
+        .iter()
+        .filter(|(_, o)| o.raw_stream.is_some() && !o.explicit_length)
+        .map(|(&id, o)| {
+            let exact = parse_ref_value(&o.dict_text, "/Length")
+                .and_then(|len_id| objects.get(&len_id))
+                .and_then(|len_obj| len_obj.dict_text.trim().parse::<usize>().ok());
+            (id, exact)
+        })
+        .collect();
+
+    for (id, exact_opt) in resolved {
+        let Some(obj) = objects.get_mut(&id) else {
+            continue;
+        };
+        let Some(ref mut raw) = obj.raw_stream else {
+            continue;
+        };
+        if let Some(exact) = exact_opt {
+            if exact <= raw.len() {
+                raw.truncate(exact);
+            }
+        } else if raw.ends_with(b"\r\n") {
+            raw.truncate(raw.len() - 2);
+        } else if raw.ends_with(b"\n") || raw.ends_with(b"\r") {
+            raw.truncate(raw.len() - 1);
+        }
+    }
+}
+
+/// Detect PDF `/Encrypt` (Standard Security Handler) and decrypt all encrypted object streams
+/// in place using an empty user password (ISO 32000-1 §7.6).
+fn decrypt_encrypted_streams(
+    pdf_bytes: &[u8],
+    objects: &mut HashMap<usize, PdfObject>,
+) -> Result<(), String> {
+    let Some((encrypt_dict_bytes, id0)) = locate_encrypt_and_id(pdf_bytes, objects) else {
+        return Ok(());
+    };
+
+    let decryptor =
+        PdfDecryptor::from_encrypt_dict(&encrypt_dict_bytes, &id0).map_err(|e| e.to_string())?;
+
+    for (&id, obj) in objects.iter_mut() {
+        if has_type(&obj.dict_text, "XRef") {
+            continue;
+        }
+        if !decryptor.encrypt_metadata() && has_type(&obj.dict_text, "Metadata") {
+            continue;
+        }
+        // Skip streams explicitly marked unencrypted via `/Filter /Crypt` + `/Name /Identity`
+        if obj.dict_text.contains("/Crypt") && obj.dict_text.contains("/Identity") {
+            continue;
+        }
+        if let Some(ref mut raw) = obj.raw_stream {
+            if let Some(decrypted) = decryptor.decrypt_stream(id, obj.gen_num, raw) {
+                *raw = decrypted;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Locate the raw `/Encrypt` dictionary bytes and trailer `ID[0]` from the last `trailer` section
+/// or PDF 1.5+ `/Type /XRef` stream dictionary.
+fn locate_encrypt_and_id(
+    pdf_bytes: &[u8],
+    objects: &HashMap<usize, PdfObject>,
+) -> Option<(Vec<u8>, Vec<u8>)> {
+    // 1. Scan trailing bytes (up to last 64 KiB) for `trailer << ... >>` sections from the end
+    let tail_start = pdf_bytes.len().saturating_sub(65536);
+    let tail_bytes = &pdf_bytes[tail_start..];
+    let mut trailer_positions = Vec::new();
+    let mut p = 0usize;
+    while let Some(rel) = find_bytes(&tail_bytes[p..], b"trailer") {
+        let abs = p + rel;
+        trailer_positions.push(abs);
+        p = abs + 7;
+    }
+
+    for &tpos in trailer_positions.iter().rev() {
+        let slice = &tail_bytes[tpos..];
+        let lossy = String::from_utf8_lossy(slice);
+        let id0 = parse_trailer_id0(slice).unwrap_or_default();
+        if let Some(enc_id) = parse_ref_value(&lossy, "/Encrypt") {
+            if let Some(enc_obj) = objects.get(&enc_id) {
+                return Some((enc_obj.dict_bytes.clone(), id0));
+            }
+        } else if let Some(inline_enc) = extract_raw_subdict_bytes(slice, b"/Encrypt") {
+            return Some((inline_enc, id0));
+        }
+    }
+
+    // 2. Check PDF 1.5+ `/Type /XRef` stream objects (highest object ID first)
+    let mut xref_ids: Vec<usize> = objects
+        .iter()
+        .filter(|(_, o)| has_type(&o.dict_text, "XRef"))
+        .map(|(&id, _)| id)
+        .collect();
+    xref_ids.sort_unstable();
+    for xid in xref_ids.into_iter().rev() {
+        let Some(xobj) = objects.get(&xid) else {
+            continue;
+        };
+        let id0 = parse_trailer_id0(&xobj.dict_bytes).unwrap_or_default();
+        if let Some(enc_id) = parse_ref_value(&xobj.dict_text, "/Encrypt") {
+            if let Some(enc_obj) = objects.get(&enc_id) {
+                return Some((enc_obj.dict_bytes.clone(), id0));
+            }
+        } else if let Some(inline_enc) = extract_raw_subdict_bytes(&xobj.dict_bytes, b"/Encrypt") {
+            return Some((inline_enc, id0));
+        }
+    }
+
+    None
+}
+
+fn extract_raw_subdict_bytes(buf: &[u8], key: &[u8]) -> Option<Vec<u8>> {
+    let mut pos = 0usize;
+    while let Some(rel) = find_bytes(&buf[pos..], key) {
+        let mut i = pos + rel + key.len();
+        if let Some(&b) = buf.get(i) {
+            if b.is_ascii_alphanumeric() || b == b'_' || b == b'-' {
+                pos = i;
+                continue;
+            }
+        }
+        while i < buf.len() && buf[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if buf.get(i) == Some(&b'<') && buf.get(i + 1) == Some(&b'<') {
+            let start = i;
+            let mut depth = 0i32;
+            while i + 1 < buf.len() {
+                if buf[i] == b'<' && buf[i + 1] == b'<' {
+                    depth += 1;
+                    i += 2;
+                } else if buf[i] == b'>' && buf[i + 1] == b'>' {
+                    depth -= 1;
+                    i += 2;
+                    if depth == 0 {
+                        return Some(buf[start..i].to_vec());
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        pos = i;
+    }
+    None
 }
 
 /// Decompress PDF 1.5+ `/Type /ObjStm` object streams and insert all embedded objects into `objects`.
@@ -510,12 +687,16 @@ fn expand_object_streams(objects: &mut HashMap<usize, PdfObject>) {
                 decoded.len()
             };
             if child_off < child_end && child_end <= decoded.len() {
-                let txt = String::from_utf8_lossy(&decoded[child_off..child_end]).into_owned();
+                let slice = &decoded[child_off..child_end];
+                let txt = String::from_utf8_lossy(slice).into_owned();
                 extracted.push((
                     child_id,
                     PdfObject {
+                        gen_num: 0,
+                        dict_bytes: slice.to_vec(),
                         dict_text: txt,
                         raw_stream: None,
+                        explicit_length: false,
                     },
                 ));
             }

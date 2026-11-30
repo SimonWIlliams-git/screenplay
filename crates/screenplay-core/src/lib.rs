@@ -11,6 +11,7 @@ pub mod model;
 pub mod ops;
 pub mod paginator;
 pub mod pdf;
+pub(crate) mod pdf_crypto;
 pub mod pdf_import;
 pub mod pdf_parser;
 pub mod pdf_ttf;
