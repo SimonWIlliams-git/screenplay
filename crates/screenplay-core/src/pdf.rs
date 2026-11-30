@@ -122,7 +122,19 @@ pub fn export_pdf_with_options(
 
     let use_ttf = options.embed_unicode_font || layout_needs_unicode(doc, layout, watermark);
     let mut encoder = if use_ttf {
-        match EmbeddedCourierFamily::load_system_courier() {
+        let doc_chars = layout
+            .pages
+            .iter()
+            .flat_map(|p| {
+                p.header_left
+                    .chars()
+                    .chain(p.header_center.chars())
+                    .chain(p.header_right.chars())
+                    .chain(p.footer_text.chars())
+                    .chain(p.lines.iter().flat_map(|l| l.text.chars()))
+            })
+            .chain(watermark.into_iter().flat_map(|w| w.chars()));
+        match EmbeddedCourierFamily::load_for_chars(doc_chars) {
             Some(fam) => PdfTextEncoder::TrueType(fam),
             None => PdfTextEncoder::WinAnsi,
         }

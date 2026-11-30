@@ -1,6 +1,5 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { Minimize2, Search, X } from "lucide-react";
 import { Navigator } from "./components/Navigator";
@@ -18,6 +17,17 @@ import {
   countDocWords,
   countTextWords,
 } from "./layoutUtils";
+import {
+  ScriptTab,
+  UndoEntry,
+  captureDocMeta,
+  makeParagraph,
+  pushBoundedUndo,
+  tabDisplayLabel,
+} from "./hooks/undoHistory";
+import { useUserSettings } from "./hooks/useUserSettings";
+import { useAutoSave } from "./hooks/useAutoSave";
+import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 
 const IndexCardsView = lazy(() =>
   import("./components/IndexCardsView").then((m) => ({ default: m.IndexCardsView }))
@@ -73,7 +83,6 @@ const UnsavedChangesModal = lazy(() =>
 import {
   applyTextEditPreservingStyles,
   concatRuns,
-  defaultTextStyle,
   splitRunsAt,
   toggleRunStyle,
 } from "./richRuns";
@@ -102,124 +111,10 @@ import {
   ScriptNote,
   ScriptTag,
   TextRun,
-  UiLanguage,
-  UiTheme,
-  UserSettings,
   blockIdAt,
   paragraphPlainText,
 } from "./types";
 import { t } from "./i18n";
-
-function makeParagraph(
-  elementType: ElementType,
-  text = "",
-  revisionId: number | null = null
-): Paragraph {
-  return {
-    id: crypto.randomUUID(),
-    element_type: elementType,
-    runs: [
-      {
-        text,
-        style: defaultTextStyle(),
-        font: null,
-        size: null,
-        color: null,
-        revision_id: revisionId,
-      },
-    ],
-    starts_new_page: false,
-    alignment_override: null,
-    space_before_override: null,
-    left_indent_override: null,
-    right_indent_override: null,
-    revision_id: revisionId,
-    scene_properties: null,
-    locked_page_break: null,
-    notes: [],
-  };
-}
-
-const MAX_UNDO = 200;
-const MAX_SNAPSHOTS = 25;
-
-interface DocMetaSnapshot {
-  beats: BeatCard[];
-  beat_connections: BeatConnection[];
-  beat_board_template: string;
-  outline_groups: OutlineGroup[];
-  bookmarks: Bookmark[];
-  tags: ScriptTag[];
-}
-
-function captureDocMeta(doc: DocumentModel): DocMetaSnapshot {
-  return {
-    beats: doc.beats ?? [],
-    beat_connections: doc.beat_connections ?? [],
-    beat_board_template: doc.beat_board_template ?? "free",
-    outline_groups: doc.outline_groups ?? [],
-    bookmarks: doc.bookmarks ?? [],
-    tags: doc.tags ?? [],
-  };
-}
-
-type UndoEntry =
-  | {
-      kind: "paragraph";
-      blockIndex: number;
-      before: Paragraph;
-      after: Paragraph;
-    }
-  | {
-      kind: "meta";
-      before: DocMetaSnapshot;
-      after: DocMetaSnapshot;
-    }
-  | {
-      kind: "snapshot";
-      doc: DocumentModel;
-    };
-
-function pushBoundedUndo(stack: UndoEntry[], entry: UndoEntry): UndoEntry[] {
-  const next = [...stack, entry];
-  // Cap full-document snapshots to MAX_SNAPSHOTS so RAM stays tiny (<2 MB during long sessions!)
-  let snapCount = 0;
-  const filtered: UndoEntry[] = [];
-  for (let i = next.length - 1; i >= 0; i--) {
-    const it = next[i];
-    if (it.kind === "snapshot") {
-      if (snapCount >= MAX_SNAPSHOTS) continue;
-      snapCount++;
-    }
-    filtered.push(it);
-    if (filtered.length >= MAX_UNDO) break;
-  }
-  return filtered.reverse();
-}
-
-interface ScriptTab {
-  id: string;
-  doc: DocumentModel;
-  layout: LayoutDocument;
-  filePath: string | null;
-  dirty: boolean;
-  selectedBlockIndex: number;
-  undoStack: UndoEntry[];
-  redoStack: UndoEntry[];
-  initialWords: number;
-  currentWords: number;
-}
-
-function tabDisplayLabel(filePath: string | null, doc: DocumentModel, language: UiLanguage): string {
-  if (filePath) {
-    return filePath.split(/[\\/]/).pop() || filePath;
-  }
-  const title = doc.title_page.title.trim();
-  if (title && title.toUpperCase() !== "UNTITLED SCREENPLAY") {
-    return title;
-  }
-  return language === "it" ? "Senza titolo" : "Untitled";
-}
 
 export const App: React.FC = () => {
   const [tabs, setTabs] = useState<ScriptTab[]>([]);
@@ -229,29 +124,42 @@ export const App: React.FC = () => {
   const [filePath, setFilePath] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
   const [selectedBlockIndex, setSelectedBlockIndex] = useState(0);
-  const [zoom, setZoom] = useState(1.0);
-  const [statusMessage, setStatusMessage] = useState("Pronto — US Letter (Formato Cinema)");
+  const [statusMessage, setStatusMessage] = useState("Ready — US Letter (Cinema Standard)");
+
+  // Persistent user settings, OS locale default, Dark/Light theme, and spellcheck availability
+  const {
+    zoom,
+    setZoom,
+    uiTheme,
+    setUiTheme,
+    typewriterMode,
+    setTypewriterMode,
+    paperTheme,
+    setPaperTheme,
+    language,
+    setLanguage,
+    defaultWatermark,
+    setDefaultWatermark,
+    spellcheckAvailable,
+    spellcheckEnabled,
+    setSpellcheckEnabled,
+    spellcheckLanguage,
+    setSpellcheckLanguage,
+    customDictionary,
+    setCustomDictionary,
+  } = useUserSettings();
 
   // Professional Studio UX states
-  const [uiTheme, setUiTheme] = useState<UiTheme>("dark");
   const [showNavigator, setShowNavigator] = useState(true);
   const [openMenu, setOpenMenu] = useState<"file" | "edit" | "format" | "production" | null>(null);
   const [viewMode, setViewMode] = useState<"script" | "cards" | "beats">("script");
   const [splitMode, setSplitMode] = useState<"none" | "script" | "beats" | "cards">("none");
   const [splitPageFilter, setSplitPageFilter] = useState<string>("");
   const [focusMode, setFocusMode] = useState(false);
-  const [typewriterMode, setTypewriterMode] = useState(false);
-  const [paperTheme, setPaperTheme] = useState<PaperTheme>("white");
-  const [language, setLanguage] = useState<UiLanguage>("it");
-  const [defaultWatermark, setDefaultWatermark] = useState("");
-  const [spellcheckEnabled, setSpellcheckEnabled] = useState(true);
-  const [spellcheckLanguage, setSpellcheckLanguage] = useState("it-IT");
-  const [customDictionary, setCustomDictionary] = useState<string[]>([]);
   const [inspectorTab, setInspectorTab] = useState<
     "notes" | "tuner" | "highlight" | "breakdown" | null
   >(null);
   const [prefillTagText, setPrefillTagText] = useState("");
-  const settingsLoadedRef = useRef(false);
   const paginationSeqRef = useRef(0);
 
   // Lightweight Delta Undo / Redo history (200B paragraph deltas + bounded structural snapshots)
@@ -505,6 +413,7 @@ export const App: React.FC = () => {
               },
             ]);
             setActiveTabId(tabId);
+            invoke("register_active_tab_id_cmd", { tabId }).catch(() => {});
             setStatusMessage(
               `Opened ${startupPath} (${bundle.layout.total_pages} pages).`
             );
@@ -530,6 +439,7 @@ export const App: React.FC = () => {
             },
           ]);
           setActiveTabId(tabId);
+          invoke("register_active_tab_id_cmd", { tabId }).catch(() => {});
         });
       })
       .catch((err) => setStatusMessage(`Init error: ${String(err)}`));
@@ -537,45 +447,7 @@ export const App: React.FC = () => {
     invoke<string[]>("list_recent_files")
       .then(setRecentFiles)
       .catch(() => {});
-
-    invoke<UserSettings>("load_user_settings")
-      .then((s) => {
-        if (s.paper_theme === "white" || s.paper_theme === "warm" || s.paper_theme === "night") {
-          setPaperTheme(s.paper_theme);
-        }
-        if (typeof s.zoom === "number" && s.zoom >= 0.6 && s.zoom <= 1.6) {
-          setZoom(s.zoom);
-        }
-        setTypewriterMode(!!s.typewriter_mode);
-        if (s.language === "it" || s.language === "en") {
-          setLanguage(s.language);
-        }
-        if (typeof s.default_watermark === "string") {
-          setDefaultWatermark(s.default_watermark);
-        }
-        if (typeof s.spellcheck_enabled === "boolean") {
-          setSpellcheckEnabled(s.spellcheck_enabled);
-        }
-        if (typeof s.spellcheck_language === "string" && s.spellcheck_language.trim()) {
-          setSpellcheckLanguage(s.spellcheck_language);
-        }
-        if (Array.isArray(s.custom_dictionary)) {
-          setCustomDictionary(s.custom_dictionary);
-        }
-        if (s.ui_theme === "dark" || s.ui_theme === "light") {
-          setUiTheme(s.ui_theme);
-        }
-        settingsLoadedRef.current = true;
-      })
-      .catch(() => {
-        settingsLoadedRef.current = true;
-      });
   }, [applyBundle]);
-
-  // Apply Dark / Light UI theme cleanly to document root
-  useEffect(() => {
-    document.documentElement.dataset.theme = uiTheme;
-  }, [uiTheme]);
 
   // Uniform Escape-to-close across all modals
   useEffect(() => {
@@ -650,106 +522,18 @@ export const App: React.FC = () => {
     };
   }, [openMenu]);
 
-  // Persist user settings automatically on change
-  useEffect(() => {
-    if (!settingsLoadedRef.current) return;
-    const settings: UserSettings = {
-      paper_theme: paperTheme,
-      zoom,
-      typewriter_mode: typewriterMode,
-      language,
-      default_watermark: defaultWatermark,
-      spellcheck_enabled: spellcheckEnabled,
-      spellcheck_language: spellcheckLanguage,
-      custom_dictionary: customDictionary,
-      ui_theme: uiTheme,
-    };
-    invoke("save_user_settings", { settings }).catch(() => {});
-  }, [
-    paperTheme,
-    zoom,
-    typewriterMode,
-    language,
-    defaultWatermark,
-    spellcheckEnabled,
-    spellcheckLanguage,
-    customDictionary,
-    uiTheme,
-  ]);
-
-  // Sync dirty flag across ALL open tabs to Rust for native CloseRequested protection
+  // Sync dirty flag across ALL open tabs + native close prompt + zero-IPC 30s autosave
   const anyTabDirty = dirty || tabs.some((t) => t.id !== activeTabId && t.dirty);
-  useEffect(() => {
-    invoke("set_dirty_state", { dirty: anyTabDirty }).catch(() => {});
-  }, [anyTabDirty]);
-
-  // Listen for native Tauri window close requests when unsaved changes exist
-  const languageRef = useRef(language);
-  languageRef.current = language;
-  useEffect(() => {
-    let unlisten: (() => void) | undefined;
-    listen("app-close-requested", () => {
-      setPendingUnsavedAction({
-        label: languageRef.current === "it" ? "chiudere Screenplay" : "closing Screenplay",
-        run: () => {
-          invoke("confirm_close_window").catch(() => {});
-        },
-      });
-    })
-      .then((fn) => {
-        unlisten = fn;
-      })
-      .catch(() => {});
-    return () => {
-      if (unlisten) unlisten();
-    };
-  }, []);
-
-  // Crash-safe Autosave every 30s when there are unsaved changes
-  const docRef = useRef(doc);
-  docRef.current = doc;
-  const dirtyRef = useRef(dirty);
-  dirtyRef.current = dirty;
-  const filePathRef = useRef(filePath);
-  filePathRef.current = filePath;
-  const flushPendingDeltaRef = useRef(flushPendingDelta);
-  flushPendingDeltaRef.current = flushPendingDelta;
-
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      if (!dirtyRef.current || !docRef.current) return;
-      // Zero-IPC autosave: flush any pending 20ms typing delta, then read directly from Rust RAM cache!
-      flushPendingDeltaRef
-        .current()
-        .then(() =>
-          invoke<string>("autosave_backup", {
-            doc: null,
-            currentPath: filePathRef.current,
-          })
-        )
-        .then(() => {
-          const t = new Date().toLocaleTimeString([], {
-            hour: "2-digit",
-            minute: "2-digit",
-          });
-          setLastBackupLabel(`Backup ${t}`);
-        })
-        .catch(() => {});
-    }, 30000);
-    return () => window.clearInterval(timer);
-  }, []);
-
-  // Warn on window close if unsaved changes exist
-  useEffect(() => {
-    const handler = (e: BeforeUnloadEvent) => {
-      if (dirtyRef.current) {
-        e.preventDefault();
-        e.returnValue = "";
-      }
-    };
-    window.addEventListener("beforeunload", handler);
-    return () => window.removeEventListener("beforeunload", handler);
-  }, []);
+  useAutoSave({
+    doc,
+    dirty,
+    anyTabDirty,
+    filePath,
+    language,
+    flushPendingDelta,
+    onBackupSaved: setLastBackupLabel,
+    onRequestClosePrompt: setPendingUnsavedAction,
+  });
 
   const guardUnsaved = (labelIt: string, labelEn: string, action: () => void | Promise<void>) => {
     if (!dirty) {
@@ -889,11 +673,22 @@ export const App: React.FC = () => {
       setCurrentWords(target.currentWords);
       setDiffState(null);
       const anyDirty = nextTabs.some((t) => t.dirty);
-      invoke("restore_cached_doc_cmd", {
-        doc: target.doc,
-        layout: target.layout,
+      // Zero-payload O(1) Rust tab switch; only hydrates via restore_cached_doc_cmd on cache miss!
+      invoke<boolean>("switch_cached_tab_cmd", {
+        tabId: target.id,
         anyDirty,
-      }).catch(() => {});
+      })
+        .then((hit) => {
+          if (!hit) {
+            return invoke("restore_cached_doc_cmd", {
+              doc: target.doc,
+              layout: target.layout,
+              anyDirty,
+              tabId: target.id,
+            });
+          }
+        })
+        .catch(() => {});
     },
     []
   );
@@ -910,12 +705,15 @@ export const App: React.FC = () => {
   );
 
   const handleNewTab = useCallback(async () => {
+    await flushPendingDelta();
     const updated = snapshotCurrentIntoTabs(tabs);
+    const newTabId = crypto.randomUUID();
     try {
+      await invoke("register_active_tab_id_cmd", { tabId: newTabId }).catch(() => {});
       const bundle = await invoke<DocumentBundle>("new_document");
       const words = countDocWords(bundle.document);
       const newTab: ScriptTab = {
-        id: crypto.randomUUID(),
+        id: newTabId,
         doc: bundle.document,
         layout: bundle.layout,
         filePath: null,
@@ -931,9 +729,10 @@ export const App: React.FC = () => {
         language === "it" ? "Nuova scheda copione creata." : "Created new script tab."
       );
     } catch (err) {
+      await invoke("register_active_tab_id_cmd", { tabId: activeTabId }).catch(() => {});
       setStatusMessage(`New tab failed: ${String(err)}`);
     }
-  }, [tabs, snapshotCurrentIntoTabs, activateTabEntry, language]);
+  }, [tabs, activeTabId, flushPendingDelta, snapshotCurrentIntoTabs, activateTabEntry, language]);
 
   const handleOpenInNewTab = useCallback(async () => {
     const picked = await open({
@@ -957,7 +756,10 @@ export const App: React.FC = () => {
       return;
     }
 
+    await flushPendingDelta();
+    const newTabId = crypto.randomUUID();
     try {
+      await invoke("register_active_tab_id_cmd", { tabId: newTabId }).catch(() => {});
       const lower = picked.toLowerCase();
       const cmd = lower.endsWith(".pdf")
         ? "import_pdf_file"
@@ -972,7 +774,7 @@ export const App: React.FC = () => {
       const words = countDocWords(bundle.document);
       const isFdx = lower.endsWith(".fdx");
       const newTab: ScriptTab = {
-        id: crypto.randomUUID(),
+        id: newTabId,
         doc: bundle.document,
         layout: bundle.layout,
         filePath: isFdx ? picked : null,
@@ -987,9 +789,10 @@ export const App: React.FC = () => {
       setStatusMessage(`Opened in new tab: ${picked} (${bundle.layout.total_pages} pages).`);
       invoke<string[]>("list_recent_files").then(setRecentFiles).catch(() => {});
     } catch (err) {
+      await invoke("register_active_tab_id_cmd", { tabId: activeTabId }).catch(() => {});
       setStatusMessage(`Open in new tab failed: ${String(err)}`);
     }
-  }, [tabs, snapshotCurrentIntoTabs, activateTabEntry]);
+  }, [tabs, activeTabId, flushPendingDelta, snapshotCurrentIntoTabs, activateTabEntry]);
 
   const performCloseTab = useCallback(
     (tabId: string, baseTabs: ScriptTab[]) => {
@@ -997,6 +800,7 @@ export const App: React.FC = () => {
       const idx = baseTabs.findIndex((t) => t.id === tabId);
       if (idx === -1) return;
       const remaining = baseTabs.filter((t) => t.id !== tabId);
+      invoke("close_cached_tab_cmd", { tabId }).catch(() => {});
       if (tabId === activeTabId) {
         const nextActive = remaining[Math.max(0, idx - 1)] ?? remaining[0];
         activateTabEntry(nextActive, remaining);
@@ -1020,6 +824,7 @@ export const App: React.FC = () => {
         setPendingUnsavedAction({
           label: language === "it" ? "chiudere questa scheda" : "closing this tab",
           run: () => {
+            invoke("close_cached_tab_cmd", { tabId }).catch(() => {});
             setTabs((cur) => {
               const idx = cur.findIndex((t) => t.id === tabId);
               if (cur.length <= 1 || idx === -1) return cur;
@@ -1233,10 +1038,11 @@ export const App: React.FC = () => {
 
   const handleReplaceAll = async () => {
     if (!doc || !searchQuery.trim()) return;
+    await flushPendingDelta();
     setUndoStack((prev) => pushBoundedUndo(prev, { kind: "snapshot", doc }));
     setRedoStack([]);
     const res = await invoke<ReplaceResult>("replace_all_cmd", {
-      doc,
+      doc: null,
       needle: searchQuery,
       replacement: replaceText,
       caseSensitive,
@@ -1247,77 +1053,27 @@ export const App: React.FC = () => {
     setStatusMessage(`Replaced ${res.replaced_count} occurrence(s) of "${searchQuery}".`);
   };
 
-  // Global keyboard shortcuts (Ctrl+S, Ctrl+E, Ctrl+Z, Ctrl+Y, Ctrl+F, Ctrl+H, F11)
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "F11") {
-        e.preventDefault();
-        setFocusMode((f) => !f);
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
-        const k = e.key.toLowerCase();
-        if (k === "s") {
-          e.preventDefault();
-          handleSaveFdx(e.shiftKey);
-        } else if (k === "e") {
-          e.preventDefault();
-          handleExportPdf();
-        } else if (k === "p") {
-          e.preventDefault();
-          handlePrint();
-        } else if (k === "k") {
-          e.preventDefault();
-          setShowCommandPalette((v) => !v);
-        } else if (k === "z" && !e.shiftKey) {
-          e.preventDefault();
-          handleUndo();
-        } else if (k === "y" || (k === "z" && e.shiftKey)) {
-          e.preventDefault();
-          handleRedo();
-        } else if (k === "f") {
-          e.preventDefault();
-          setShowFindBar(true);
-          setShowReplaceRow(false);
-          requestAnimationFrame(() => findInputRef.current?.focus());
-        } else if (k === "h") {
-          e.preventDefault();
-          setShowFindBar(true);
-          setShowReplaceRow(true);
-          requestAnimationFrame(() => findInputRef.current?.focus());
-        } else if (e.key === "0") {
-          e.preventDefault();
-          setZoom(1.0);
-        } else if (k === "t") {
-          e.preventDefault();
-          handleNewTab();
-        } else if (k === "w" && tabs.length > 1) {
-          e.preventDefault();
-          handleCloseTab(activeTabId);
-        } else if (e.key === "Tab" && tabs.length > 1) {
-          e.preventDefault();
-          const idx = tabs.findIndex((t) => t.id === activeTabId);
-          if (idx !== -1) {
-            const nextIdx = (idx + (e.shiftKey ? -1 : 1) + tabs.length) % tabs.length;
-            handleSelectTab(tabs[nextIdx].id);
-          }
-        }
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [
-    handleSaveFdx,
-    handleExportPdf,
-    handlePrint,
-    handleUndo,
-    handleRedo,
-    handleNewTab,
-    handleCloseTab,
-    handleSelectTab,
+  // Global keyboard shortcuts (Ctrl+S, Ctrl+E, Ctrl+Z, Ctrl+Y, Ctrl+F, Ctrl+H, Ctrl+T/W/Tab, F11)
+  useKeyboardShortcuts({
     tabs,
     activeTabId,
-  ]);
+    findInputRef,
+    onToggleFocusMode: useCallback(() => setFocusMode((f) => !f), []),
+    onSave: handleSaveFdx,
+    onExportPdf: handleExportPdf,
+    onPrint: handlePrint,
+    onToggleCommandPalette: useCallback(() => setShowCommandPalette((v) => !v), []),
+    onUndo: handleUndo,
+    onRedo: handleRedo,
+    onOpenFind: useCallback((withReplace: boolean) => {
+      setShowFindBar(true);
+      setShowReplaceRow(withReplace);
+    }, []),
+    onResetZoom: useCallback(() => setZoom(1.0), [setZoom]),
+    onNewTab: handleNewTab,
+    onCloseTab: handleCloseTab,
+    onSelectTab: handleSelectTab,
+  });
 
   const activeRevId = doc?.revisions.active ? doc.revisions.active_set_id : null;
 
@@ -1606,10 +1362,11 @@ export const App: React.FC = () => {
 
   const handleReorderScene = async (fromOrd: number, toOrd: number) => {
     if (!doc) return;
+    await flushPendingDelta();
     setUndoStack((prev) => pushBoundedUndo(prev, { kind: "snapshot", doc }));
     setRedoStack([]);
     const res = await invoke<ReorderResult>("reorder_scene_cmd", {
-      doc,
+      doc: null,
       fromSceneOrd: fromOrd,
       toSceneOrd: toOrd,
     });
@@ -1624,10 +1381,11 @@ export const App: React.FC = () => {
 
   const handleToggleOmitScene = async (blockIndex: number) => {
     if (!doc) return;
+    await flushPendingDelta();
     setUndoStack((prev) => pushBoundedUndo(prev, { kind: "snapshot", doc }));
     setRedoStack([]);
     const bundle = await invoke<DocumentBundle>("toggle_omit_scene_cmd", {
-      doc,
+      doc: null,
       blockIndex,
     });
     setDoc(bundle.document);
@@ -1637,9 +1395,10 @@ export const App: React.FC = () => {
 
   const handleToggleLockPages = async () => {
     if (!doc) return;
+    await flushPendingDelta();
     const nextLock = !doc.locked_pages.pages_locked;
     const bundle = await invoke<DocumentBundle>("toggle_lock_pages", {
-      doc,
+      doc: null,
       lock: nextLock,
     });
     setDoc(bundle.document);
@@ -1654,7 +1413,8 @@ export const App: React.FC = () => {
 
   const handleLockScenes = async () => {
     if (!doc) return;
-    const bundle = await invoke<DocumentBundle>("lock_scene_numbers", { doc });
+    await flushPendingDelta();
+    const bundle = await invoke<DocumentBundle>("lock_scene_numbers", { doc: null });
     setDoc(bundle.document);
     setLayout(bundle.layout);
     setDirty(true);
@@ -1716,8 +1476,9 @@ export const App: React.FC = () => {
     });
     if (!picked || typeof picked !== "string") return;
     try {
+      await flushPendingDelta();
       const report = await invoke<ScriptDiffReport>("compute_script_diff_cmd", {
-        doc,
+        doc: null,
         baselinePath: picked,
       });
       setDiffState({ report, baselinePath: picked });
@@ -1739,8 +1500,9 @@ export const App: React.FC = () => {
     });
     if (!picked) return;
     try {
+      await flushPendingDelta();
       await invoke("export_diff_pdf_cmd", {
-        doc,
+        doc: null,
         report: diffState.report,
         path: picked,
         changesOnly,
@@ -1756,11 +1518,12 @@ export const App: React.FC = () => {
   const handleApplyDiffAsRevisions = async () => {
     if (!doc || !diffState) return;
     try {
+      await flushPendingDelta();
       setUndoStack((prev) => pushBoundedUndo(prev, { kind: "snapshot", doc }));
       setRedoStack([]);
       if (diffState.baselinePath.toLowerCase().endsWith(".fdx")) {
         const res = await invoke<CompareResult>("compare_with_fdx", {
-          doc,
+          doc: null,
           baselinePath: diffState.baselinePath,
         });
         applyBundle(res.bundle);
@@ -2137,9 +1900,10 @@ export const App: React.FC = () => {
 
   const handleMergeDualDialogue = async (blockIndex: number) => {
     if (!doc) return;
+    await flushPendingDelta();
     setUndoStack((prev) => pushBoundedUndo(prev, { kind: "snapshot", doc }));
     setRedoStack([]);
-    const res = await invoke<ReorderResult>("merge_dual_dialogue_cmd", { doc, blockIndex });
+    const res = await invoke<ReorderResult>("merge_dual_dialogue_cmd", { doc: null, blockIndex });
     if (res.new_block_index !== null) {
       applyBundle(res.bundle);
       setSelectedBlockIndex(res.new_block_index);
@@ -2152,9 +1916,10 @@ export const App: React.FC = () => {
 
   const handleSplitDualDialogue = async (blockIndex: number) => {
     if (!doc) return;
+    await flushPendingDelta();
     setUndoStack((prev) => pushBoundedUndo(prev, { kind: "snapshot", doc }));
     setRedoStack([]);
-    const res = await invoke<ReorderResult>("split_dual_dialogue_cmd", { doc, blockIndex });
+    const res = await invoke<ReorderResult>("split_dual_dialogue_cmd", { doc: null, blockIndex });
     if (res.new_block_index !== null) {
       applyBundle(res.bundle);
       setSelectedBlockIndex(res.new_block_index);
@@ -2169,10 +1934,11 @@ export const App: React.FC = () => {
     alsoInBody: boolean
   ) => {
     if (!doc) return;
+    await flushPendingDelta();
     setUndoStack((prev) => pushBoundedUndo(prev, { kind: "snapshot", doc }));
     setRedoStack([]);
     const res = await invoke<ReplaceResult>("rename_character_cmd", {
-      doc,
+      doc: null,
       oldName,
       newName,
       alsoInBody,
@@ -2186,10 +1952,11 @@ export const App: React.FC = () => {
 
   const handleRenameLocation = async (oldLoc: string, newLoc: string) => {
     if (!doc) return;
+    await flushPendingDelta();
     setUndoStack((prev) => pushBoundedUndo(prev, { kind: "snapshot", doc }));
     setRedoStack([]);
     const res = await invoke<ReplaceResult>("rename_location_cmd", {
-      doc,
+      doc: null,
       oldLoc,
       newLoc,
     });
@@ -2207,10 +1974,11 @@ export const App: React.FC = () => {
     endOffset: number
   ) => {
     if (!doc) return;
+    await flushPendingDelta();
     setUndoStack((prev) => pushBoundedUndo(prev, { kind: "snapshot", doc }));
     setRedoStack([]);
     const res = await invoke<ReorderResult>("delete_text_range_cmd", {
-      doc,
+      doc: null,
       startBlock,
       startOffset,
       endBlock,
@@ -2267,9 +2035,10 @@ export const App: React.FC = () => {
 
   const handleClearRevisions = async () => {
     if (!doc) return;
+    await flushPendingDelta();
     setUndoStack((prev) => pushBoundedUndo(prev, { kind: "snapshot", doc }));
     setRedoStack([]);
-    const bundle = await invoke<DocumentBundle>("clear_revisions_cmd", { doc });
+    const bundle = await invoke<DocumentBundle>("clear_revisions_cmd", { doc: null });
     applyBundle(bundle);
     setDirty(true);
     setStatusMessage("Cleared all revision marks.");
@@ -2315,8 +2084,9 @@ export const App: React.FC = () => {
     });
     if (!picked || typeof picked !== "string") return;
     try {
+      await flushPendingDelta();
       const rep = await invoke<CalibrationReport>("compare_with_fd_pdf", {
-        doc,
+        doc: null,
         pdfPath: picked,
       });
       setCalibrationReport(rep);
@@ -2736,7 +2506,7 @@ export const App: React.FC = () => {
               setSelectedBlockIndex(idx);
               setInspectorTab("notes");
             }}
-            spellcheckEnabled={spellcheckEnabled}
+            spellcheckEnabled={spellcheckAvailable && spellcheckEnabled}
             spellcheckLanguage={spellcheckLanguage}
             customDictionary={customDictionary}
             onDeleteTextRange={handleDeleteTextRange}
@@ -2865,6 +2635,7 @@ export const App: React.FC = () => {
         <SpellcheckModal
           doc={doc}
           language={language}
+          spellcheckAvailable={spellcheckAvailable}
           spellcheckEnabled={spellcheckEnabled}
           spellcheckLanguage={spellcheckLanguage}
           customDictionary={customDictionary}

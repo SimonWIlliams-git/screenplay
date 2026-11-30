@@ -179,6 +179,7 @@ export const CommandPaletteModal: React.FC<{
 export const SpellcheckModal: React.FC<{
   doc: DocumentModel;
   language: UiLanguage;
+  spellcheckAvailable?: boolean;
   spellcheckEnabled: boolean;
   spellcheckLanguage: string;
   customDictionary: string[];
@@ -190,8 +191,9 @@ export const SpellcheckModal: React.FC<{
   onJumpToBlock: (blockIndex: number) => void;
   onClose: () => void;
 }> = ({
-  doc,
+  doc: _doc,
   language,
+  spellcheckAvailable = true,
   spellcheckEnabled,
   spellcheckLanguage,
   customDictionary,
@@ -204,25 +206,31 @@ export const SpellcheckModal: React.FC<{
   onClose,
 }) => {
   const [tab, setTab] = useState<"scan" | "dict">("scan");
-  const [availableLangs, setAvailableLangs] = useState<string[]>(["it-IT", "en-US"]);
+  const [availableLangs, setAvailableLangs] = useState<string[]>(["en-US", "it-IT"]);
   const [issues, setIssues] = useState<ScriptSpellIssue[]>([]);
   const [scanning, setScanning] = useState(false);
   const [hasScanned, setHasScanned] = useState(false);
   const [newWord, setNewWord] = useState("");
 
   useEffect(() => {
+    if (!spellcheckAvailable) return;
     invoke<string[]>("spellcheck_languages_cmd")
       .then((list) => {
         if (list.length > 0) setAvailableLangs(list);
       })
       .catch(() => {});
-  }, []);
+  }, [spellcheckAvailable]);
 
   const runScan = async (langOverride?: string) => {
+    if (!spellcheckAvailable) {
+      setIssues([]);
+      setHasScanned(false);
+      return;
+    }
     setScanning(true);
     try {
       const res = await invoke<ScriptSpellIssue[]>("spellcheck_document_cmd", {
-        doc,
+        doc: null,
         language: langOverride ?? spellcheckLanguage,
       });
       setIssues(res);
@@ -235,9 +243,11 @@ export const SpellcheckModal: React.FC<{
   };
 
   useEffect(() => {
-    runScan();
+    if (spellcheckAvailable) {
+      runScan();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [spellcheckLanguage, customDictionary]);
+  }, [spellcheckAvailable, spellcheckLanguage, customDictionary]);
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -253,11 +263,28 @@ export const SpellcheckModal: React.FC<{
           </button>
         </div>
         <div className="modal-body">
+          {!spellcheckAvailable && (
+            <div
+              style={{
+                padding: "10px 12px",
+                borderRadius: 6,
+                background: "var(--accent-dim)",
+                border: "1px solid var(--border)",
+                fontSize: 12.5,
+                color: "var(--text-main)",
+              }}
+            >
+              {language === "it"
+                ? "Il controllo ortografico nativo di sistema è attualmente supportato su Windows. Il supporto per macOS e Linux è in roadmap."
+                : "Native OS spellcheck is currently supported on Windows. Native macOS and Linux support is on the roadmap."}
+            </div>
+          )}
           <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
             <label className="checkbox-row">
               <input
                 type="checkbox"
-                checked={spellcheckEnabled}
+                disabled={!spellcheckAvailable}
+                checked={spellcheckAvailable && spellcheckEnabled}
                 onChange={(e) => onToggleEnabled(e.target.checked)}
               />
               <span>
@@ -272,6 +299,7 @@ export const SpellcheckModal: React.FC<{
               </span>
               <select
                 className="select-control"
+                disabled={!spellcheckAvailable}
                 value={spellcheckLanguage}
                 onChange={(e) => onChangeSpellLanguage(e.target.value)}
               >
@@ -302,7 +330,7 @@ export const SpellcheckModal: React.FC<{
               <button
                 className="btn primary"
                 style={{ marginLeft: "auto" }}
-                disabled={scanning}
+                disabled={scanning || !spellcheckAvailable}
                 onClick={() => runScan()}
               >
                 {scanning

@@ -447,61 +447,123 @@ pub struct EmbeddedCourierFamily {
     pub used_gids: [BTreeMap<u16, char>; 4],
 }
 
-static CACHED_COURIER_FACES: OnceLock<Option<[ParsedTtfFont; 4]>> = OnceLock::new();
+static CACHED_BUNDLED_PRIME: OnceLock<Option<[ParsedTtfFont; 4]>> = OnceLock::new();
+static CACHED_SYSTEM_COURIER: OnceLock<Option<[ParsedTtfFont; 4]>> = OnceLock::new();
+
+const BUNDLED_COURIER_PRIME_REGULAR: &[u8] =
+    include_bytes!("../assets/fonts/CourierPrime-Regular.ttf");
+const BUNDLED_COURIER_PRIME_BOLD: &[u8] =
+    include_bytes!("../assets/fonts/CourierPrime-Bold.ttf");
+const BUNDLED_COURIER_PRIME_ITALIC: &[u8] =
+    include_bytes!("../assets/fonts/CourierPrime-Italic.ttf");
+const BUNDLED_COURIER_PRIME_BOLD_ITALIC: &[u8] =
+    include_bytes!("../assets/fonts/CourierPrime-BoldItalic.ttf");
+
+fn load_bundled_courier_prime_faces() -> Option<&'static [ParsedTtfFont; 4]> {
+    CACHED_BUNDLED_PRIME
+        .get_or_init(|| {
+            let reg = ParsedTtfFont::parse(
+                BUNDLED_COURIER_PRIME_REGULAR.to_vec(),
+                "CourierPrime",
+                false,
+                false,
+            )?;
+            let bold = ParsedTtfFont::parse(
+                BUNDLED_COURIER_PRIME_BOLD.to_vec(),
+                "CourierPrime-Bold",
+                false,
+                true,
+            )
+            .unwrap_or_else(|| reg.clone());
+            let italic = ParsedTtfFont::parse(
+                BUNDLED_COURIER_PRIME_ITALIC.to_vec(),
+                "CourierPrime-Italic",
+                true,
+                false,
+            )
+            .unwrap_or_else(|| reg.clone());
+            let bold_italic = ParsedTtfFont::parse(
+                BUNDLED_COURIER_PRIME_BOLD_ITALIC.to_vec(),
+                "CourierPrime-BoldItalic",
+                true,
+                true,
+            )
+            .unwrap_or_else(|| reg.clone());
+            Some([reg, bold, italic, bold_italic])
+        })
+        .as_ref()
+}
+
+fn load_system_courier_faces() -> Option<&'static [ParsedTtfFont; 4]> {
+    CACHED_SYSTEM_COURIER
+        .get_or_init(|| {
+            let search_dirs = font_search_dirs();
+
+            // User-installed Courier Prime override (in <exe>/fonts or system fonts)
+            let prime_candidates = [
+                ["CourierPrime-Regular.ttf", "Courier Prime.ttf", "courierprime.ttf"],
+                ["CourierPrime-Bold.ttf", "Courier Prime Bold.ttf", "courierprimeb.ttf"],
+                ["CourierPrime-Italic.ttf", "Courier Prime Italic.ttf", "courierprimei.ttf"],
+                ["CourierPrime-BoldItalic.ttf", "Courier Prime Bold Italic.ttf", "courierprimebi.ttf"],
+            ];
+            if let Some(fam) = try_load_family(
+                &search_dirs,
+                &prime_candidates,
+                [
+                    "CourierPrime",
+                    "CourierPrime-Bold",
+                    "CourierPrime-Italic",
+                    "CourierPrime-BoldItalic",
+                ],
+            ) {
+                return Some(fam.faces);
+            }
+
+            // Broad-Unicode system monospace (Courier New / Liberation Mono / DejaVu Sans Mono):
+            // covers Greek, Cyrillic, Hebrew, Arabic, Latin Extended, Euro, smart quotes.
+            let cour_candidates = [
+                ["cour.ttf", "Courier New.ttf", "LiberationMono-Regular.ttf"],
+                ["courbd.ttf", "Courier New Bold.ttf", "LiberationMono-Bold.ttf"],
+                ["couri.ttf", "Courier New Italic.ttf", "LiberationMono-Italic.ttf"],
+                ["courbi.ttf", "Courier New Bold Italic.ttf", "LiberationMono-BoldItalic.ttf"],
+            ];
+            if let Some(fam) = try_load_family(
+                &search_dirs,
+                &cour_candidates,
+                [
+                    "CourierNewPSMT",
+                    "CourierNewPS-BoldMT",
+                    "CourierNewPS-ItalicMT",
+                    "CourierNewPS-BoldItalicMT",
+                ],
+            ) {
+                return Some(fam.faces);
+            }
+
+            let dejavu_candidates = [
+                ["DejaVuSansMono.ttf", "DejaVuSansMono.ttf", "DejaVuSansMono.ttf"],
+                ["DejaVuSansMono-Bold.ttf", "DejaVuSansMono-Bold.ttf", "DejaVuSansMono-Bold.ttf"],
+                ["DejaVuSansMono-Oblique.ttf", "DejaVuSansMono-Oblique.ttf", "DejaVuSansMono-Oblique.ttf"],
+                ["DejaVuSansMono-BoldOblique.ttf", "DejaVuSansMono-BoldOblique.ttf", "DejaVuSansMono-BoldOblique.ttf"],
+            ];
+            try_load_family(
+                &search_dirs,
+                &dejavu_candidates,
+                [
+                    "DejaVuSansMono",
+                    "DejaVuSansMono-Bold",
+                    "DejaVuSansMono-Oblique",
+                    "DejaVuSansMono-BoldOblique",
+                ],
+            )
+            .map(|f| f.faces)
+        })
+        .as_ref()
+}
 
 impl EmbeddedCourierFamily {
-    /// Discover Courier Prime (preferred if installed) or Windows/system Courier New TTF files.
-    /// Parsed font faces are cached globally in RAM via `OnceLock` + `Arc<Vec<u8>>` so repeated
-    /// PDF / Diff PDF exports incur zero disk I/O and zero font re-parsing overhead!
-    pub fn load_system_courier() -> Option<Self> {
-        let faces = CACHED_COURIER_FACES
-            .get_or_init(|| {
-                let search_dirs = font_search_dirs();
-
-                // Preferred family #1: Courier Prime (SIL OFL)
-                let prime_candidates = [
-                    ["CourierPrime-Regular.ttf", "Courier Prime.ttf", "courierprime.ttf"],
-                    ["CourierPrime-Bold.ttf", "Courier Prime Bold.ttf", "courierprimeb.ttf"],
-                    ["CourierPrime-Italic.ttf", "Courier Prime Italic.ttf", "courierprimei.ttf"],
-                    ["CourierPrime-BoldItalic.ttf", "Courier Prime Bold Italic.ttf", "courierprimebi.ttf"],
-                ];
-                if let Some(fam) = try_load_family(
-                    &search_dirs,
-                    &prime_candidates,
-                    [
-                        "CourierPrime",
-                        "CourierPrime-Bold",
-                        "CourierPrime-Italic",
-                        "CourierPrime-BoldItalic",
-                    ],
-                ) {
-                    return Some(fam.faces);
-                }
-
-                // Preferred family #2: Courier New (built into Windows with comprehensive Unicode coverage:
-                // Latin Extended, Polish, Czech, Greek, Cyrillic, Hebrew, Arabic, Euro, smart quotes)
-                let cour_candidates = [
-                    ["cour.ttf", "Courier New.ttf", "LiberationMono-Regular.ttf"],
-                    ["courbd.ttf", "Courier New Bold.ttf", "LiberationMono-Bold.ttf"],
-                    ["couri.ttf", "Courier New Italic.ttf", "LiberationMono-Italic.ttf"],
-                    ["courbi.ttf", "Courier New Bold Italic.ttf", "LiberationMono-BoldItalic.ttf"],
-                ];
-                try_load_family(
-                    &search_dirs,
-                    &cour_candidates,
-                    [
-                        "CourierNewPSMT",
-                        "CourierNewPS-BoldMT",
-                        "CourierNewPS-ItalicMT",
-                        "CourierNewPS-BoldItalicMT",
-                    ],
-                )
-                .map(|f| f.faces)
-            })
-            .as_ref()?
-            .clone();
-
-        Some(Self {
+    fn from_faces(faces: [ParsedTtfFont; 4]) -> Self {
+        Self {
             faces,
             used_gids: [
                 BTreeMap::new(),
@@ -509,7 +571,46 @@ impl EmbeddedCourierFamily {
                 BTreeMap::new(),
                 BTreeMap::new(),
             ],
-        })
+        }
+    }
+
+    /// Load the best Courier TrueType family for cross-platform PDF embedding:
+    /// - Uses bundled **Courier Prime (SIL OFL)** by default for 100% identical typography
+    ///   across Windows, macOS, and Linux (even in minimal containers with zero system fonts).
+    /// - Automatically upgrades to a broader-coverage system monospace font (Courier New /
+    ///   Liberation Mono / DejaVu Sans Mono) if `chars_iter` contains non-Latin glyphs
+    ///   (e.g. Greek, Cyrillic, Hebrew, Arabic) missing from Courier Prime.
+    pub fn load_for_chars<I>(chars_iter: I) -> Option<Self>
+    where
+        I: IntoIterator<Item = char>,
+    {
+        if let Some(prime) = load_bundled_courier_prime_faces() {
+            let mut missing_in_prime = false;
+            for ch in chars_iter {
+                if !ch.is_control() && ch != ' ' && prime[0].glyph_id(ch) == 0 {
+                    missing_in_prime = true;
+                    break;
+                }
+            }
+            if !missing_in_prime {
+                return Some(Self::from_faces(prime.clone()));
+            }
+            if let Some(sys) = load_system_courier_faces() {
+                return Some(Self::from_faces(sys.clone()));
+            }
+            return Some(Self::from_faces(prime.clone()));
+        }
+        load_system_courier_faces().map(|f| Self::from_faces(f.clone()))
+    }
+
+    /// Discover bundled Courier Prime (SIL OFL) or system Courier New / Liberation Mono TTF files.
+    /// Parsed font faces are cached globally in RAM via `OnceLock` + `Arc<Vec<u8>>` so repeated
+    /// PDF / Diff PDF exports incur zero disk I/O and zero font re-parsing overhead!
+    pub fn load_system_courier() -> Option<Self> {
+        if let Some(sys) = load_system_courier_faces() {
+            return Some(Self::from_faces(sys.clone()));
+        }
+        load_bundled_courier_prime_faces().map(|f| Self::from_faces(f.clone()))
     }
 
     /// Encode UTF-8 text as a PDF Identity-H 2-byte hex string `<GGGG...>` and record every glyph
@@ -588,10 +689,20 @@ fn font_search_dirs() -> Vec<PathBuf> {
         dirs.push(PathBuf::from(&local).join("Screenplay").join("fonts"));
         dirs.push(PathBuf::from(local).join("Microsoft").join("Windows").join("Fonts"));
     }
+    if let Ok(home) = std::env::var("HOME") {
+        let h = PathBuf::from(home);
+        dirs.push(h.join("Library").join("Fonts"));
+        dirs.push(h.join(".local").join("share").join("fonts"));
+        dirs.push(h.join(".fonts"));
+    }
     dirs.push(PathBuf::from(r"C:\Windows\Fonts"));
     dirs.push(PathBuf::from("/Library/Fonts"));
     dirs.push(PathBuf::from("/System/Library/Fonts/Supplemental"));
     dirs.push(PathBuf::from("/usr/share/fonts/truetype/liberation"));
+    dirs.push(PathBuf::from("/usr/share/fonts/truetype/liberation2"));
+    dirs.push(PathBuf::from("/usr/share/fonts/truetype/dejavu"));
+    dirs.push(PathBuf::from("/usr/share/fonts/liberation"));
+    dirs.push(PathBuf::from("/usr/share/fonts/TTF"));
     dirs
 }
 

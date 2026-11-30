@@ -1,6 +1,9 @@
 use crate::metrics::*;
 use crate::model::*;
 use serde::{Deserialize, Serialize};
+use std::collections::hash_map::DefaultHasher;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 
 /// Whether a laid-out visual line originates from user content or auto-generated continuation chrome.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -460,11 +463,107 @@ fn revision_mark_for(doc: &Document, rev_id: Option<u32>) -> Option<String> {
     )
 }
 
+#[derive(Debug, Clone)]
+struct CachedWrap {
+    element_type: ElementType,
+    left_indent_override: Option<f64>,
+    right_indent_override: Option<f64>,
+    revision_id: Option<u32>,
+    extra_suffix: Option<String>,
+    runs: Vec<TextRun>,
+    setting: ElementSetting,
+    lines: Vec<WrappedLine>,
+}
+
+/// Reusable per-paragraph word-wrap cache that persists across keystrokes.
+/// Eliminates both duplicate lookahead wraps within a single pass and re-wrapping
+/// thousands of unchanged paragraphs during live delta typing (`update_paragraph_delta`).
+#[derive(Debug, Clone, Default)]
+pub struct PaginationWrapCache {
+    layout_fingerprint: u64,
+    entries: HashMap<String, CachedWrap>,
+}
+
+impl PaginationWrapCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.layout_fingerprint = 0;
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    fn sync_for_doc(&mut self, doc: &Document) {
+        let fp = doc_wrap_fingerprint(doc);
+        if self.layout_fingerprint != fp {
+            self.entries.clear();
+            self.layout_fingerprint = fp;
+        } else if self.entries.len() > doc.blocks.len().saturating_mul(3).max(512) {
+            self.entries.clear();
+        }
+    }
+}
+
+fn doc_wrap_fingerprint(doc: &Document) -> u64 {
+    let mut h = DefaultHasher::new();
+    let pl = &doc.page_layout;
+    pl.page_width_in.to_bits().hash(&mut h);
+    pl.page_height_in.to_bits().hash(&mut h);
+    pl.top_margin_in.to_bits().hash(&mut h);
+    pl.bottom_margin_in.to_bits().hash(&mut h);
+    format!("{:?}", pl.line_spacing_mode).hash(&mut h);
+    format!("{:?}", pl.font_profile).hash(&mut h);
+    pl.custom_char_width_pt.map(f64::to_bits).hash(&mut h);
+    pl.max_lines_override.hash(&mut h);
+    pl.break_dialogue_and_action_at_sentences.hash(&mut h);
+    doc.element_settings.len().hash(&mut h);
+    for es in &doc.element_settings {
+        format!("{:?}", es.element_type).hash(&mut h);
+        es.left_indent_in.to_bits().hash(&mut h);
+        es.right_indent_in.to_bits().hash(&mut h);
+        es.first_indent_in.to_bits().hash(&mut h);
+        es.space_before_pt.to_bits().hash(&mut h);
+        es.size_pt.to_bits().hash(&mut h);
+        es.style.bold.hash(&mut h);
+        es.style.italic.hash(&mut h);
+        es.style.underline.hash(&mut h);
+        es.style.all_caps.hash(&mut h);
+        es.style.strikethrough.hash(&mut h);
+        format!("{:?}", es.alignment).hash(&mut h);
+        es.starts_new_page.hash(&mut h);
+    }
+    h.finish()
+}
+
 fn wrap_paragraph_with_doc(
     doc: &Document,
     para: &Paragraph,
     extra_suffix: Option<&str>,
+    cache: &mut PaginationWrapCache,
 ) -> (ElementSetting, Vec<WrappedLine>) {
+    if !para.id.is_empty() {
+        if let Some(entry) = cache.entries.get(para.id.as_str()) {
+            if entry.element_type == para.element_type
+                && entry.left_indent_override == para.left_indent_override
+                && entry.right_indent_override == para.right_indent_override
+                && entry.revision_id == para.revision_id
+                && entry.extra_suffix.as_deref() == extra_suffix
+                && entry.runs == para.runs
+            {
+                return (entry.setting.clone(), entry.lines.clone());
+            }
+        }
+    }
+
     let setting = doc.setting_for(&para.element_type);
     let left_in = para.left_indent_override.unwrap_or(setting.left_indent_in);
     let right_in = para.right_indent_override.unwrap_or(setting.right_indent_in);
@@ -495,11 +594,36 @@ fn wrap_paragraph_with_doc(
         setting.size_pt,
         para.revision_id,
     );
+
+    if !para.id.is_empty() {
+        cache.entries.insert(
+            para.id.clone(),
+            CachedWrap {
+                element_type: para.element_type.clone(),
+                left_indent_override: para.left_indent_override,
+                right_indent_override: para.right_indent_override,
+                revision_id: para.revision_id,
+                extra_suffix: extra_suffix.map(str::to_string),
+                runs: para.runs.clone(),
+                setting: setting.clone(),
+                lines: lines.clone(),
+            },
+        );
+    }
+
     (setting, lines)
 }
 
 /// Paginate an entire `Document` deterministically using Final Draft 13 screenplay layout rules.
 pub fn paginate(doc: &Document) -> LayoutDocument {
+    let mut cache = PaginationWrapCache::new();
+    paginate_with_cache(doc, &mut cache)
+}
+
+/// Paginate a `Document` reusing a persistent `PaginationWrapCache` across incremental edits.
+/// Guaranteed bit-for-bit identical to `paginate(doc)`.
+pub fn paginate_with_cache(doc: &Document, cache: &mut PaginationWrapCache) -> LayoutDocument {
+    cache.sync_for_doc(doc);
     let mut pb = PageBuilder::new(doc);
     let max_lines = pb.max_lines;
     let lh_pt = pb.lh_pt;
@@ -549,7 +673,7 @@ pub fn paginate(doc: &Document) -> LayoutDocument {
                         last_speaker_in_scene = None;
                         interrupted_by_action = false;
 
-                        let (setting, lines) = wrap_paragraph_with_doc(doc, para, None);
+                        let (setting, lines) = wrap_paragraph_with_doc(doc, para, None, cache);
                         let sb = if pb.is_top_of_page() {
                             0
                         } else {
@@ -570,7 +694,7 @@ pub fn paginate(doc: &Document) -> LayoutDocument {
                             Some(ContentBlock::Paragraph(np))
                                 if np.element_type == ElementType::Character =>
                             {
-                                let (sc, lc) = wrap_paragraph_with_doc(doc, np, None);
+                                let (sc, lc) = wrap_paragraph_with_doc(doc, np, None, cache);
                                 let header_lines = sb + lines.len() + space_before_lines(&sc, np) + lc.len();
                                 let mut k = i + 2;
                                 let mut paren_lines = 0usize;
@@ -578,7 +702,7 @@ pub fn paginate(doc: &Document) -> LayoutDocument {
                                 let mut dial_lines = 0usize;
                                 while let Some(ContentBlock::Paragraph(dp)) = doc.blocks.get(k) {
                                     if matches!(dp.element_type, ElementType::Parenthetical | ElementType::Dialogue) {
-                                        let (ds, dl) = wrap_paragraph_with_doc(doc, dp, None);
+                                        let (ds, dl) = wrap_paragraph_with_doc(doc, dp, None, cache);
                                         if dp.element_type == ElementType::Parenthetical {
                                             paren_lines += dl.len();
                                         } else {
@@ -632,7 +756,7 @@ pub fn paginate(doc: &Document) -> LayoutDocument {
                                 }
                             }
                             Some(ContentBlock::Paragraph(np)) => {
-                                let (s1, l1) = wrap_paragraph_with_doc(doc, np, None);
+                                let (s1, l1) = wrap_paragraph_with_doc(doc, np, None, cache);
                                 let sb1 = space_before_lines(&s1, np);
                                 let full_need = sb + lines.len() + sb1 + l1.len();
                                 // Action of <= 3 lines cannot split (requires 2 before + 2 after)!
@@ -672,11 +796,11 @@ pub fn paginate(doc: &Document) -> LayoutDocument {
                         };
                         if let Some(ContentBlock::Paragraph(next1)) = doc.blocks.get(i + 1) {
                             if !matches!(next1.element_type, ElementType::SceneHeading | ElementType::Character) {
-                                let (s1, l1) = wrap_paragraph_with_doc(doc, next1, None);
+                                let (s1, l1) = wrap_paragraph_with_doc(doc, next1, None, cache);
                                 let sb1 = space_before_lines(&s1, next1);
                                 if let Some(ContentBlock::Paragraph(next2)) = doc.blocks.get(i + 2) {
                                     if next2.element_type == ElementType::Transition && l1.len() <= 3 {
-                                        let (s2, l2) = wrap_paragraph_with_doc(doc, next2, None);
+                                        let (s2, l2) = wrap_paragraph_with_doc(doc, next2, None, cache);
                                         let sb2 = space_before_lines(&s2, next2);
                                         let combined = sb + lines.len() + sb1 + l1.len() + sb2 + l2.len();
                                         needed_with_follower = needed_with_follower.max(combined);
@@ -835,6 +959,7 @@ pub fn paginate(doc: &Document) -> LayoutDocument {
                             group_end,
                             auto_contd,
                             &base_name,
+                            cache,
                         );
 
                         if !base_name.is_empty() {
@@ -851,7 +976,7 @@ pub fn paginate(doc: &Document) -> LayoutDocument {
                         ) {
                             interrupted_by_action = true;
                         }
-                        layout_standard_paragraph(doc, &mut pb, i, para);
+                        layout_standard_paragraph(doc, &mut pb, i, para, cache);
                         i += 1;
                     }
                 }
@@ -910,8 +1035,9 @@ fn layout_standard_paragraph(
     pb: &mut PageBuilder,
     block_index: usize,
     para: &Paragraph,
+    cache: &mut PaginationWrapCache,
 ) {
-    let (setting, lines) = wrap_paragraph_with_doc(doc, para, None);
+    let (setting, lines) = wrap_paragraph_with_doc(doc, para, None, cache);
     let align = para.alignment_override.unwrap_or(setting.alignment);
     let sb = if pb.is_top_of_page() && !setting.starts_new_page {
         0
@@ -924,7 +1050,7 @@ fn layout_standard_paragraph(
     let trailing_transition_lines = if !matches!(para.element_type, ElementType::Transition) {
         if let Some(ContentBlock::Paragraph(next_p)) = doc.blocks.get(block_index + 1) {
             if next_p.element_type == ElementType::Transition && !next_p.starts_new_page {
-                let (ts, tl) = wrap_paragraph_with_doc(doc, next_p, None);
+                let (ts, tl) = wrap_paragraph_with_doc(doc, next_p, None, cache);
                 space_before_lines(&ts, next_p) + tl.len()
             } else {
                 0
@@ -1072,6 +1198,7 @@ fn layout_dialogue_group(
     group_end: usize,
     auto_contd: bool,
     base_name: &str,
+    cache: &mut PaginationWrapCache,
 ) {
     // Wrap all paragraphs in this dialogue group
     struct GroupItem<'a> {
@@ -1089,7 +1216,7 @@ fn layout_dialogue_group(
             } else {
                 None
             };
-            let (setting, lines) = wrap_paragraph_with_doc(doc, p, suffix);
+            let (setting, lines) = wrap_paragraph_with_doc(doc, p, suffix, cache);
             items.push(GroupItem {
                 block_index: idx,
                 para: p,
@@ -1115,7 +1242,7 @@ fn layout_dialogue_group(
     // Check if this dialogue group is immediately followed by a Transition (anti-orphan Transition rule!)
     let trailing_transition_lines = if let Some(ContentBlock::Paragraph(next_p)) = doc.blocks.get(group_end) {
         if next_p.element_type == ElementType::Transition && !next_p.starts_new_page {
-            let (ts, tl) = wrap_paragraph_with_doc(doc, next_p, None);
+            let (ts, tl) = wrap_paragraph_with_doc(doc, next_p, None, cache);
             space_before_lines(&ts, next_p) + tl.len()
         } else {
             0

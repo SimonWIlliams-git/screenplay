@@ -1205,4 +1205,37 @@ ET\n",
         let bd_csv = crate::reports::breakdown_to_csv(&doc, &lay);
         assert!(bd_csv.contains("'@SUM(1,1)"), "expected neutralized @ formula: {}", bd_csv);
     }
+
+    #[test]
+    fn wrap_cache_and_bundled_courier_prime_work() {
+        let mut doc = generate_fd13_calibration_script();
+        let mut cache = crate::paginator::PaginationWrapCache::new();
+        let cached_1 = crate::paginator::paginate_with_cache(&doc, &mut cache);
+        let fresh_1 = paginate(&doc);
+        assert_eq!(cached_1, fresh_1);
+        assert!(cache.len() > 20, "expected wrap cache to populate entries");
+
+        // Mutate a single paragraph and verify cached repagination matches fresh pagination bit-for-bit
+        if let Some(ContentBlock::Paragraph(p)) = doc.blocks.get_mut(2) {
+            p.runs = vec![TextRun::plain(
+                "A freshly edited action line that wraps cleanly across multiple lines inside the calibration script.",
+            )];
+        }
+        let cached_2 = crate::paginator::paginate_with_cache(&doc, &mut cache);
+        let fresh_2 = paginate(&doc);
+        assert_eq!(cached_2, fresh_2);
+
+        // Mutate page layout (A4) and verify fingerprint invalidates wrap cache automatically
+        doc.page_layout.page_height_in = 11.69;
+        let cached_3 = crate::paginator::paginate_with_cache(&doc, &mut cache);
+        let fresh_3 = paginate(&doc);
+        assert_eq!(cached_3, fresh_3);
+
+        // Verify bundled Courier Prime (SIL OFL) loads and embeds cleanly for Latin + Euro text
+        let fam = crate::pdf_ttf::EmbeddedCourierFamily::load_for_chars(
+            "INT. CAFFÈ ROMA — NOTTE €50 Łódź".chars(),
+        )
+        .expect("bundled Courier Prime must always load cross-platform");
+        assert_eq!(fam.faces[0].postscript_name, "CourierPrime");
+    }
 }
