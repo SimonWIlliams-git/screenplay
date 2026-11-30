@@ -1,0 +1,754 @@
+import React, { useMemo, useRef, useState } from "react";
+import {
+  ArrowUpRight,
+  Download,
+  Layers,
+  Link2,
+  Plus,
+  Sparkles,
+  Trash2,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
+import {
+  BeatBoardTemplate,
+  BeatCard,
+  BeatConnection,
+  DocumentModel,
+  LayoutDocument,
+  SceneLayoutSummary,
+  UiLanguage,
+} from "../types";
+import { t } from "../i18n";
+
+interface BeatBoardViewProps {
+  doc: DocumentModel;
+  layout: LayoutDocument;
+  language: UiLanguage;
+  onUpdateBeats: (beats: BeatCard[]) => void;
+  onUpdateBeatConnections?: (connections: BeatConnection[]) => void;
+  onUpdateBeatTemplate?: (template: BeatBoardTemplate) => void;
+  onOpenSceneInScript: (scene: SceneLayoutSummary) => void;
+}
+
+const BEAT_COLORS = [
+  "#FFF3B0", // Warm Yellow
+  "#D8ECFF", // Studio Blue
+  "#FFE0EB", // Revision Pink
+  "#D4F5DD", // Mint Green
+  "#EDE0FF", // Lavender
+  "#FFE5CC", // Peach
+];
+
+interface LaneDef {
+  titleIt: string;
+  titleEn: string;
+  subtitle: string;
+  x: number;
+  width: number;
+  accent: string;
+}
+
+const LANE_PRESETS: Record<BeatBoardTemplate, LaneDef[]> = {
+  free: [],
+  three_act: [
+    { titleIt: "ATTO I — Impostazione", titleEn: "ACT I — Setup", subtitle: "pp. 1–25 (25%)", x: 20, width: 340, accent: "#3B82F6" },
+    { titleIt: "ATTO II-A — Confronto", titleEn: "ACT II-A — Fun & Games", subtitle: "pp. 25–55 (25%)", x: 380, width: 340, accent: "#10B981" },
+    { titleIt: "ATTO II-B — Complicazione", titleEn: "ACT II-B — Bad Guys Close In", subtitle: "pp. 55–85 (25%)", x: 740, width: 340, accent: "#F59E0B" },
+    { titleIt: "ATTO III — Risoluzione", titleEn: "ACT III — Resolution", subtitle: "pp. 85–110 (25%)", x: 1100, width: 340, accent: "#EF4444" },
+  ],
+  save_the_cat: [
+    { titleIt: "ATTO I — Tesi", titleEn: "ACT I — Thesis", subtitle: "Opening → Break into Two (pp. 1–25)", x: 20, width: 320, accent: "#3B82F6" },
+    { titleIt: "ATTO II-A — Antitesi", titleEn: "ACT II-A — Antithesis", subtitle: "B Story → Midpoint (pp. 25–55)", x: 360, width: 320, accent: "#10B981" },
+    { titleIt: "ATTO II-B — Crisi", titleEn: "ACT II-B — Crisis", subtitle: "All Is Lost → Dark Night (pp. 55–85)", x: 700, width: 320, accent: "#F59E0B" },
+    { titleIt: "ATTO III — Sintesi", titleEn: "ACT III — Synthesis", subtitle: "Break into Three → Final Image (pp. 85–110)", x: 1040, width: 320, accent: "#8B5CF6" },
+  ],
+  sequences: [
+    { titleIt: "SEQ. 1–2 — Status Quo & Incidente", titleEn: "SEQ. 1–2 — Status Quo & Hook", subtitle: "pp. 1–30", x: 20, width: 320, accent: "#3B82F6" },
+    { titleIt: "SEQ. 3–4 — Primo Ostacolo & Midpoint", titleEn: "SEQ. 3–4 — Rising Action & Midpoint", subtitle: "pp. 30–60", x: 360, width: 320, accent: "#10B981" },
+    { titleIt: "SEQ. 5–6 — Escalation & Punto Basso", titleEn: "SEQ. 5–6 — Escalation & Low Point", subtitle: "pp. 60–90", x: 700, width: 320, accent: "#F59E0B" },
+    { titleIt: "SEQ. 7–8 — Climax & Epilogo", titleEn: "SEQ. 7–8 — Climax & Denouement", subtitle: "pp. 90–115", x: 1040, width: 320, accent: "#EF4444" },
+  ],
+};
+
+function buildTemplateBeats(
+  template: BeatBoardTemplate,
+  language: UiLanguage
+): { beats: BeatCard[]; connections: BeatConnection[] } {
+  const specs: { lane: number; titleIt: string; titleEn: string; bodyIt: string; bodyEn: string; color: string }[] =
+    template === "save_the_cat"
+      ? [
+          { lane: 0, titleIt: "1. Immagine d'Apertura", titleEn: "1. Opening Image", bodyIt: "Fotografia visiva del mondo 'prima'.", bodyEn: "Visual snapshot of the 'before' world.", color: "#D8ECFF" },
+          { lane: 0, titleIt: "2. Tema Dichiarato", titleEn: "2. Theme Stated", bodyIt: "Qualcuno anticipa la domanda morale del film.", bodyEn: "Someone hints at the story's central truth.", color: "#D8ECFF" },
+          { lane: 0, titleIt: "3. Setup & Catalizzatore", titleEn: "3. Set-Up & Catalyst", bodyIt: "Incidente scatenante (p. 12) che rompe lo status quo.", bodyEn: "Inciting incident (p. 12) disrupting the status quo.", color: "#FFF3B0" },
+          { lane: 0, titleIt: "4. Dibattito → Ingresso Atto II", titleEn: "4. Debate → Break into Two", bodyIt: "Il protagonista accetta la scelta irreversibile (p. 25).", bodyEn: "Protagonist makes the active leap into Act II (p. 25).", color: "#FFF3B0" },
+          { lane: 1, titleIt: "5. Storia B (Relazione)", titleEn: "5. B Story", bodyIt: "Relazione/mentore che porta il tema emotivo.", bodyEn: "Relationship/mentor carrying the thematic heart.", color: "#D4F5DD" },
+          { lane: 1, titleIt: "6. Promessa della Premessa", titleEn: "6. Fun and Games", bodyIt: "Il cuore del genere: le scene iconiche del trailer.", bodyEn: "The promise of the premise in full motion.", color: "#D4F5DD" },
+          { lane: 1, titleIt: "7. Midpoint (p. 55)", titleEn: "7. Midpoint (p. 55)", bodyIt: "Falsa vittoria o falsa sconfitta; la posta raddoppia.", bodyEn: "False victory or false defeat; stakes double.", color: "#FFE5CC" },
+          { lane: 2, titleIt: "8. I Cattivi Stringono", titleEn: "8. Bad Guys Close In", bodyIt: "Pressione esterna e fratture interne al team.", bodyEn: "External pressure and internal cracks converge.", color: "#FFE0EB" },
+          { lane: 2, titleIt: "9. Tutto è Perduto (p. 75)", titleEn: "9. All Is Lost (p. 75)", bodyIt: "Sconfitta più profonda / 'soffio di morte'.", bodyEn: "Lowest point / whiff of death.", color: "#FFE0EB" },
+          { lane: 2, titleIt: "10. Notte Oscura dell'Anima", titleEn: "10. Dark Night of the Soul", bodyIt: "Elaborazione emotiva prima della svolta finale.", bodyEn: "Emotional reckoning before the final realization.", color: "#EDE0FF" },
+          { lane: 3, titleIt: "11. Ingresso Atto III (p. 85)", titleEn: "11. Break into Three (p. 85)", bodyIt: "Storia A + Storia B si fondono nella soluzione.", bodyEn: "A Story + B Story synthesize into the solution.", color: "#EDE0FF" },
+          { lane: 3, titleIt: "12. Finale & Immagine Finale", titleEn: "12. Finale & Final Image", bodyIt: "Climax trasformativo e specchio dell'Immagine d'Apertura.", bodyEn: "Transformative climax & mirror of Opening Image.", color: "#FFF3B0" },
+        ]
+      : template === "sequences"
+      ? [
+          { lane: 0, titleIt: "Seq 1: Mondo Ordinario", titleEn: "Seq 1: Ordinary World", bodyIt: "Presentazione protagonista, desiderio e difetto.", bodyEn: "Introduce protagonist, want, and flaw.", color: "#D8ECFF" },
+          { lane: 0, titleIt: "Seq 2: Incidente & Dilemma", titleEn: "Seq 2: Predicament & Lock-In", bodyIt: "Evento scatenante e scelta verso l'Atto II.", bodyEn: "Inciting incident and commitment to Act II.", color: "#D8ECFF" },
+          { lane: 1, titleIt: "Seq 3: Prima Tensione", titleEn: "Seq 3: First Tension", bodyIt: "Primi tentativi nel mondo nuovo.", bodyEn: "First attempts to solve the central problem.", color: "#D4F5DD" },
+          { lane: 1, titleIt: "Seq 4: Prima Culminazione", titleEn: "Seq 4: First Culmination (Midpoint)", bodyIt: "Rivelazione o ribaltamento a metà film.", bodyEn: "Major revelation or reversal at midpoint.", color: "#D4F5DD" },
+          { lane: 2, titleIt: "Seq 5: Sottotrama & Nuove Tensioni", titleEn: "Seq 5: Rising Complications", bodyIt: "Conseguenze del Midpoint, tensione crescente.", bodyEn: "Fallout from midpoint, escalating stakes.", color: "#FFE5CC" },
+          { lane: 2, titleIt: "Seq 6: Culminazione Principale", titleEn: "Seq 6: Main Culmination (Low Point)", bodyIt: "Crisi massima alla fine dell'Atto II.", bodyEn: "Deepest crisis at Act II curtain.", color: "#FFE0EB" },
+          { lane: 3, titleIt: "Seq 7: Colpo di Scena & Corsa", titleEn: "Seq 7: Twist & Race to Climax", bodyIt: "Nuova consapevolezza e scontro inevitabile.", bodyEn: "New truth and final push toward climax.", color: "#EDE0FF" },
+          { lane: 3, titleIt: "Seq 8: Risoluzione", titleEn: "Seq 8: Resolution", bodyIt: "Climax definitivo e nuovo equilibrio.", bodyEn: "Definitive climax and new equilibrium.", color: "#FFF3B0" },
+        ]
+      : [
+          { lane: 0, titleIt: "Incidente Scatenante", titleEn: "Inciting Incident", bodyIt: "L'evento che mette in moto la storia (p. 10–15).", bodyEn: "Event that launches the story (pp. 10–15).", color: "#D8ECFF" },
+          { lane: 0, titleIt: "Plot Point 1", titleEn: "Plot Point 1", bodyIt: "Punto di non ritorno verso l'Atto II (p. 25).", bodyEn: "Point of no return into Act II (p. 25).", color: "#FFF3B0" },
+          { lane: 1, titleIt: "Midpoint", titleEn: "Midpoint", bodyIt: "Ribaltamento centrale a p. 55.", bodyEn: "Central shift at page 55.", color: "#D4F5DD" },
+          { lane: 2, titleIt: "Crisi / Plot Point 2", titleEn: "Crisis / Plot Point 2", bodyIt: "Momento più buio prima del finale (p. 85).", bodyEn: "Darkest moment before Act III (p. 85).", color: "#FFE0EB" },
+          { lane: 3, titleIt: "Climax & Epilogo", titleEn: "Climax & Resolution", bodyIt: "Resa dei conti finale e chiusura arco.", bodyEn: "Final showdown and arc resolution.", color: "#EDE0FF" },
+        ];
+
+  const lanes = LANE_PRESETS[template];
+  const laneCounts: Record<number, number> = {};
+  const beats: BeatCard[] = specs.map((sp) => {
+    const laneDef = lanes[sp.lane] ?? { x: 24 + sp.lane * 340, width: 320 };
+    const idxInLane = laneCounts[sp.lane] ?? 0;
+    laneCounts[sp.lane] = idxInLane + 1;
+    return {
+      id: crypto.randomUUID(),
+      title: language === "it" ? sp.titleIt : sp.titleEn,
+      body: language === "it" ? sp.bodyIt : sp.bodyEn,
+      color: sp.color,
+      x: laneDef.x + 22,
+      y: 86 + idxInLane * 182,
+      width: laneDef.width - 44,
+      linked_scene_index: null,
+    };
+  });
+
+  const connections: BeatConnection[] = [];
+  for (let i = 0; i + 1 < beats.length; i++) {
+    connections.push({
+      id: crypto.randomUUID(),
+      from_id: beats[i].id,
+      to_id: beats[i + 1].id,
+      label: "",
+    });
+  }
+  return { beats, connections };
+}
+
+function escapeSvg(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+export const BeatBoardView: React.FC<BeatBoardViewProps> = ({
+  doc,
+  layout,
+  language,
+  onUpdateBeats,
+  onUpdateBeatConnections,
+  onUpdateBeatTemplate,
+  onOpenSceneInScript,
+}) => {
+  const boardRef = useRef<HTMLDivElement | null>(null);
+  const [dragging, setDragging] = useState<{
+    id: string;
+    offsetX: number;
+    offsetY: number;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [connectingFromId, setConnectingFromId] = useState<string | null>(null);
+  const [boardZoom, setBoardZoom] = useState(1.0);
+
+  const beats = doc.beats ?? [];
+  const connections = doc.beat_connections ?? [];
+  const activeTemplate: BeatBoardTemplate =
+    (doc.beat_board_template as BeatBoardTemplate) || "free";
+  const lanes = LANE_PRESETS[activeTemplate] ?? [];
+
+  const setConnections = (next: BeatConnection[]) => {
+    onUpdateBeatConnections?.(next);
+  };
+
+  const addBeatAt = (
+    x: number,
+    y: number,
+    title = language === "it" ? "Nuovo Beat" : "New Beat",
+    body = "",
+    linked: number | null = null
+  ) => {
+    const next: BeatCard = {
+      id: crypto.randomUUID(),
+      title,
+      body,
+      color: BEAT_COLORS[beats.length % BEAT_COLORS.length],
+      x: Math.max(16, Math.round(x)),
+      y: Math.max(lanes.length > 0 ? 78 : 16, Math.round(y)),
+      width: 248,
+      linked_scene_index: linked,
+    };
+    onUpdateBeats([...beats, next]);
+  };
+
+  const syncFromScenes = () => {
+    const cols = Math.max(1, lanes.length || 4);
+    const colW = lanes.length > 0 ? lanes[0].width + 20 : 276;
+    const rowH = 186;
+    const topY = lanes.length > 0 ? 86 : 28;
+    const generated: BeatCard[] = layout.scenes.map((sc, idx) => {
+      const col = lanes.length > 0 ? Math.min(cols - 1, Math.floor((idx * cols) / Math.max(1, layout.scenes.length))) : idx % cols;
+      const laneX = lanes[col] ? lanes[col].x + 22 : 28 + col * colW;
+      const rowInCol =
+        lanes.length > 0
+          ? layout.scenes
+              .slice(0, idx)
+              .filter((_, j) => Math.min(cols - 1, Math.floor((j * cols) / Math.max(1, layout.scenes.length))) === col)
+              .length
+          : Math.floor(idx / cols);
+      return {
+        id: crypto.randomUUID(),
+        title: `${sc.number || idx + 1}. ${sc.heading}`,
+        body: `p. ${sc.start_page} · ${sc.length_eighths} pgs`,
+        color: BEAT_COLORS[col % BEAT_COLORS.length],
+        x: laneX,
+        y: topY + rowInCol * rowH,
+        width: lanes[col] ? lanes[col].width - 44 : 252,
+        linked_scene_index: idx,
+      };
+    });
+    onUpdateBeats(generated);
+    setConnections([]);
+  };
+
+  const applyTemplatePreset = (tpl: BeatBoardTemplate) => {
+    onUpdateBeatTemplate?.(tpl);
+  };
+
+  const generateTemplateCards = () => {
+    const tpl: BeatBoardTemplate = activeTemplate === "free" ? "three_act" : activeTemplate;
+    if (activeTemplate === "free") {
+      onUpdateBeatTemplate?.(tpl);
+    }
+    const built = buildTemplateBeats(tpl, language);
+    onUpdateBeats(built.beats);
+    setConnections(built.connections);
+  };
+
+  const updateBeat = (id: string, patch: Partial<BeatCard>) => {
+    onUpdateBeats(beats.map((b) => (b.id === id ? { ...b, ...patch } : b)));
+  };
+
+  const deleteBeat = (id: string) => {
+    onUpdateBeats(beats.filter((b) => b.id !== id));
+    if (connections.some((c) => c.from_id === id || c.to_id === id)) {
+      setConnections(connections.filter((c) => c.from_id !== id && c.to_id !== id));
+    }
+    if (connectingFromId === id) setConnectingFromId(null);
+  };
+
+  const handleConnectClick = (beatId: string) => {
+    if (!connectingFromId) {
+      setConnectingFromId(beatId);
+      return;
+    }
+    if (connectingFromId === beatId) {
+      setConnectingFromId(null);
+      return;
+    }
+    const exists = connections.some(
+      (c) => c.from_id === connectingFromId && c.to_id === beatId
+    );
+    if (!exists) {
+      setConnections([
+        ...connections,
+        {
+          id: crypto.randomUUID(),
+          from_id: connectingFromId,
+          to_id: beatId,
+          label: "",
+        },
+      ]);
+    }
+    setConnectingFromId(null);
+  };
+
+  const deleteConnection = (connId: string) => {
+    setConnections(connections.filter((c) => c.id !== connId));
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragging || !boardRef.current) return;
+    const rect = boardRef.current.getBoundingClientRect();
+    const curX = (e.clientX - rect.left + boardRef.current.scrollLeft) / boardZoom;
+    const curY = (e.clientY - rect.top + boardRef.current.scrollTop) / boardZoom;
+    const nx = Math.max(8, curX - dragging.offsetX);
+    const ny = Math.max(8, curY - dragging.offsetY);
+    setDragging((prev) => (prev ? { ...prev, x: Math.round(nx), y: Math.round(ny) } : null));
+  };
+
+  const commitDrag = () => {
+    if (!dragging) return;
+    updateBeat(dragging.id, { x: dragging.x, y: dragging.y });
+    setDragging(null);
+  };
+
+  const handleBoardDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.target !== boardRef.current && !(e.target as HTMLElement).dataset.boardBg) return;
+    if (!boardRef.current) return;
+    const rect = boardRef.current.getBoundingClientRect();
+    const x = (e.clientX - rect.left + boardRef.current.scrollLeft) / boardZoom - 120;
+    const y = (e.clientY - rect.top + boardRef.current.scrollTop) / boardZoom - 40;
+    addBeatAt(x, y);
+  };
+
+  const canvasHeight = Math.max(
+    960,
+    beats.reduce((m, b) => Math.max(m, b.y + 260), 960)
+  );
+  const canvasWidth = Math.max(
+    1480,
+    lanes.reduce((m, ln) => Math.max(m, ln.x + ln.width + 40), 1480),
+    beats.reduce((m, b) => Math.max(m, b.x + b.width + 120), 1480)
+  );
+
+  // Compute live anchor positions (reflecting active drag smoothly!)
+  const livePosMap = useMemo(() => {
+    const map = new Map<string, { x: number; y: number; w: number; h: number }>();
+    for (const b of beats) {
+      const x = dragging?.id === b.id ? dragging.x : b.x;
+      const y = dragging?.id === b.id ? dragging.y : b.y;
+      map.set(b.id, { x, y, w: b.width, h: 146 });
+    }
+    return map;
+  }, [beats, dragging]);
+
+  const computeArrowPath = (fromId: string, toId: string) => {
+    const a = livePosMap.get(fromId);
+    const b = livePosMap.get(toId);
+    if (!a || !b) return null;
+    const aCx = a.x + a.w / 2;
+    const aCy = a.y + a.h / 2;
+    const bCx = b.x + b.w / 2;
+    const bCy = b.y + b.h / 2;
+    const dx = bCx - aCx;
+    const dy = bCy - aCy;
+
+    let sx = aCx;
+    let sy = aCy;
+    let ex = bCx;
+    let ey = bCy;
+    if (Math.abs(dx) >= Math.abs(dy)) {
+      sx = dx >= 0 ? a.x + a.w : a.x;
+      ex = dx >= 0 ? b.x : b.x + b.w;
+      const curve = Math.max(40, Math.abs(ex - sx) * 0.42);
+      const c1x = dx >= 0 ? sx + curve : sx - curve;
+      const c2x = dx >= 0 ? ex - curve : ex + curve;
+      return `M ${sx} ${sy} C ${c1x} ${sy}, ${c2x} ${ey}, ${ex} ${ey}`;
+    } else {
+      sy = dy >= 0 ? a.y + a.h : a.y;
+      ey = dy >= 0 ? b.y : b.y + b.h;
+      const curve = Math.max(36, Math.abs(ey - sy) * 0.42);
+      const c1y = dy >= 0 ? sy + curve : sy - curve;
+      const c2y = dy >= 0 ? ey - curve : ey + curve;
+      return `M ${sx} ${sy} C ${sx} ${c1y}, ${ex} ${c2y}, ${ex} ${ey}`;
+    }
+  };
+
+  const handleExportSvg = () => {
+    const parts: string[] = [];
+    parts.push(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${canvasWidth}" height="${canvasHeight}" viewBox="0 0 ${canvasWidth} ${canvasHeight}">`
+    );
+    parts.push(
+      `<defs><marker id="sp-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#4f6ef7"/></marker></defs>`
+    );
+    parts.push(`<rect width="100%" height="100%" fill="#f8fafc"/>`);
+    for (const ln of lanes) {
+      parts.push(
+        `<rect x="${ln.x}" y="14" width="${ln.width}" height="${canvasHeight - 28}" rx="10" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.5"/>`
+      );
+      parts.push(
+        `<rect x="${ln.x}" y="14" width="${ln.width}" height="48" rx="10" fill="${ln.accent}" opacity="0.14"/>`
+      );
+      parts.push(
+        `<text x="${ln.x + 14}" y="35" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700" fill="#0f172a">${escapeSvg(
+          language === "it" ? ln.titleIt : ln.titleEn
+        )}</text>`
+      );
+      parts.push(
+        `<text x="${ln.x + 14}" y="52" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" fill="#475569">${escapeSvg(
+          ln.subtitle
+        )}</text>`
+      );
+    }
+    for (const conn of connections) {
+      const d = computeArrowPath(conn.from_id, conn.to_id);
+      if (d) {
+        parts.push(
+          `<path d="${d}" fill="none" stroke="#4f6ef7" stroke-width="2.2" marker-end="url(#sp-arrow)"/>`
+        );
+      }
+    }
+    for (const b of beats) {
+      const bx = Number.isFinite(b.x) ? b.x : 0;
+      const by = Number.isFinite(b.y) ? b.y : 0;
+      const bw = Number.isFinite(b.width) ? Math.max(80, b.width) : 248;
+      parts.push(
+        `<rect x="${bx}" y="${by}" width="${bw}" height="146" rx="8" fill="${escapeSvg(
+          b.color
+        )}" stroke="#cbd5e1" stroke-width="1.2"/>`
+      );
+      parts.push(
+        `<text x="${bx + 12}" y="${by + 28}" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700" fill="#0f172a">${escapeSvg(
+          b.title.slice(0, 34)
+        )}</text>`
+      );
+      const bodyLines = b.body.split("\n").slice(0, 4);
+      bodyLines.forEach((line, li) => {
+        parts.push(
+          `<text x="${bx + 12}" y="${by + 52 + li * 18}" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" fill="#334155">${escapeSvg(
+            line.slice(0, 42)
+          )}</text>`
+        );
+      });
+    }
+    parts.push(`</svg>`);
+
+    const blob = new Blob([parts.join("\n")], { type: "image/svg+xml;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${(doc.title_page.title || "beat_board").replace(/[^a-zA-Z0-9_-]+/g, "_")}_beats.svg`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  return (
+    <div className="beat-board-shell">
+      <div className="format-strip" style={{ flexWrap: "wrap", gap: 6 }}>
+        <button
+          className="btn primary"
+          onClick={() =>
+            addBeatAt(
+              40 + (beats.length % 4) * 268,
+              (lanes.length > 0 ? 86 : 40) + Math.floor(beats.length / 4) * 180
+            )
+          }
+        >
+          <Plus size={14} /> {t(language, "newBeat")}
+        </button>
+
+        <select
+          className="select-control"
+          value={activeTemplate}
+          onChange={(e) => applyTemplatePreset(e.target.value as BeatBoardTemplate)}
+          title={language === "it" ? "Corsie strutturali Beat Board" : "Beat Board structural lanes"}
+          style={{ fontSize: 12 }}
+        >
+          <option value="free">{language === "it" ? "Griglia: Libera" : "Lanes: Freeform"}</option>
+          <option value="three_act">{language === "it" ? "Corsie: 3 Atti" : "Lanes: 3-Act Structure"}</option>
+          <option value="save_the_cat">Save the Cat (15 Beat)</option>
+          <option value="sequences">{language === "it" ? "Corsie: 8 Sequenze" : "Lanes: 8 Sequences"}</option>
+        </select>
+
+        <button
+          className="btn"
+          onClick={generateTemplateCards}
+          title={
+            language === "it"
+              ? "Popola la board con le card strutturali del modello scelto"
+              : "Populate board with structural beat cards for the chosen template"
+          }
+        >
+          <Sparkles size={13} />{" "}
+          {language === "it" ? "Popola Struttura" : "Fill Structure"}
+        </button>
+
+        <button className="btn" onClick={syncFromScenes} title={t(language, "syncFromScenes")}>
+          <Layers size={14} /> {t(language, "syncFromScenes")} ({layout.scenes.length})
+        </button>
+
+        <button
+          className="btn"
+          onClick={handleExportSvg}
+          title={language === "it" ? "Esporta Beat Board in vettoriale (.svg)" : "Export Beat Board (.svg)"}
+        >
+          <Download size={13} /> SVG
+        </button>
+
+        <div style={{ display: "inline-flex", alignItems: "center", gap: 2, marginLeft: "auto" }}>
+          {connectingFromId && (
+            <span
+              style={{
+                fontSize: 11,
+                color: "var(--accent)",
+                fontWeight: 700,
+                marginRight: 8,
+              }}
+            >
+              {language === "it"
+                ? "Seleziona il beat di destinazione per la freccia (o clicca qui per annullare)"
+                : "Click destination beat for arrow (click again to cancel)"}
+            </span>
+          )}
+          <button
+            className="btn"
+            style={{ padding: "3px 6px" }}
+            onClick={() => setBoardZoom((z) => Math.max(0.5, +(z - 0.1).toFixed(1)))}
+            title="Zoom Out"
+          >
+            <ZoomOut size={13} />
+          </button>
+          <span style={{ fontSize: 11, minWidth: 36, textAlign: "center", color: "var(--text-main)" }}>
+            {Math.round(boardZoom * 100)}%
+          </span>
+          <button
+            className="btn"
+            style={{ padding: "3px 6px" }}
+            onClick={() => setBoardZoom((z) => Math.min(1.4, +(z + 0.1).toFixed(1)))}
+            title="Zoom In"
+          >
+            <ZoomIn size={13} />
+          </button>
+        </div>
+      </div>
+
+      <div
+        ref={boardRef}
+        className="beat-board-canvas"
+        onPointerMove={handlePointerMove}
+        onPointerUp={commitDrag}
+        onPointerLeave={commitDrag}
+        onDoubleClick={handleBoardDoubleClick}
+      >
+        <div
+          data-board-bg="1"
+          style={{
+            position: "relative",
+            width: canvasWidth * boardZoom,
+            height: canvasHeight * boardZoom,
+          }}
+        >
+          <div
+            data-board-bg="1"
+            style={{
+              position: "relative",
+              width: canvasWidth,
+              height: canvasHeight,
+              transform: `scale(${boardZoom})`,
+              transformOrigin: "top left",
+            }}
+          >
+            {/* Structural Lanes Background */}
+            {lanes.map((ln, idx) => (
+              <div
+                key={idx}
+                data-board-bg="1"
+                className="beat-lane"
+                style={{
+                  left: ln.x,
+                  top: 14,
+                  width: ln.width,
+                  height: canvasHeight - 28,
+                }}
+              >
+                <div
+                  className="beat-lane-header"
+                  style={{ borderTop: `3px solid ${ln.accent}` }}
+                >
+                  <div className="beat-lane-title">
+                    {language === "it" ? ln.titleIt : ln.titleEn}
+                  </div>
+                  <div className="beat-lane-sub">{ln.subtitle}</div>
+                </div>
+              </div>
+            ))}
+
+            {/* SVG Arrow Connections Layer */}
+            <svg
+              className="beat-arrows-svg"
+              width={canvasWidth}
+              height={canvasHeight}
+              viewBox={`0 0 ${canvasWidth} ${canvasHeight}`}
+            >
+              <defs>
+                <marker
+                  id="beat-arrowhead"
+                  viewBox="0 0 10 10"
+                  refX="8"
+                  refY="5"
+                  markerWidth="7"
+                  markerHeight="7"
+                  orient="auto-start-reverse"
+                >
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent)" />
+                </marker>
+              </defs>
+              {connections.map((conn) => {
+                const d = computeArrowPath(conn.from_id, conn.to_id);
+                if (!d) return null;
+                return (
+                  <g key={conn.id}>
+                    <path
+                      d={d}
+                      fill="none"
+                      stroke="transparent"
+                      strokeWidth={14}
+                      style={{ cursor: "pointer", pointerEvents: "stroke" }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        deleteConnection(conn.id);
+                      }}
+                    >
+                      <title>
+                        {language === "it"
+                          ? "Clicca per rimuovere questa freccia"
+                          : "Click to remove connection"}
+                      </title>
+                    </path>
+                    <path
+                      d={d}
+                      fill="none"
+                      stroke="var(--accent)"
+                      strokeWidth={2.2}
+                      strokeDasharray={connectingFromId ? "5 3" : undefined}
+                      markerEnd="url(#beat-arrowhead)"
+                      style={{ pointerEvents: "none" }}
+                    />
+                  </g>
+                );
+              })}
+            </svg>
+
+            {beats.length === 0 && (
+              <div className="beat-empty-hint">
+                <h3>{t(language, "beatEmptyTitle")}</h3>
+                <p>{t(language, "beatEmptyBody")}</p>
+              </div>
+            )}
+
+            {beats.map((b) => {
+              const linkedScene =
+                b.linked_scene_index !== null ? layout.scenes[b.linked_scene_index] : undefined;
+              const isDraggingThis = dragging?.id === b.id;
+              const isConnectSource = connectingFromId === b.id;
+              const cardX = isDraggingThis ? dragging.x : b.x;
+              const cardY = isDraggingThis ? dragging.y : b.y;
+              return (
+                <div
+                  key={b.id}
+                  className={`beat-card ${isDraggingThis ? "dragging" : ""} ${
+                    isConnectSource ? "connect-source" : ""
+                  } ${connectingFromId && !isConnectSource ? "connect-target" : ""}`}
+                  style={{
+                    left: cardX,
+                    top: cardY,
+                    width: b.width,
+                    backgroundColor: b.color,
+                  }}
+                  onClick={(e) => {
+                    if (connectingFromId && connectingFromId !== b.id) {
+                      e.stopPropagation();
+                      handleConnectClick(b.id);
+                    }
+                  }}
+                >
+                  <div
+                    className="beat-card-dragbar"
+                    onPointerDown={(e) => {
+                      if (!boardRef.current || connectingFromId) return;
+                      const rect = boardRef.current.getBoundingClientRect();
+                      const curX = (e.clientX - rect.left + boardRef.current.scrollLeft) / boardZoom;
+                      const curY = (e.clientY - rect.top + boardRef.current.scrollTop) / boardZoom;
+                      setDragging({
+                        id: b.id,
+                        offsetX: curX - b.x,
+                        offsetY: curY - b.y,
+                        x: b.x,
+                        y: b.y,
+                      });
+                    }}
+                  >
+                    <div className="beat-swatches">
+                      {BEAT_COLORS.map((col) => (
+                        <button
+                          key={col}
+                          className={`beat-swatch ${b.color === col ? "active" : ""}`}
+                          style={{ backgroundColor: col }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            updateBeat(b.id, { color: col });
+                          }}
+                          title="Card color"
+                        />
+                      ))}
+                    </div>
+                    <div style={{ display: "flex", gap: 4 }}>
+                      <button
+                        className={`beat-icon-btn ${isConnectSource ? "active-link" : ""}`}
+                        title={
+                          language === "it"
+                            ? "Collega con freccia a un altro beat"
+                            : "Connect with arrow to another beat"
+                        }
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleConnectClick(b.id);
+                        }}
+                      >
+                        <Link2 size={13} />
+                      </button>
+                      {linkedScene && (
+                        <button
+                          className="beat-icon-btn"
+                          title={`Open scene p.${linkedScene.start_page}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenSceneInScript(linkedScene);
+                          }}
+                        >
+                          <ArrowUpRight size={13} />
+                        </button>
+                      )}
+                      <button
+                        className="beat-icon-btn"
+                        title="Delete beat"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          deleteBeat(b.id);
+                        }}
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                  </div>
+
+                  <input
+                    className="beat-card-title"
+                    value={b.title}
+                    onChange={(e) => updateBeat(b.id, { title: e.target.value })}
+                    placeholder="Beat Title..."
+                  />
+                  <textarea
+                    className="beat-card-body"
+                    value={b.body}
+                    onChange={(e) => updateBeat(b.id, { body: e.target.value })}
+                    placeholder="Story beat notes, turning point, emotional arc..."
+                  />
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

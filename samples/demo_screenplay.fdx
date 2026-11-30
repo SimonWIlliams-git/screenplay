@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<FinalDraft DocumentType="Script" Template="No" Version="5">
+  <Content>
+    <Paragraph Type="Scene Heading" Number="1">
+      <Text>INT. PROJECTION BOOTH — NIGHT</Text>
+    </Paragraph>
+    <Paragraph Type="Action">
+      <Text>Dust floats in a razor-sharp cone of projector light. A vintage 35mm reel clicks steadily in the dark.</Text>
+    </Paragraph>
+    <Paragraph Type="Action">
+      <Text AdornmentStyle="0" Background="#FFFFFFFFFFFF" Color="#000000000000" Font="Courier Final Draft" RevisionID="0" Size="12" Style="Bold">CLARA (34)</Text>
+      <Text> leans over a wooden splice table, inspecting a strip of celluloid against the amber glow of a brass lamp.</Text>
+      <ScriptNote Author="Director" Color="#FFE680">
+        <Paragraph>
+          <Text>Keep the brass lamp as a recurring visual motif through Act III.</Text>
+        </Paragraph>
+      </ScriptNote>
+    </Paragraph>
+    <Paragraph Type="Character">
+      <Text>CLARA</Text>
+    </Paragraph>
+    <Paragraph Type="Parenthetical">
+      <Text>(softly, to herself)</Text>
+    </Paragraph>
+    <Paragraph Type="Dialogue">
+      <Text>Twenty-four frames a second — and one missing splice changes the whole story.</Text>
+    </Paragraph>
+    <Paragraph Type="Action">
+      <Text>The booth door swings open. Rain hammers the stairwell outside. </Text>
+      <Text AdornmentStyle="0" Background="#FFFFFFFFFFFF" Color="#000000000000" Font="Courier Final Draft" RevisionID="0" Size="12" Style="Italic">LUCA (38)</Text>
+      <Text> steps in, clutching a soaked leather courier satchel.</Text>
+    </Paragraph>
+    <Paragraph>
+      <DualDialogue>
+        <Paragraph Type="Character">
+          <Text>CLARA</Text>
+        </Paragraph>
+        <Paragraph Type="Dialogue">
+          <Text>You are forty minutes late and dripping on the negative.</Text>
+        </Paragraph>
+        <Paragraph Type="Character">
+          <Text>LUCA</Text>
+        </Paragraph>
+        <Paragraph Type="Dialogue">
+          <Text>I just crossed half of Rome in a storm to save your premiere!</Text>
+        </Paragraph>
+      </DualDialogue>
+    </Paragraph>
+    <Paragraph Type="Action">
+      <Text>Luca slides a tin film canister onto the splice table. Silence settles over the booth except for the rhythmic whirr of the projector.</Text>
+    </Paragraph>
+    <Paragraph Type="Transition">
+      <Text>CUT TO:</Text>
+    </Paragraph>
+    <Paragraph Type="Scene Heading" Number="2">
+      <Text>EXT. CINEMA COURTYARD — NIGHT</Text>
+    </Paragraph>
+    <Paragraph Type="Action">
+      <Text>Neon reflections shimmer across wet cobblestones. The marquee overhead flickers once, then burns bright white.</Text>
+    </Paragraph>
+  </Content>
+  <TitlePage>
+    <Content>
+      <Paragraph Alignment="Center" Type="General">
+        <Text>THE MISSING SPLICE</Text>
+      </Paragraph>
+      <Paragraph Alignment="Center" Type="General">
+        <Text>Written by</Text>
+      </Paragraph>
+      <Paragraph Alignment="Center" Type="General">
+        <Text>Screenplay Demo Author</Text>
+      </Paragraph>
+    </Content>
+  </TitlePage>
+  <ScreenplayMeta>
+    <BeatBoardConfig Template="three_act"/>
+    <Beat ID="demo-b1" Title="1. The Missing Frame" Body="Clara discovers a missing splice in the archival 35mm reel." Color="#D8ECFF" X="42.0" Y="86.0" Width="296.0" SceneIndex="0"/>
+    <Beat ID="demo-b2" Title="2. Luca Arrives in the Storm" Body="Luca delivers the recovered canister right before premiere night." Color="#FFF3B0" X="402.0" Y="86.0" Width="296.0" SceneIndex="0"/>
+    <Beat ID="demo-b3" Title="3. The Marquee Lights Up" Body="The courtyard fills as the restored reel hits the screen." Color="#D4F5DD" X="1122.0" Y="86.0" Width="296.0" SceneIndex="1"/>
+    <BeatLink ID="demo-l1" From="demo-b1" To="demo-b2"/>
+    <BeatLink ID="demo-l2" From="demo-b2" To="demo-b3"/>
+    <Tag ID="demo-t1" BlockIndex="2" Text="brass lamp" Category="Props"/>
+    <Tag ID="demo-t2" BlockIndex="8" Text="tin film canister" Category="Props"/>
+  </ScreenplayMeta>
+</FinalDraft>

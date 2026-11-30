@@ -1,0 +1,672 @@
+use crate::model::*;
+
+/// Returns the `(start_block_idx, end_block_idx_exclusive)` range belonging to the scene
+/// starting at `scene_block_index` (must point to a `SceneHeading`).
+pub fn scene_block_range(doc: &Document, scene_block_index: usize) -> Option<(usize, usize)> {
+    let first = doc.blocks.get(scene_block_index)?;
+    match first {
+        ContentBlock::Paragraph(p) if p.element_type == ElementType::SceneHeading => {}
+        _ => return None,
+    }
+    let mut end = scene_block_index + 1;
+    while end < doc.blocks.len() {
+        if let ContentBlock::Paragraph(p) = &doc.blocks[end] {
+            if p.element_type == ElementType::SceneHeading {
+                break;
+            }
+        }
+        end += 1;
+    }
+    Some((scene_block_index, end))
+}
+
+/// Lists all scene start indices in document order.
+pub fn all_scene_indices(doc: &Document) -> Vec<usize> {
+    doc.blocks
+        .iter()
+        .enumerate()
+        .filter_map(|(i, b)| match b {
+            ContentBlock::Paragraph(p) if p.element_type == ElementType::SceneHeading => Some(i),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Move scene at 0-based `from_scene_ord` to `to_scene_ord`, relocating all of its blocks atomically.
+/// Returns the new starting block index of the moved scene.
+pub fn reorder_scene(
+    doc: &mut Document,
+    from_scene_ord: usize,
+    to_scene_ord: usize,
+) -> Option<usize> {
+    let scene_starts = all_scene_indices(doc);
+    if from_scene_ord >= scene_starts.len()
+        || to_scene_ord >= scene_starts.len()
+        || from_scene_ord == to_scene_ord
+    {
+        return scene_starts.get(from_scene_ord).copied();
+    }
+
+    // Split document into preamble (blocks before first scene) + scene chunks
+    let first_scene_start = scene_starts[0];
+    let mut preamble: Vec<ContentBlock> = doc.blocks.drain(0..first_scene_start).collect();
+
+    // Recompute relative boundaries on remaining blocks
+    let mut chunks: Vec<Vec<ContentBlock>> = Vec::new();
+    let mut current: Vec<ContentBlock> = Vec::new();
+    for blk in doc.blocks.drain(..) {
+        let is_heading = matches!(
+            &blk,
+            ContentBlock::Paragraph(p) if p.element_type == ElementType::SceneHeading
+        );
+        if is_heading && !current.is_empty() {
+            chunks.push(std::mem::take(&mut current));
+        }
+        current.push(blk);
+    }
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+
+    if from_scene_ord >= chunks.len() || to_scene_ord >= chunks.len() {
+        doc.blocks.append(&mut preamble);
+        for mut c in chunks {
+            doc.blocks.append(&mut c);
+        }
+        return None;
+    }
+
+    let moved = chunks.remove(from_scene_ord);
+    chunks.insert(to_scene_ord, moved);
+
+    let mut new_start_idx = preamble.len();
+    for (idx, chunk) in chunks.iter().enumerate() {
+        if idx == to_scene_ord {
+            break;
+        }
+        new_start_idx += chunk.len();
+    }
+
+    doc.blocks.append(&mut preamble);
+    for mut c in chunks {
+        doc.blocks.append(&mut c);
+    }
+    doc.refresh_smart_type();
+    Some(new_start_idx)
+}
+
+/// Toggle `OMITTED` production state on a scene heading (preserving its locked scene number).
+pub fn toggle_omit_scene(doc: &mut Document, block_index: usize) -> bool {
+    let Some(ContentBlock::Paragraph(p)) = doc.blocks.get_mut(block_index) else {
+        return false;
+    };
+    if p.element_type != ElementType::SceneHeading {
+        return false;
+    }
+    let current_txt = p.plain_text();
+    let active_rev = doc.revisions.active.then_some(doc.revisions.active_set_id);
+    let was_omitted = p
+        .scene_properties
+        .as_ref()
+        .map(|s| s.omitted)
+        .unwrap_or(false);
+
+    if was_omitted {
+        let orig = p
+            .scene_properties
+            .as_mut()
+            .and_then(|sp| {
+                sp.omitted = false;
+                sp.title.take()
+            });
+        if let Some(orig_txt) = orig {
+            p.set_plain_text(orig_txt, active_rev);
+        }
+    } else {
+        let sp = p
+            .scene_properties
+            .get_or_insert_with(SceneProperties::default);
+        sp.omitted = true;
+        if !current_txt.eq_ignore_ascii_case("OMITTED") {
+            sp.title = Some(current_txt);
+        }
+        p.set_plain_text("OMITTED".to_string(), active_rev);
+    }
+    true
+}
+
+/// Find & replace across all paragraphs (and dual dialogue columns).
+/// Returns number of replacements made.
+pub fn replace_all_text(
+    doc: &mut Document,
+    needle: &str,
+    replacement: &str,
+    case_sensitive: bool,
+) -> usize {
+    if needle.is_empty() {
+        return 0;
+    }
+    let active_rev = doc.revisions.active.then_some(doc.revisions.active_set_id);
+    let mut count = 0usize;
+
+    let mut process_para = |p: &mut Paragraph| {
+        let mut para_changed = false;
+        for run in &mut p.runs {
+            let (new_txt, n) = replace_in_str(&run.text, needle, replacement, case_sensitive);
+            if n > 0 {
+                run.text = new_txt;
+                if let Some(rev) = active_rev {
+                    run.revision_id = Some(rev);
+                }
+                count += n;
+                para_changed = true;
+            }
+        }
+        if para_changed {
+            if let Some(rev) = active_rev {
+                p.revision_id = Some(rev);
+            }
+        }
+    };
+
+    for block in &mut doc.blocks {
+        match block {
+            ContentBlock::Paragraph(p) => process_para(p),
+            ContentBlock::DualDialogue(dd) => {
+                for p in &mut dd.left {
+                    process_para(p);
+                }
+                for p in &mut dd.right {
+                    process_para(p);
+                }
+            }
+        }
+    }
+
+    if count > 0 {
+        doc.refresh_smart_type();
+    }
+    count
+}
+
+fn replace_in_str(
+    haystack: &str,
+    needle: &str,
+    replacement: &str,
+    case_sensitive: bool,
+) -> (String, usize) {
+    if case_sensitive {
+        let n = haystack.matches(needle).count();
+        if n == 0 {
+            return (haystack.to_string(), 0);
+        }
+        return (haystack.replace(needle, replacement), n);
+    }
+
+    let lower_h = haystack.to_lowercase();
+    let lower_n = needle.to_lowercase();
+    if lower_n.is_empty() || !lower_h.contains(&lower_n) {
+        return (haystack.to_string(), 0);
+    }
+
+    let mut out = String::with_capacity(haystack.len());
+    let mut count = 0;
+    let mut i = 0;
+    let h_chars: Vec<char> = haystack.chars().collect();
+    let n_len = lower_n.chars().count();
+    let lh_chars: Vec<char> = lower_h.chars().collect();
+    let ln_chars: Vec<char> = lower_n.chars().collect();
+
+    while i < h_chars.len() {
+        if i + n_len <= lh_chars.len() && lh_chars[i..i + n_len] == ln_chars[..] {
+            out.push_str(replacement);
+            i += n_len;
+            count += 1;
+        } else {
+            out.push(h_chars[i]);
+            i += 1;
+        }
+    }
+    (out, count)
+}
+
+/// Compare the current screenplay against a previous draft (`baseline`).
+/// Any paragraph whose element type or normalized text does not exist identically
+/// in the corresponding baseline neighborhood is automatically marked with the active
+/// `RevisionID` (generating `*` margin marks and WGA colored pages for production!).
+/// Returns the number of paragraphs marked as revised.
+pub fn compare_with_previous_draft(current: &mut Document, baseline: &Document) -> usize {
+    use std::collections::HashMap;
+
+    // Build multiset counts of (element_type_name, trimmed_text) from baseline
+    let mut base_counts: HashMap<(String, String), usize> = HashMap::new();
+    let mut register = |p: &Paragraph| {
+        let key = (
+            p.element_type.to_fdx_name().to_string(),
+            p.plain_text().trim().to_string(),
+        );
+        *base_counts.entry(key).or_insert(0) += 1;
+    };
+    for blk in &baseline.blocks {
+        match blk {
+            ContentBlock::Paragraph(p) => register(p),
+            ContentBlock::DualDialogue(dd) => {
+                for p in &dd.left {
+                    register(p);
+                }
+                for p in &dd.right {
+                    register(p);
+                }
+            }
+        }
+    }
+
+    current.revisions.active = true;
+    current.revisions.show_page_colors = true;
+    let rev_id = current.revisions.active_set_id.max(1);
+    let mut changed = 0usize;
+
+    let mut check_para = |p: &mut Paragraph| {
+        let key = (
+            p.element_type.to_fdx_name().to_string(),
+            p.plain_text().trim().to_string(),
+        );
+        if let Some(cnt) = base_counts.get_mut(&key) {
+            if *cnt > 0 {
+                *cnt -= 1;
+                return;
+            }
+        }
+        if !p.plain_text().trim().is_empty() {
+            p.revision_id = Some(rev_id);
+            for r in &mut p.runs {
+                r.revision_id = Some(rev_id);
+            }
+            changed += 1;
+        }
+    };
+
+    for blk in &mut current.blocks {
+        match blk {
+            ContentBlock::Paragraph(p) => check_para(p),
+            ContentBlock::DualDialogue(dd) => {
+                for p in &mut dd.left {
+                    check_para(p);
+                }
+                for p in &mut dd.right {
+                    check_para(p);
+                }
+            }
+        }
+    }
+
+    changed
+}
+
+/// Clear all revision marks (`revision_id = None`) across the entire document.
+pub fn clear_all_revisions(doc: &mut Document) {
+    let clear_p = |p: &mut Paragraph| {
+        p.revision_id = None;
+        for r in &mut p.runs {
+            r.revision_id = None;
+        }
+    };
+    for blk in &mut doc.blocks {
+        match blk {
+            ContentBlock::Paragraph(p) => clear_p(p),
+            ContentBlock::DualDialogue(dd) => {
+                for p in &mut dd.left {
+                    clear_p(p);
+                }
+                for p in &mut dd.right {
+                    clear_p(p);
+                }
+            }
+        }
+    }
+}
+
+/// Find the `[start, end)` range of a dialogue group (`Character` + following `Parenthetical`/`Dialogue`)
+/// containing `block_index`.
+fn dialogue_group_bounds(blocks: &[ContentBlock], block_index: usize) -> Option<(usize, usize)> {
+    let blk = blocks.get(block_index)?;
+    let ContentBlock::Paragraph(p) = blk else {
+        return None;
+    };
+    if !matches!(
+        p.element_type,
+        ElementType::Character | ElementType::Parenthetical | ElementType::Dialogue
+    ) {
+        return None;
+    }
+
+    // Walk backward to the Character cue
+    let mut start = block_index;
+    while start > 0 {
+        if let ContentBlock::Paragraph(cur) = &blocks[start] {
+            if cur.element_type == ElementType::Character {
+                break;
+            }
+        }
+        if let ContentBlock::Paragraph(prev) = &blocks[start - 1] {
+            if matches!(
+                prev.element_type,
+                ElementType::Character | ElementType::Parenthetical | ElementType::Dialogue
+            ) {
+                start -= 1;
+                if prev.element_type == ElementType::Character {
+                    break;
+                }
+            } else {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+    if !matches!(&blocks[start], ContentBlock::Paragraph(cp) if cp.element_type == ElementType::Character) {
+        return None;
+    }
+
+    let mut end = start + 1;
+    while end < blocks.len() {
+        match &blocks[end] {
+            ContentBlock::Paragraph(np)
+                if matches!(np.element_type, ElementType::Parenthetical | ElementType::Dialogue) =>
+            {
+                end += 1;
+            }
+            _ => break,
+        }
+    }
+    Some((start, end))
+}
+
+/// Merge the dialogue group at `block_index` together with the immediately following
+/// dialogue group into a single `ContentBlock::DualDialogue` (1-click Make Dual Dialogue!).
+pub fn merge_into_dual_dialogue(doc: &mut Document, block_index: usize) -> Option<usize> {
+    let (s1, e1) = dialogue_group_bounds(&doc.blocks, block_index)?;
+    let (s2, e2) = dialogue_group_bounds(&doc.blocks, e1)?;
+    if s2 != e1 {
+        return None;
+    }
+    let drained: Vec<ContentBlock> = doc.blocks.drain(s1..e2).collect();
+    let split_at = e1 - s1;
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    for (idx, blk) in drained.into_iter().enumerate() {
+        if let ContentBlock::Paragraph(p) = blk {
+            if idx < split_at {
+                left.push(p);
+            } else {
+                right.push(p);
+            }
+        }
+    }
+    doc.blocks.insert(
+        s1,
+        ContentBlock::DualDialogue(DualDialogueBlock {
+            id: uuid::Uuid::new_v4().to_string(),
+            left,
+            right,
+        }),
+    );
+    Some(s1)
+}
+
+/// Convert a `ContentBlock::DualDialogue` back into sequential normal dialogue paragraphs.
+pub fn split_dual_dialogue(doc: &mut Document, block_index: usize) -> Option<usize> {
+    if !matches!(doc.blocks.get(block_index), Some(ContentBlock::DualDialogue(_))) {
+        return None;
+    }
+    if let ContentBlock::DualDialogue(dd) = doc.blocks.remove(block_index) {
+        for (insert_at, p) in (block_index..).zip(dd.left.into_iter().chain(dd.right)) {
+            doc.blocks.insert(insert_at, ContentBlock::Paragraph(p));
+        }
+        return Some(block_index);
+    }
+    None
+}
+
+/// Rename a speaking character across ALL `Character` cues (preserving extensions like `(V.O.)`
+/// and `(CONT'D)`, in both normal & Dual Dialogue blocks), migrate its Character Highlight key,
+/// and optionally rename mentions inside Action & Dialogue blocks!
+pub fn rename_character(
+    doc: &mut Document,
+    old_name: &str,
+    new_name: &str,
+    also_in_body: bool,
+) -> usize {
+    let old_base = old_name.split('(').next().unwrap_or("").trim().to_ascii_uppercase();
+    let new_base = new_name.split('(').next().unwrap_or("").trim().to_ascii_uppercase();
+    if old_base.is_empty() || new_base.is_empty() || old_base == new_base {
+        return 0;
+    }
+
+    let active_rev = if doc.revisions.active {
+        Some(doc.revisions.active_set_id)
+    } else {
+        None
+    };
+    let mut count = 0usize;
+
+    let mut process_para = |p: &mut Paragraph| {
+        if p.element_type == ElementType::Character {
+            let txt = p.plain_text();
+            let trimmed = txt.trim();
+            let cur_base = trimmed
+                .split('(')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_uppercase();
+            if cur_base == old_base {
+                let ext = trimmed
+                    .find('(')
+                    .map(|idx| format!(" {}", trimmed[idx..].trim()))
+                    .unwrap_or_default();
+                let replaced = format!("{}{}", new_base, ext);
+                p.set_plain_text(replaced, active_rev);
+                count += 1;
+            }
+        } else if also_in_body
+            && matches!(p.element_type, ElementType::Action | ElementType::Dialogue)
+        {
+            let mut changed = false;
+            for r in &mut p.runs {
+                let (next_txt, n) = replace_in_str(&r.text, &old_base, &new_base, false);
+                if n > 0 {
+                    r.text = next_txt;
+                    if let Some(rev) = active_rev {
+                        r.revision_id = Some(rev);
+                    }
+                    count += n;
+                    changed = true;
+                }
+            }
+            if changed {
+                if let Some(rev) = active_rev {
+                    p.revision_id = Some(rev);
+                }
+            }
+        }
+    };
+
+    for blk in &mut doc.blocks {
+        match blk {
+            ContentBlock::Paragraph(p) => process_para(p),
+            ContentBlock::DualDialogue(dd) => {
+                for p in &mut dd.left {
+                    process_para(p);
+                }
+                for p in &mut dd.right {
+                    process_para(p);
+                }
+            }
+        }
+    }
+
+    if let Some(color) = doc.character_highlights.remove(&old_base) {
+        doc.character_highlights.insert(new_base, color);
+    }
+    doc.refresh_smart_type();
+    count
+}
+
+/// Rename a location across all `SceneHeading` sluglines (`INT. OLD LOC - DAY` -> `INT. NEW LOC - DAY`).
+pub fn rename_location(doc: &mut Document, old_loc: &str, new_loc: &str) -> usize {
+    let old_u = old_loc.trim().to_ascii_uppercase();
+    let new_u = new_loc.trim().to_ascii_uppercase();
+    if old_u.is_empty() || new_u.is_empty() || old_u == new_u {
+        return 0;
+    }
+    let active_rev = if doc.revisions.active {
+        Some(doc.revisions.active_set_id)
+    } else {
+        None
+    };
+    let mut count = 0usize;
+
+    for blk in &mut doc.blocks {
+        if let ContentBlock::Paragraph(p) = blk {
+            if p.element_type == ElementType::SceneHeading {
+                let txt = p.plain_text();
+                let (next_txt, n) = replace_in_str(&txt, &old_u, &new_u, false);
+                if n > 0 {
+                    p.set_plain_text(next_txt, active_rev);
+                    count += n;
+                }
+            }
+        }
+    }
+    doc.refresh_smart_type();
+    count
+}
+
+/// Slice a paragraph's `Vec<TextRun>` keeping UTF-16 range `[lo..hi)` while preserving inline styles.
+fn slice_runs_utf16(runs: &[crate::model::TextRun], lo: usize, hi: usize) -> Vec<crate::model::TextRun> {
+    if lo >= hi {
+        return Vec::new();
+    }
+    let mut out: Vec<crate::model::TextRun> = Vec::new();
+    let mut pos = 0usize;
+    for r in runs {
+        let mut kept = String::new();
+        for ch in r.text.chars() {
+            let len = ch.len_utf16();
+            let c0 = pos;
+            let c1 = pos + len;
+            pos = c1;
+            if c0 >= lo && c1 <= hi {
+                kept.push(ch);
+            }
+        }
+        if !kept.is_empty() {
+            if let Some(last) = out.last_mut() {
+                if last.style == r.style && last.revision_id == r.revision_id {
+                    last.text.push_str(&kept);
+                    continue;
+                }
+            }
+            out.push(crate::model::TextRun {
+                text: kept,
+                style: r.style.clone(),
+                revision_id: r.revision_id,
+                color: r.color.clone(),
+                font: r.font.clone(),
+                size: r.size,
+            });
+        }
+    }
+    out
+}
+
+/// Continuous cross-paragraph character-level delete/cut:
+/// Deletes characters from `(start_block, start_utf16)` through `(end_block, end_utf16)`.
+/// Merges the surviving prefix of `start_block` with the surviving suffix of `end_block`,
+/// preserving inline formatting runs, and deletes all intermediate blocks!
+/// Returns the resulting focused block index.
+pub fn delete_text_range(
+    doc: &mut Document,
+    start_block: usize,
+    start_utf16: usize,
+    end_block: usize,
+    end_utf16: usize,
+) -> usize {
+    if doc.blocks.is_empty() {
+        return 0;
+    }
+    let last_idx = doc.blocks.len() - 1;
+    let (sb, so, eb, eo) = if start_block < end_block
+        || (start_block == end_block && start_utf16 <= end_utf16)
+    {
+        (start_block.min(last_idx), start_utf16, end_block.min(last_idx), end_utf16)
+    } else {
+        (end_block.min(last_idx), end_utf16, start_block.min(last_idx), start_utf16)
+    };
+
+    let active_rev = if doc.revisions.active {
+        Some(doc.revisions.active_set_id)
+    } else {
+        None
+    };
+
+    if sb == eb {
+        if let ContentBlock::Paragraph(p) = &mut doc.blocks[sb] {
+            let total_u16: usize = p.runs.iter().map(|r| r.text.encode_utf16().count()).sum();
+            let mut merged = slice_runs_utf16(&p.runs, 0, so.min(total_u16));
+            let suffix = slice_runs_utf16(&p.runs, eo.min(total_u16), total_u16);
+            merged.extend(suffix);
+            if merged.is_empty() {
+                merged.push(crate::model::TextRun::plain(""));
+            }
+            p.runs = merged;
+            if let Some(rev) = active_rev {
+                p.revision_id = Some(rev);
+            }
+        }
+        doc.refresh_smart_type();
+        return sb;
+    }
+
+    // Cross-paragraph deletion: preserve prefix of sb + suffix of eb
+    let suffix_runs = match &doc.blocks[eb] {
+        ContentBlock::Paragraph(ep) => {
+            let total_u16: usize = ep.runs.iter().map(|r| r.text.encode_utf16().count()).sum();
+            slice_runs_utf16(&ep.runs, eo.min(total_u16), total_u16)
+        }
+        ContentBlock::DualDialogue(_) => Vec::new(),
+    };
+
+    if let ContentBlock::Paragraph(sp) = &mut doc.blocks[sb] {
+        let total_u16: usize = sp.runs.iter().map(|r| r.text.encode_utf16().count()).sum();
+        let mut merged = slice_runs_utf16(&sp.runs, 0, so.min(total_u16));
+        for r in suffix_runs {
+            if let Some(last) = merged.last_mut() {
+                if last.style == r.style && last.revision_id == r.revision_id {
+                    last.text.push_str(&r.text);
+                    continue;
+                }
+            }
+            merged.push(r);
+        }
+        if merged.is_empty() {
+            merged.push(crate::model::TextRun::plain(""));
+        }
+        sp.runs = merged;
+        if let Some(rev) = active_rev {
+            sp.revision_id = Some(rev);
+        }
+        doc.blocks.drain((sb + 1)..=eb);
+    } else {
+        // Start block is DualDialogue: delete inclusive range and ensure at least 1 paragraph remains
+        doc.blocks.drain(sb..=eb);
+        if doc.blocks.is_empty() {
+            doc.blocks
+                .push(ContentBlock::Paragraph(Paragraph::new(ElementType::Action, "")));
+        }
+    }
+
+    doc.refresh_smart_type();
+    sb.min(doc.blocks.len().saturating_sub(1))
+}

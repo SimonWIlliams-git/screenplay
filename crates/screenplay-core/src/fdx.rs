@@ -1,0 +1,1684 @@
+use crate::model::*;
+use quick_xml::events::{BytesDecl, BytesEnd, BytesStart, BytesText, Event};
+use quick_xml::{Reader, Writer};
+use std::io::Cursor;
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum FdxError {
+    #[error("XML parsing error: {0}")]
+    Xml(#[from] quick_xml::Error),
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("UTF-8 decoding error: {0}")]
+    Utf8(#[from] std::str::Utf8Error),
+    #[error("XML attribute error: {0}")]
+    Attr(#[from] quick_xml::events::attributes::AttrError),
+    #[error("Invalid FDX structure: {0}")]
+    Invalid(String),
+}
+
+fn attr_str(e: &BytesStart<'_>, key: &[u8]) -> Option<String> {
+    for attr in e.attributes().flatten() {
+        if attr.key.as_ref() == key {
+            if let Ok(v) = attr.unescape_value() {
+                return Some(v.into_owned());
+            }
+        }
+    }
+    None
+}
+
+fn attr_f64(e: &BytesStart<'_>, key: &[u8]) -> Option<f64> {
+    attr_str(e, key).and_then(|s| s.trim().parse::<f64>().ok())
+}
+
+fn attr_u32(e: &BytesStart<'_>, key: &[u8]) -> Option<u32> {
+    attr_str(e, key).and_then(|s| s.trim().parse::<u32>().ok())
+}
+
+fn attr_bool_yes(e: &BytesStart<'_>, key: &[u8]) -> Option<bool> {
+    attr_str(e, key).map(|s| matches!(s.trim(), "Yes" | "yes" | "True" | "true" | "1"))
+}
+
+/// Captures a complete XML subtree as raw string for lossless FDX round-trip.
+fn capture_raw_element(
+    reader: &mut Reader<&[u8]>,
+    start: &BytesStart<'_>,
+) -> Result<String, FdxError> {
+    let mut writer = Writer::new(Cursor::new(Vec::new()));
+    writer.write_event(Event::Start(start.to_owned()))?;
+    let mut depth: usize = 1;
+    let mut buf = Vec::new();
+    while depth > 0 {
+        buf.clear();
+        match reader.read_event_into(&mut buf)? {
+            Event::Start(e) => {
+                depth += 1;
+                writer.write_event(Event::Start(e.to_owned()))?;
+            }
+            Event::End(e) => {
+                depth -= 1;
+                writer.write_event(Event::End(e.to_owned()))?;
+            }
+            Event::Empty(e) => {
+                writer.write_event(Event::Empty(e.to_owned()))?;
+            }
+            Event::Text(t) => {
+                writer.write_event(Event::Text(t.to_owned()))?;
+            }
+            Event::CData(c) => {
+                writer.write_event(Event::CData(c.to_owned()))?;
+            }
+            Event::Comment(c) => {
+                writer.write_event(Event::Comment(c.to_owned()))?;
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    let bytes = writer.into_inner().into_inner();
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn parse_paragraph(
+    reader: &mut Reader<&[u8]>,
+    start: &BytesStart<'_>,
+) -> Result<Paragraph, FdxError> {
+    let ptype = attr_str(start, b"Type")
+        .map(|s| ElementType::from_fdx_name(&s))
+        .unwrap_or(ElementType::Action);
+    let mut para = Paragraph::new(ptype, "");
+    para.runs.clear();
+    para.starts_new_page = attr_bool_yes(start, b"StartsNewPage").unwrap_or(false);
+    para.alignment_override = attr_str(start, b"Alignment").map(|s| Alignment::from_fdx(&s));
+    para.revision_id = attr_u32(start, b"RevisionID");
+    if let Some(num) = attr_str(start, b"Number") {
+        let mut sp = para.scene_properties.unwrap_or_default();
+        sp.number = Some(num);
+        para.scene_properties = Some(sp);
+    }
+    if let Some(page) = attr_str(start, b"LockedPage") {
+        para.locked_page_break = Some(page);
+    }
+
+    let mut buf = Vec::new();
+    let mut current_run: Option<TextRun> = None;
+    let mut in_script_note = false;
+    let mut current_note_text = String::new();
+    let mut current_note_author = String::new();
+    let mut current_note_color = "#FFE680".to_string();
+
+    loop {
+        buf.clear();
+        match reader.read_event_into(&mut buf)? {
+            Event::Start(e) => match e.name().as_ref() {
+                b"Text" => {
+                    let style = attr_str(&e, b"Style")
+                        .map(|s| TextStyle::from_fdx_style(&s))
+                        .unwrap_or_default();
+                    current_run = Some(TextRun {
+                        text: String::new(),
+                        style,
+                        font: attr_str(&e, b"Font"),
+                        size: attr_f64(&e, b"Size"),
+                        color: attr_str(&e, b"Color"),
+                        revision_id: attr_u32(&e, b"RevisionID"),
+                    });
+                }
+                b"SceneProperties" => {
+                    let mut sp = para.scene_properties.unwrap_or_default();
+                    if let Some(t) = attr_str(&e, b"Title") {
+                        sp.title = Some(t);
+                    }
+                    if let Some(l) = attr_str(&e, b"Length") {
+                        sp.length = Some(l);
+                    }
+                    if let Some(p) = attr_str(&e, b"Page") {
+                        sp.page = Some(p);
+                    }
+                    para.scene_properties = Some(sp);
+                }
+                b"ScriptNote" => {
+                    in_script_note = true;
+                    current_note_text.clear();
+                    current_note_author = attr_str(&e, b"Author").unwrap_or_default();
+                    current_note_color =
+                        attr_str(&e, b"Color").unwrap_or_else(|| "#FFE680".to_string());
+                }
+                _ => {}
+            },
+            Event::Empty(e) => match e.name().as_ref() {
+                b"SceneProperties" => {
+                    let mut sp = para.scene_properties.unwrap_or_default();
+                    if let Some(t) = attr_str(&e, b"Title") {
+                        sp.title = Some(t);
+                    }
+                    if let Some(l) = attr_str(&e, b"Length") {
+                        sp.length = Some(l);
+                    }
+                    if let Some(p) = attr_str(&e, b"Page") {
+                        sp.page = Some(p);
+                    }
+                    para.scene_properties = Some(sp);
+                }
+                b"Break" => {
+                    if let Some(run) = current_run.as_mut() {
+                        run.text.push('\n');
+                    } else {
+                        para.runs.push(TextRun::plain("\n"));
+                    }
+                }
+                b"Text" => {
+                    para.runs.push(TextRun::plain(""));
+                }
+                _ => {}
+            },
+            Event::Text(t) => {
+                let decoded = t.unescape()?.into_owned();
+                if in_script_note {
+                    current_note_text.push_str(&decoded);
+                } else if let Some(run) = current_run.as_mut() {
+                    run.text.push_str(&decoded);
+                }
+            }
+            Event::End(e) => match e.name().as_ref() {
+                b"Text" => {
+                    if let Some(run) = current_run.take() {
+                        para.runs.push(run);
+                    }
+                }
+                b"ScriptNote" => {
+                    in_script_note = false;
+                    para.notes.push(ScriptNote {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        author: current_note_author.clone(),
+                        text: current_note_text.trim().to_string(),
+                        color: current_note_color.clone(),
+                    });
+                }
+                b"Paragraph" => break,
+                _ => {}
+            },
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+
+    if para.runs.is_empty() {
+        para.runs.push(TextRun::plain(""));
+    }
+    Ok(para)
+}
+
+fn parse_dual_dialogue(reader: &mut Reader<&[u8]>) -> Result<DualDialogueBlock, FdxError> {
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    let mut in_second = false;
+    let mut buf = Vec::new();
+
+    // In Final Draft FDX, `<DualDialogue>` wraps two `<Paragraph>` sequences:
+    // the second character block starts the right column.
+    let mut seen_first_character = false;
+
+    loop {
+        buf.clear();
+        match reader.read_event_into(&mut buf)? {
+            Event::Start(e) if e.name().as_ref() == b"Paragraph" => {
+                let p = parse_paragraph(reader, &e)?;
+                if p.element_type == ElementType::Character {
+                    if seen_first_character {
+                        in_second = true;
+                    } else {
+                        seen_first_character = true;
+                    }
+                }
+                if in_second {
+                    right.push(p);
+                } else {
+                    left.push(p);
+                }
+            }
+            Event::End(e) if e.name().as_ref() == b"DualDialogue" => break,
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+
+    Ok(DualDialogueBlock {
+        id: uuid::Uuid::new_v4().to_string(),
+        left,
+        right,
+    })
+}
+
+/// Parse a Final Draft `.fdx` XML string into a `Document`.
+pub fn parse_fdx(xml: &str) -> Result<Document, FdxError> {
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(false);
+
+    let mut doc = Document::new_us_letter_screenplay();
+    doc.blocks.clear();
+    let mut parsed_settings: Vec<ElementSetting> = Vec::new();
+    let mut buf = Vec::new();
+
+    loop {
+        buf.clear();
+        match reader.read_event_into(&mut buf)? {
+            Event::Start(e) => match e.name().as_ref() {
+                b"FinalDraft" => {
+                    if let Some(v) = attr_str(&e, b"Version") {
+                        doc.fdx_version = v;
+                    }
+                    if let Some(dt) = attr_str(&e, b"DocumentType") {
+                        doc.document_type = dt;
+                    }
+                }
+                b"Content" => {
+                    parse_content(&mut reader, &mut doc.blocks)?;
+                }
+                b"ElementSettings" => {
+                    if let Some(es) = parse_element_settings(&mut reader, &e)? {
+                        parsed_settings.push(es);
+                    }
+                }
+                b"PageLayout" => {
+                    parse_page_layout(&mut reader, &e, &mut doc.page_layout)?;
+                }
+                b"MoresAndContinueds" => {
+                    parse_mores_and_continueds(&mut reader, &mut doc.mores_and_continueds)?;
+                }
+                b"HeaderAndFooter" => {
+                    parse_header_and_footer(&mut reader, &e, &mut doc.header_and_footer)?;
+                }
+                b"TitlePage" => {
+                    parse_title_page(&mut reader, &mut doc.title_page)?;
+                }
+                b"Revisions" => {
+                    parse_revisions(&mut reader, &e, &mut doc.revisions)?;
+                }
+                b"LockedPages" => {
+                    doc.locked_pages.pages_locked =
+                        attr_bool_yes(&e, b"Locked").unwrap_or(true);
+                    doc.locked_pages.scenes_locked =
+                        attr_bool_yes(&e, b"ScenesLocked").unwrap_or(false);
+                    // Preserve raw block if it carries extra FD attributes
+                    let raw = capture_raw_element(&mut reader, &e)?;
+                    doc.preserved_xml_sections.push(raw);
+                }
+                b"SmartType" => {
+                    parse_smart_type(&mut reader, &mut doc.smart_type)?;
+                }
+                b"ScreenplayMeta" => {
+                    let mut mbuf = Vec::new();
+                    loop {
+                        mbuf.clear();
+                        match reader.read_event_into(&mut mbuf)? {
+                            Event::Empty(me) | Event::Start(me) => match me.name().as_ref() {
+                                b"Beat" => {
+                                    doc.beats.push(BeatCard {
+                                        id: attr_str(&me, b"ID")
+                                            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+                                        title: attr_str(&me, b"Title").unwrap_or_default(),
+                                        body: attr_str(&me, b"Body").unwrap_or_default(),
+                                        color: attr_str(&me, b"Color")
+                                            .unwrap_or_else(|| "#FFF3B0".to_string()),
+                                        x: attr_f64(&me, b"X").unwrap_or(40.0),
+                                        y: attr_f64(&me, b"Y").unwrap_or(40.0),
+                                        width: attr_f64(&me, b"Width").unwrap_or(240.0),
+                                        linked_scene_index: attr_u32(&me, b"SceneIndex")
+                                            .map(|v| v as usize),
+                                    });
+                                }
+                                b"Highlight" => {
+                                    if let (Some(ch), Some(col)) =
+                                        (attr_str(&me, b"Character"), attr_str(&me, b"Color"))
+                                    {
+                                        doc.character_highlights
+                                            .insert(ch.to_ascii_uppercase(), col);
+                                    }
+                                }
+                                b"OutlineGroup" => {
+                                    let sb = attr_u32(&me, b"StartBlock").unwrap_or(0) as usize;
+                                    let pid = doc.block_id_at(sb);
+                                    doc.outline_groups.push(OutlineGroup {
+                                        id: attr_str(&me, b"ID")
+                                            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+                                        kind: attr_str(&me, b"Kind")
+                                            .unwrap_or_else(|| "act".to_string()),
+                                        title: attr_str(&me, b"Title").unwrap_or_default(),
+                                        color: attr_str(&me, b"Color")
+                                            .unwrap_or_else(|| "#3B82F6".to_string()),
+                                        start_block_index: sb,
+                                        paragraph_id: pid,
+                                        collapsed: attr_bool_yes(&me, b"Collapsed")
+                                            .unwrap_or(false),
+                                    });
+                                }
+                                b"Bookmark" => {
+                                    let bi = attr_u32(&me, b"BlockIndex").unwrap_or(0) as usize;
+                                    let pid = doc.block_id_at(bi);
+                                    doc.bookmarks.push(Bookmark {
+                                        id: attr_str(&me, b"ID")
+                                            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+                                        label: attr_str(&me, b"Label").unwrap_or_default(),
+                                        block_index: bi,
+                                        paragraph_id: pid,
+                                        color: attr_str(&me, b"Color")
+                                            .unwrap_or_else(|| "#E8B94F".to_string()),
+                                    });
+                                }
+                                b"Tag" => {
+                                    let bi = attr_u32(&me, b"BlockIndex").unwrap_or(0) as usize;
+                                    let pid = doc.block_id_at(bi);
+                                    doc.tags.push(ScriptTag {
+                                        id: attr_str(&me, b"ID")
+                                            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+                                        block_index: bi,
+                                        paragraph_id: pid,
+                                        text: attr_str(&me, b"Text").unwrap_or_default(),
+                                        category: attr_str(&me, b"Category")
+                                            .unwrap_or_else(|| "Props".to_string()),
+                                    });
+                                }
+                                b"SceneColor" => {
+                                    if let (Some(bi), Some(col)) =
+                                        (attr_u32(&me, b"BlockIndex"), attr_str(&me, b"Color"))
+                                    {
+                                        if let Some(ContentBlock::Paragraph(p)) =
+                                            doc.blocks.get_mut(bi as usize)
+                                        {
+                                            let sp = p
+                                                .scene_properties
+                                                .get_or_insert_with(SceneProperties::default);
+                                            sp.color = Some(col);
+                                        }
+                                    }
+                                }
+                                b"Alt" => {
+                                    if let (Some(bi), Some(txt)) =
+                                        (attr_u32(&me, b"BlockIndex"), attr_str(&me, b"Text"))
+                                    {
+                                        if let Some(ContentBlock::Paragraph(p)) =
+                                            doc.blocks.get_mut(bi as usize)
+                                        {
+                                            p.alternates.push(txt);
+                                            if let Some(act) = attr_u32(&me, b"Active") {
+                                                p.active_alternate = act as usize;
+                                            }
+                                        }
+                                    }
+                                }
+                                b"BeatLink" => {
+                                    if let (Some(from_id), Some(to_id)) =
+                                        (attr_str(&me, b"From"), attr_str(&me, b"To"))
+                                    {
+                                        doc.beat_connections.push(BeatConnection {
+                                            id: attr_str(&me, b"ID")
+                                                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+                                            from_id,
+                                            to_id,
+                                            label: attr_str(&me, b"Label").unwrap_or_default(),
+                                        });
+                                    }
+                                }
+                                b"BeatBoardConfig" => {
+                                    if let Some(tpl) = attr_str(&me, b"Template") {
+                                        doc.beat_board_template = tpl;
+                                    }
+                                }
+                                _ => {}
+                            },
+                            Event::End(end) if end.name().as_ref() == b"ScreenplayMeta" => break,
+                            Event::Eof => break,
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {
+                    // Lossless preservation of unknown top-level FDX sections (BeatBoard, TagData, Cast, etc.)
+                    let raw = capture_raw_element(&mut reader, &e)?;
+                    doc.preserved_xml_sections.push(raw);
+                }
+            },
+            Event::Empty(e) => {
+                if e.name().as_ref() == b"LockedPages" {
+                    doc.locked_pages.pages_locked =
+                        attr_bool_yes(&e, b"Locked").unwrap_or(true);
+                    doc.locked_pages.scenes_locked =
+                        attr_bool_yes(&e, b"ScenesLocked").unwrap_or(false);
+                }
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+
+    if !parsed_settings.is_empty() {
+        // Merge parsed settings onto defaults so missing standard elements stay defined
+        let mut merged = Document::default_fd13_element_settings();
+        for ps in parsed_settings {
+            if let Some(slot) = merged
+                .iter_mut()
+                .find(|m| m.element_type == ps.element_type)
+            {
+                *slot = ps;
+            } else {
+                merged.push(ps);
+            }
+        }
+        doc.element_settings = merged;
+    }
+
+    if doc.blocks.is_empty() {
+        doc.blocks
+            .push(ContentBlock::Paragraph(Paragraph::new(ElementType::SceneHeading, "")));
+    }
+
+    // Only keep `pages_locked = true` if explicit page-lock anchors actually exist on paragraphs
+    let has_page_anchors = doc.blocks.iter().any(|b| match b {
+        ContentBlock::Paragraph(p) => p.locked_page_break.is_some(),
+        _ => false,
+    });
+    if !has_page_anchors {
+        doc.locked_pages.pages_locked = false;
+    }
+
+    doc.refresh_smart_type();
+    Ok(doc)
+}
+
+fn parse_content(
+    reader: &mut Reader<&[u8]>,
+    blocks: &mut Vec<ContentBlock>,
+) -> Result<(), FdxError> {
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match reader.read_event_into(&mut buf)? {
+            Event::Start(e) => match e.name().as_ref() {
+                b"Paragraph" => {
+                    // Check if a Paragraph wraps a `<DualDialogue>` inside it (FDX 1-5 convention!)
+                    let mut p = parse_paragraph_or_dual(reader, &e)?;
+                    blocks.append(&mut p);
+                }
+                b"DualDialogue" => {
+                    let dd = parse_dual_dialogue(reader)?;
+                    blocks.push(ContentBlock::DualDialogue(dd));
+                }
+                _ => {}
+            },
+            Event::End(e) if e.name().as_ref() == b"Content" => break,
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// In Final Draft XML, DualDialogue can appear EITHER directly under `<Content>`
+/// OR wrapped inside `<Paragraph><DualDialogue>...</DualDialogue></Paragraph>`.
+fn parse_paragraph_or_dual(
+    reader: &mut Reader<&[u8]>,
+    start: &BytesStart<'_>,
+) -> Result<Vec<ContentBlock>, FdxError> {
+    let ptype = attr_str(start, b"Type")
+        .map(|s| ElementType::from_fdx_name(&s))
+        .unwrap_or(ElementType::Action);
+    let mut para = Paragraph::new(ptype, "");
+    para.runs.clear();
+    para.starts_new_page = attr_bool_yes(start, b"StartsNewPage").unwrap_or(false);
+    para.alignment_override = attr_str(start, b"Alignment").map(|s| Alignment::from_fdx(&s));
+    para.revision_id = attr_u32(start, b"RevisionID");
+    if let Some(num) = attr_str(start, b"Number") {
+        let mut sp = para.scene_properties.unwrap_or_default();
+        sp.number = Some(num);
+        para.scene_properties = Some(sp);
+    }
+    if let Some(page) = attr_str(start, b"LockedPage") {
+        para.locked_page_break = Some(page);
+    }
+
+    let mut out: Vec<ContentBlock> = Vec::new();
+    let mut buf = Vec::new();
+    let mut current_run: Option<TextRun> = None;
+    let mut in_script_note = false;
+    let mut current_note_text = String::new();
+    let mut current_note_author = String::new();
+    let mut current_note_color = "#FFE680".to_string();
+    let mut had_dual = false;
+
+    loop {
+        buf.clear();
+        match reader.read_event_into(&mut buf)? {
+            Event::Start(e) => match e.name().as_ref() {
+                b"DualDialogue" => {
+                    had_dual = true;
+                    let dd = parse_dual_dialogue(reader)?;
+                    out.push(ContentBlock::DualDialogue(dd));
+                }
+                b"Text" => {
+                    let style = attr_str(&e, b"Style")
+                        .map(|s| TextStyle::from_fdx_style(&s))
+                        .unwrap_or_default();
+                    current_run = Some(TextRun {
+                        text: String::new(),
+                        style,
+                        font: attr_str(&e, b"Font"),
+                        size: attr_f64(&e, b"Size"),
+                        color: attr_str(&e, b"Color"),
+                        revision_id: attr_u32(&e, b"RevisionID"),
+                    });
+                }
+                b"SceneProperties" => {
+                    let mut sp = para.scene_properties.unwrap_or_default();
+                    if let Some(t) = attr_str(&e, b"Title") {
+                        sp.title = Some(t);
+                    }
+                    if let Some(l) = attr_str(&e, b"Length") {
+                        sp.length = Some(l);
+                    }
+                    if let Some(p) = attr_str(&e, b"Page") {
+                        sp.page = Some(p);
+                    }
+                    para.scene_properties = Some(sp);
+                }
+                b"ScriptNote" => {
+                    in_script_note = true;
+                    current_note_text.clear();
+                    current_note_author = attr_str(&e, b"Author").unwrap_or_default();
+                    current_note_color =
+                        attr_str(&e, b"Color").unwrap_or_else(|| "#FFE680".to_string());
+                }
+                _ => {}
+            },
+            Event::Empty(e) => match e.name().as_ref() {
+                b"SceneProperties" => {
+                    let mut sp = para.scene_properties.unwrap_or_default();
+                    if let Some(t) = attr_str(&e, b"Title") {
+                        sp.title = Some(t);
+                    }
+                    if let Some(l) = attr_str(&e, b"Length") {
+                        sp.length = Some(l);
+                    }
+                    if let Some(p) = attr_str(&e, b"Page") {
+                        sp.page = Some(p);
+                    }
+                    para.scene_properties = Some(sp);
+                }
+                b"Break" => {
+                    if let Some(run) = current_run.as_mut() {
+                        run.text.push('\n');
+                    } else {
+                        para.runs.push(TextRun::plain("\n"));
+                    }
+                }
+                b"Text" => {
+                    para.runs.push(TextRun::plain(""));
+                }
+                _ => {}
+            },
+            Event::Text(t) => {
+                let decoded = t.unescape()?.into_owned();
+                if in_script_note {
+                    current_note_text.push_str(&decoded);
+                } else if let Some(run) = current_run.as_mut() {
+                    run.text.push_str(&decoded);
+                }
+            }
+            Event::End(e) => match e.name().as_ref() {
+                b"Text" => {
+                    if let Some(run) = current_run.take() {
+                        para.runs.push(run);
+                    }
+                }
+                b"ScriptNote" => {
+                    in_script_note = false;
+                    para.notes.push(ScriptNote {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        author: current_note_author.clone(),
+                        text: current_note_text.trim().to_string(),
+                        color: current_note_color.clone(),
+                    });
+                }
+                b"Paragraph" => break,
+                _ => {}
+            },
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+
+    if !had_dual {
+        if para.runs.is_empty() {
+            para.runs.push(TextRun::plain(""));
+        }
+        out.push(ContentBlock::Paragraph(para));
+    } else {
+        // Real FD13 `.fdx` files can place trailing `<Text>` right after `</DualDialogue>` inside the same `<Paragraph>`!
+        let has_trailing_text = para.runs.iter().any(|r| !r.text.trim().is_empty());
+        if has_trailing_text {
+            if let Some(first_run) = para.runs.first_mut() {
+                first_run.text = first_run.text.trim_start().to_string();
+            }
+            out.push(ContentBlock::Paragraph(para));
+        }
+    }
+    Ok(out)
+}
+
+fn parse_element_settings(
+    reader: &mut Reader<&[u8]>,
+    start: &BytesStart<'_>,
+) -> Result<Option<ElementSetting>, FdxError> {
+    let Some(type_name) = attr_str(start, b"Type") else {
+        return Ok(None);
+    };
+    let element_type = ElementType::from_fdx_name(&type_name);
+    let mut setting = Document::default_fd13_element_settings()
+        .into_iter()
+        .find(|s| s.element_type == element_type)
+        .unwrap_or(ElementSetting {
+            element_type,
+            font: "Courier Final Draft".into(),
+            size_pt: 12.0,
+            style: TextStyle::default(),
+            alignment: Alignment::Left,
+            left_indent_in: 1.50,
+            right_indent_in: 7.50,
+            first_indent_in: 0.0,
+            space_before_pt: 12.0,
+            spacing: 1.0,
+            starts_new_page: false,
+        });
+
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match reader.read_event_into(&mut buf)? {
+            Event::Start(e) | Event::Empty(e) => match e.name().as_ref() {
+                b"FontSpec" => {
+                    if let Some(f) = attr_str(&e, b"Font") {
+                        setting.font = f;
+                    }
+                    if let Some(sz) = attr_f64(&e, b"Size") {
+                        setting.size_pt = sz;
+                    }
+                    if let Some(st) = attr_str(&e, b"Style") {
+                        setting.style = TextStyle::from_fdx_style(&st);
+                    }
+                }
+                b"ParagraphSpec" => {
+                    if let Some(a) = attr_str(&e, b"Alignment") {
+                        setting.alignment = Alignment::from_fdx(&a);
+                    }
+                    if let Some(v) = attr_f64(&e, b"LeftIndent") {
+                        setting.left_indent_in = v;
+                    }
+                    if let Some(v) = attr_f64(&e, b"RightIndent") {
+                        setting.right_indent_in = v;
+                    }
+                    if let Some(v) = attr_f64(&e, b"FirstIndent") {
+                        setting.first_indent_in = v;
+                    }
+                    if let Some(v) = attr_f64(&e, b"SpaceBefore") {
+                        setting.space_before_pt = v;
+                    }
+                    if let Some(v) = attr_f64(&e, b"Spacing") {
+                        setting.spacing = v;
+                    }
+                    if let Some(v) = attr_bool_yes(&e, b"StartsNewPage") {
+                        setting.starts_new_page = v;
+                    }
+                }
+                _ => {}
+            },
+            Event::End(e) if e.name().as_ref() == b"ElementSettings" => break,
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    Ok(Some(setting))
+}
+
+fn parse_page_layout(
+    reader: &mut Reader<&[u8]>,
+    start: &BytesStart<'_>,
+    layout: &mut PageLayout,
+) -> Result<(), FdxError> {
+    // FDX stores PageLayout margins in 72nds of an inch (points)
+    if let Some(v) = attr_f64(start, b"TopMargin") {
+        layout.top_margin_in = v / 72.0;
+    }
+    if let Some(v) = attr_f64(start, b"BottomMargin") {
+        layout.bottom_margin_in = v / 72.0;
+    }
+    if let Some(v) = attr_f64(start, b"HeaderMargin") {
+        layout.header_margin_in = v / 72.0;
+    }
+    if let Some(v) = attr_f64(start, b"FooterMargin") {
+        layout.footer_margin_in = v / 72.0;
+    }
+    if let Some(v) = attr_bool_yes(start, b"BreakDialogueAndActionAtSentences") {
+        layout.break_dialogue_and_action_at_sentences = v;
+    }
+    if let Some(mode) = attr_str(start, b"LineSpacing") {
+        layout.line_spacing_mode = LineSpacingMode::from_fdx(&mode);
+    }
+
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match reader.read_event_into(&mut buf)? {
+            Event::Start(e) | Event::Empty(e) => {
+                if e.name().as_ref() == b"PageSize" {
+                    if let Some(w) = attr_f64(&e, b"Width") {
+                        layout.page_width_in = w;
+                    }
+                    if let Some(h) = attr_f64(&e, b"Height") {
+                        layout.page_height_in = h;
+                    }
+                    if (layout.page_width_in - 8.5).abs() < 0.05
+                        && (layout.page_height_in - 11.0).abs() < 0.05
+                    {
+                        layout.preset = PaperSizePreset::UsLetter;
+                    } else if (layout.page_width_in - 8.27).abs() < 0.08
+                        && (layout.page_height_in - 11.69).abs() < 0.08
+                    {
+                        layout.preset = PaperSizePreset::A4;
+                    } else {
+                        layout.preset = PaperSizePreset::Custom;
+                    }
+                }
+            }
+            Event::End(e) if e.name().as_ref() == b"PageLayout" => break,
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn parse_mores_and_continueds(
+    reader: &mut Reader<&[u8]>,
+    mc: &mut MoresAndContinueds,
+) -> Result<(), FdxError> {
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match reader.read_event_into(&mut buf)? {
+            Event::Start(e) | Event::Empty(e) => match e.name().as_ref() {
+                b"DialogueBreaks" => {
+                    if let Some(v) = attr_bool_yes(&e, b"TopOfNext") {
+                        mc.dialogue_breaks_top = v;
+                    }
+                    if let Some(v) = attr_bool_yes(&e, b"BottomOfPage") {
+                        mc.dialogue_breaks_bottom = v;
+                    }
+                    if let Some(v) = attr_bool_yes(&e, b"AutomaticCharacterContinueds") {
+                        mc.automatic_character_continueds = v;
+                    }
+                    if let Some(s) = attr_str(&e, b"DialogueTop") {
+                        mc.dialogue_top_text = s;
+                    }
+                    if let Some(s) = attr_str(&e, b"DialogueBottom") {
+                        mc.dialogue_bottom_text = s;
+                    }
+                    if let Some(s) = attr_str(&e, b"DialogueCont") {
+                        mc.character_continued_text = s;
+                    }
+                }
+                b"SceneBreaks" => {
+                    if let Some(v) = attr_bool_yes(&e, b"SceneTopOfNext") {
+                        mc.scene_breaks_top = v;
+                    }
+                    if let Some(v) = attr_bool_yes(&e, b"SceneBottomOfPage") {
+                        mc.scene_breaks_bottom = v;
+                    }
+                    if let Some(v) = attr_bool_yes(&e, b"ContinuedNumber") {
+                        mc.scene_continued_number = v;
+                    }
+                    if let Some(s) = attr_str(&e, b"SceneTop") {
+                        mc.scene_top_text = s;
+                    }
+                    if let Some(s) = attr_str(&e, b"SceneBottom") {
+                        mc.scene_bottom_text = s;
+                    }
+                }
+                _ => {}
+            },
+            Event::End(e) if e.name().as_ref() == b"MoresAndContinueds" => break,
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn parse_header_and_footer(
+    reader: &mut Reader<&[u8]>,
+    start: &BytesStart<'_>,
+    hf: &mut HeaderAndFooter,
+) -> Result<(), FdxError> {
+    if let Some(v) = attr_bool_yes(start, b"HeaderVisible") {
+        hf.header_visible = v;
+    }
+    if let Some(v) = attr_bool_yes(start, b"HeaderFirstPage") {
+        hf.header_first_page = v;
+    }
+    if let Some(v) = attr_bool_yes(start, b"FooterVisible") {
+        hf.footer_visible = v;
+    }
+    if let Some(v) = attr_bool_yes(start, b"FooterFirstPage") {
+        hf.footer_first_page = v;
+    }
+    if let Some(v) = attr_u32(start, b"StartingPage") {
+        hf.starting_page = v;
+    }
+
+    let mut in_header = false;
+    let mut in_footer = false;
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match reader.read_event_into(&mut buf)? {
+            Event::Start(e) => match e.name().as_ref() {
+                b"Header" => in_header = true,
+                b"Footer" => in_footer = true,
+                _ => {}
+            },
+            Event::Empty(e) => {
+                if e.name().as_ref() == b"DynamicLabel" {
+                    let ty = attr_str(&e, b"Type").unwrap_or_default();
+                    match ty.as_str() {
+                        "Page #" => {
+                            if in_header {
+                                hf.show_page_number = true;
+                            } else if in_footer {
+                                hf.footer_text.push_str("{PAGE}");
+                            }
+                        }
+                        "Active Revision" => {
+                            let target = if in_footer {
+                                &mut hf.footer_text
+                            } else {
+                                &mut hf.header_left_text
+                            };
+                            if !target.is_empty() && !target.ends_with(' ') {
+                                target.push(' ');
+                            }
+                            target.push_str("{REVISION}");
+                        }
+                        "Last Revised" | "Date" => {
+                            let target = if in_footer {
+                                &mut hf.footer_text
+                            } else {
+                                &mut hf.header_left_text
+                            };
+                            if !target.is_empty() && !target.ends_with(' ') {
+                                target.push(' ');
+                            }
+                            target.push_str("{DATE}");
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Event::Text(t) => {
+                let s = t.unescape()?.into_owned();
+                let trimmed = s.trim();
+                if !trimmed.is_empty() && trimmed != "." {
+                    if in_header {
+                        if !hf.header_left_text.is_empty() {
+                            hf.header_left_text.push(' ');
+                        }
+                        hf.header_left_text.push_str(trimmed);
+                    } else if in_footer {
+                        if !hf.footer_text.is_empty() {
+                            hf.footer_text.push(' ');
+                        }
+                        hf.footer_text.push_str(trimmed);
+                    }
+                }
+            }
+            Event::End(e) => match e.name().as_ref() {
+                b"Header" => in_header = false,
+                b"Footer" => in_footer = false,
+                b"HeaderAndFooter" => break,
+                _ => {}
+            },
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn parse_title_page(reader: &mut Reader<&[u8]>, tp: &mut TitlePage) -> Result<(), FdxError> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut buf = Vec::new();
+    let mut in_text = false;
+    let mut current_line = String::new();
+
+    loop {
+        buf.clear();
+        match reader.read_event_into(&mut buf)? {
+            Event::Start(e) => match e.name().as_ref() {
+                b"Text" => in_text = true,
+                b"Paragraph" => current_line.clear(),
+                _ => {}
+            },
+            Event::Text(t) if in_text => {
+                current_line.push_str(&t.unescape()?);
+            }
+            Event::End(e) => match e.name().as_ref() {
+                b"Text" => in_text = false,
+                b"Paragraph" => {
+                    let trimmed = current_line.trim().to_string();
+                    if !trimmed.is_empty() {
+                        lines.push(trimmed);
+                    }
+                }
+                b"TitlePage" => break,
+                _ => {}
+            },
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+
+    if !lines.is_empty() {
+        tp.enabled = true;
+        tp.title = lines.first().cloned().unwrap_or_default();
+        if lines.len() >= 2 {
+            tp.credit = lines[1].clone();
+        }
+        if lines.len() >= 3 {
+            tp.author = lines[2].clone();
+        }
+        if lines.len() >= 4 {
+            tp.contact = lines[3..].join("\n");
+        }
+    }
+    Ok(())
+}
+
+fn parse_revisions(
+    reader: &mut Reader<&[u8]>,
+    start: &BytesStart<'_>,
+    rev: &mut RevisionConfig,
+) -> Result<(), FdxError> {
+    if let Some(a) = attr_bool_yes(start, b"ActiveSet") {
+        rev.active = a;
+    }
+    if let Some(id) = attr_u32(start, b"ActiveSet") {
+        rev.active_set_id = id;
+    }
+    let mut parsed_sets = Vec::new();
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match reader.read_event_into(&mut buf)? {
+            Event::Start(e) | Event::Empty(e) if e.name().as_ref() == b"Revision" => {
+                let id = attr_u32(&e, b"ID").unwrap_or((parsed_sets.len() + 1) as u32);
+                let name = attr_str(&e, b"Name").unwrap_or_else(|| format!("Rev. {}", id));
+                let mark = attr_str(&e, b"Mark").unwrap_or_else(|| "*".into());
+                let page_color = attr_str(&e, b"PageColor").unwrap_or_else(|| "#FFFFFF".into());
+                let color = attr_str(&e, b"Color").unwrap_or_else(|| "#000000".into());
+                parsed_sets.push(RevisionSet {
+                    id,
+                    name,
+                    color_hex: normalize_fdx_color(&color),
+                    page_color_hex: normalize_fdx_color(&page_color),
+                    mark,
+                    date: String::new(),
+                });
+            }
+            Event::End(e) if e.name().as_ref() == b"Revisions" => break,
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    if !parsed_sets.is_empty() {
+        rev.sets = parsed_sets;
+    }
+    Ok(())
+}
+
+/// FDX uses 16-bit per channel colors like `#FFFFFFFFFFFF`; convert to 8-bit `#RRGGBB`.
+fn normalize_fdx_color(c: &str) -> String {
+    let s = c.trim();
+    if s.len() == 13 && s.starts_with('#') {
+        format!("#{}{}{}", &s[1..3], &s[5..7], &s[9..11])
+    } else if s.len() == 7 && s.starts_with('#') {
+        s.to_string()
+    } else {
+        "#FFFFFF".to_string()
+    }
+}
+
+fn to_fdx_color(c: &str) -> String {
+    let s = c.trim();
+    if s.len() == 7 && s.starts_with('#') {
+        format!(
+            "#{0}{0}{1}{1}{2}{2}",
+            &s[1..3],
+            &s[3..5],
+            &s[5..7]
+        )
+    } else if s.len() == 13 && s.starts_with('#') {
+        s.to_string()
+    } else {
+        "#000000000000".to_string()
+    }
+}
+
+fn parse_smart_type(
+    reader: &mut Reader<&[u8]>,
+    st: &mut SmartTypeLists,
+) -> Result<(), FdxError> {
+    let mut section = String::new();
+    let mut in_item = false;
+    let mut current = String::new();
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match reader.read_event_into(&mut buf)? {
+            Event::Start(e) => match e.name().as_ref() {
+                b"Characters" | b"Extensions" | b"SceneIntros" | b"Locations" | b"TimesOfDay"
+                | b"Transitions" => {
+                    section = String::from_utf8_lossy(e.name().as_ref()).into_owned();
+                }
+                b"Character" | b"Extension" | b"SceneIntro" | b"Location" | b"TimeOfDay"
+                | b"Transition" => {
+                    in_item = true;
+                    current.clear();
+                }
+                _ => {}
+            },
+            Event::Text(t) if in_item => {
+                current.push_str(&t.unescape()?);
+            }
+            Event::End(e) => match e.name().as_ref() {
+                b"Character" | b"Extension" | b"SceneIntro" | b"Location" | b"TimeOfDay"
+                | b"Transition" => {
+                    in_item = false;
+                    let val = current.trim().to_string();
+                    if !val.is_empty() {
+                        let target = match section.as_str() {
+                            "Characters" => Some(&mut st.characters),
+                            "Extensions" => Some(&mut st.extensions),
+                            "SceneIntros" => Some(&mut st.scene_intros),
+                            "Locations" => Some(&mut st.locations),
+                            "TimesOfDay" => Some(&mut st.times_of_day),
+                            "Transitions" => Some(&mut st.transitions),
+                            _ => None,
+                        };
+                        if let Some(list) = target {
+                            if !list.contains(&val) {
+                                list.push(val);
+                            }
+                        }
+                    }
+                }
+                b"SmartType" => break,
+                _ => {}
+            },
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Serialize a `Document` into standard Final Draft 13 `.fdx` XML.
+pub fn serialize_fdx(doc: &Document) -> Result<String, FdxError> {
+    let mut writer = Writer::new_with_indent(Cursor::new(Vec::new()), b' ', 2);
+    writer.write_event(Event::Decl(BytesDecl::new("1.0", Some("UTF-8"), Some("no"))))?;
+
+    let mut root = BytesStart::new("FinalDraft");
+    root.push_attribute(("DocumentType", doc.document_type.as_str()));
+    root.push_attribute(("Template", "No"));
+    root.push_attribute(("Version", doc.fdx_version.as_str()));
+    writer.write_event(Event::Start(root))?;
+
+    // <Content>
+    writer.write_event(Event::Start(BytesStart::new("Content")))?;
+    for block in &doc.blocks {
+        match block {
+            ContentBlock::Paragraph(p) => write_paragraph(&mut writer, doc, p)?,
+            ContentBlock::DualDialogue(dd) => {
+                writer.write_event(Event::Start(BytesStart::new("Paragraph")))?;
+                writer.write_event(Event::Start(BytesStart::new("DualDialogue")))?;
+                for p in &dd.left {
+                    write_paragraph(&mut writer, doc, p)?;
+                }
+                for p in &dd.right {
+                    write_paragraph(&mut writer, doc, p)?;
+                }
+                writer.write_event(Event::End(BytesEnd::new("DualDialogue")))?;
+                writer.write_event(Event::End(BytesEnd::new("Paragraph")))?;
+            }
+        }
+    }
+    writer.write_event(Event::End(BytesEnd::new("Content")))?;
+
+    // <ElementSettings>
+    for es in &doc.element_settings {
+        let mut el = BytesStart::new("ElementSettings");
+        el.push_attribute(("Type", es.element_type.to_fdx_name()));
+        writer.write_event(Event::Start(el))?;
+
+        let mut fs = BytesStart::new("FontSpec");
+        fs.push_attribute(("AdornmentStyle", "0"));
+        fs.push_attribute(("Background", "#FFFFFFFFFFFF"));
+        fs.push_attribute(("Color", "#000000000000"));
+        fs.push_attribute(("Font", es.font.as_str()));
+        fs.push_attribute(("RevisionID", "0"));
+        let sz = format!("{}", es.size_pt as i32);
+        fs.push_attribute(("Size", sz.as_str()));
+        let st = es.style.to_fdx_style();
+        fs.push_attribute(("Style", st.as_str()));
+        writer.write_event(Event::Empty(fs))?;
+
+        let mut ps = BytesStart::new("ParagraphSpec");
+        ps.push_attribute(("Alignment", es.alignment.to_fdx()));
+        let fi = format!("{:.2}", es.first_indent_in);
+        let li = format!("{:.2}", es.left_indent_in);
+        let ri = format!("{:.2}", es.right_indent_in);
+        let sb = format!("{}", es.space_before_pt as i32);
+        let sp = format!("{}", es.spacing);
+        ps.push_attribute(("FirstIndent", fi.as_str()));
+        ps.push_attribute(("Leading", "Regular"));
+        ps.push_attribute(("LeftIndent", li.as_str()));
+        ps.push_attribute(("RightIndent", ri.as_str()));
+        ps.push_attribute(("SpaceBefore", sb.as_str()));
+        ps.push_attribute(("Spacing", sp.as_str()));
+        ps.push_attribute(("StartsNewPage", if es.starts_new_page { "Yes" } else { "No" }));
+        writer.write_event(Event::Empty(ps))?;
+
+        writer.write_event(Event::End(BytesEnd::new("ElementSettings")))?;
+    }
+
+    // <PageLayout>
+    let mut pl = BytesStart::new("PageLayout");
+    pl.push_attribute(("BackgroundColor", "#FFFFFFFFFFFF"));
+    let bm = format!("{}", (doc.page_layout.bottom_margin_in * 72.0).round() as i32);
+    let tm = format!("{}", (doc.page_layout.top_margin_in * 72.0).round() as i32);
+    let hm = format!("{}", (doc.page_layout.header_margin_in * 72.0).round() as i32);
+    let fm = format!("{}", (doc.page_layout.footer_margin_in * 72.0).round() as i32);
+    pl.push_attribute(("BottomMargin", bm.as_str()));
+    pl.push_attribute((
+        "BreakDialogueAndActionAtSentences",
+        if doc.page_layout.break_dialogue_and_action_at_sentences {
+            "Yes"
+        } else {
+            "No"
+        },
+    ));
+    pl.push_attribute(("DocumentLeading", "Normal"));
+    pl.push_attribute(("FooterMargin", fm.as_str()));
+    pl.push_attribute(("ForegroundColor", "#000000000000"));
+    pl.push_attribute(("HeaderMargin", hm.as_str()));
+    pl.push_attribute(("LineSpacing", doc.page_layout.line_spacing_mode.to_fdx()));
+    pl.push_attribute(("TopMargin", tm.as_str()));
+    writer.write_event(Event::Start(pl))?;
+
+    let mut psz = BytesStart::new("PageSize");
+    let pw = format!("{:.2}", doc.page_layout.page_width_in);
+    let ph = format!("{:.2}", doc.page_layout.page_height_in);
+    psz.push_attribute(("Height", ph.as_str()));
+    psz.push_attribute(("Width", pw.as_str()));
+    writer.write_event(Event::Empty(psz))?;
+    writer.write_event(Event::End(BytesEnd::new("PageLayout")))?;
+
+    // <HeaderAndFooter>
+    let mut hf = BytesStart::new("HeaderAndFooter");
+    hf.push_attribute((
+        "FooterFirstPage",
+        if doc.header_and_footer.footer_first_page { "Yes" } else { "No" },
+    ));
+    hf.push_attribute((
+        "FooterVisible",
+        if doc.header_and_footer.footer_visible { "Yes" } else { "No" },
+    ));
+    hf.push_attribute((
+        "HeaderFirstPage",
+        if doc.header_and_footer.header_first_page { "Yes" } else { "No" },
+    ));
+    hf.push_attribute((
+        "HeaderVisible",
+        if doc.header_and_footer.header_visible { "Yes" } else { "No" },
+    ));
+    let spg = doc.header_and_footer.starting_page.to_string();
+    hf.push_attribute(("StartingPage", spg.as_str()));
+    writer.write_event(Event::Start(hf))?;
+
+    writer.write_event(Event::Start(BytesStart::new("Header")))?;
+    let mut hp = BytesStart::new("Paragraph");
+    hp.push_attribute(("Alignment", "Right"));
+    writer.write_event(Event::Start(hp))?;
+    if !doc.header_and_footer.header_left_text.is_empty() {
+        write_hf_template_with_dynamic_labels(
+            &mut writer,
+            &format!("{}    ", doc.header_and_footer.header_left_text),
+        )?;
+    }
+    if !doc.header_and_footer.header_center_text.is_empty() {
+        write_hf_template_with_dynamic_labels(
+            &mut writer,
+            &format!("{}    ", doc.header_and_footer.header_center_text),
+        )?;
+    }
+    if !doc.header_and_footer.header_right_text.is_empty() {
+        write_hf_template_with_dynamic_labels(&mut writer, &doc.header_and_footer.header_right_text)?;
+    } else if doc.header_and_footer.show_page_number {
+        let mut dl = BytesStart::new("DynamicLabel");
+        dl.push_attribute(("Type", "Page #"));
+        writer.write_event(Event::Empty(dl))?;
+        writer.write_event(Event::Start(BytesStart::new("Text")))?;
+        writer.write_event(Event::Text(BytesText::new(".")))?;
+        writer.write_event(Event::End(BytesEnd::new("Text")))?;
+    }
+    writer.write_event(Event::End(BytesEnd::new("Paragraph")))?;
+    writer.write_event(Event::End(BytesEnd::new("Header")))?;
+
+    writer.write_event(Event::Start(BytesStart::new("Footer")))?;
+    if !doc.header_and_footer.footer_text.is_empty() {
+        writer.write_event(Event::Start(BytesStart::new("Paragraph")))?;
+        write_hf_template_with_dynamic_labels(&mut writer, &doc.header_and_footer.footer_text)?;
+        writer.write_event(Event::End(BytesEnd::new("Paragraph")))?;
+    }
+    writer.write_event(Event::End(BytesEnd::new("Footer")))?;
+    writer.write_event(Event::End(BytesEnd::new("HeaderAndFooter")))?;
+
+    // <MoresAndContinueds>
+    writer.write_event(Event::Start(BytesStart::new("MoresAndContinueds")))?;
+    let mut db = BytesStart::new("DialogueBreaks");
+    db.push_attribute((
+        "AutomaticCharacterContinueds",
+        if doc.mores_and_continueds.automatic_character_continueds { "Yes" } else { "No" },
+    ));
+    db.push_attribute((
+        "BottomOfPage",
+        if doc.mores_and_continueds.dialogue_breaks_bottom { "Yes" } else { "No" },
+    ));
+    db.push_attribute(("DialogueBottom", doc.mores_and_continueds.dialogue_bottom_text.as_str()));
+    db.push_attribute(("DialogueCont", doc.mores_and_continueds.character_continued_text.as_str()));
+    db.push_attribute(("DialogueTop", doc.mores_and_continueds.dialogue_top_text.as_str()));
+    db.push_attribute((
+        "TopOfNext",
+        if doc.mores_and_continueds.dialogue_breaks_top { "Yes" } else { "No" },
+    ));
+    writer.write_event(Event::Empty(db))?;
+
+    let mut sb = BytesStart::new("SceneBreaks");
+    sb.push_attribute((
+        "ContinuedNumber",
+        if doc.mores_and_continueds.scene_continued_number { "Yes" } else { "No" },
+    ));
+    sb.push_attribute(("SceneBottom", doc.mores_and_continueds.scene_bottom_text.as_str()));
+    sb.push_attribute((
+        "SceneBottomOfPage",
+        if doc.mores_and_continueds.scene_breaks_bottom { "Yes" } else { "No" },
+    ));
+    sb.push_attribute(("SceneTop", doc.mores_and_continueds.scene_top_text.as_str()));
+    sb.push_attribute((
+        "SceneTopOfNext",
+        if doc.mores_and_continueds.scene_breaks_top { "Yes" } else { "No" },
+    ));
+    writer.write_event(Event::Empty(sb))?;
+    writer.write_event(Event::End(BytesEnd::new("MoresAndContinueds")))?;
+
+    // <TitlePage>
+    if doc.title_page.enabled {
+        writer.write_event(Event::Start(BytesStart::new("TitlePage")))?;
+        writer.write_event(Event::Start(BytesStart::new("Content")))?;
+        for line in [
+            &doc.title_page.title,
+            &doc.title_page.credit,
+            &doc.title_page.author,
+            &doc.title_page.source,
+            &doc.title_page.draft_date,
+            &doc.title_page.contact,
+            &doc.title_page.copyright,
+        ] {
+            if !line.trim().is_empty() {
+                let mut p = BytesStart::new("Paragraph");
+                p.push_attribute(("Alignment", "Center"));
+                writer.write_event(Event::Start(p))?;
+                writer.write_event(Event::Start(BytesStart::new("Text")))?;
+                writer.write_event(Event::Text(BytesText::new(line)))?;
+                writer.write_event(Event::End(BytesEnd::new("Text")))?;
+                writer.write_event(Event::End(BytesEnd::new("Paragraph")))?;
+            }
+        }
+        writer.write_event(Event::End(BytesEnd::new("Content")))?;
+        writer.write_event(Event::End(BytesEnd::new("TitlePage")))?;
+    }
+
+    // <Revisions>
+    let mut revs = BytesStart::new("Revisions");
+    let active_id = doc.revisions.active_set_id.to_string();
+    revs.push_attribute(("ActiveSet", active_id.as_str()));
+    revs.push_attribute(("Location", "7.75"));
+    revs.push_attribute(("RevisionMode", if doc.revisions.active { "Yes" } else { "No" }));
+    writer.write_event(Event::Start(revs))?;
+    for set in &doc.revisions.sets {
+        let mut r = BytesStart::new("Revision");
+        let id = set.id.to_string();
+        let col = to_fdx_color(&set.color_hex);
+        let pcol = to_fdx_color(&set.page_color_hex);
+        r.push_attribute(("Color", col.as_str()));
+        r.push_attribute(("FullRevision", "No"));
+        r.push_attribute(("ID", id.as_str()));
+        r.push_attribute(("Mark", set.mark.as_str()));
+        r.push_attribute(("Name", set.name.as_str()));
+        r.push_attribute(("PageColor", pcol.as_str()));
+        writer.write_event(Event::Empty(r))?;
+    }
+    writer.write_event(Event::End(BytesEnd::new("Revisions")))?;
+
+    // <SmartType>
+    writer.write_event(Event::Start(BytesStart::new("SmartType")))?;
+    write_smart_list(&mut writer, "Characters", "Character", &doc.smart_type.characters)?;
+    write_smart_list(&mut writer, "Extensions", "Extension", &doc.smart_type.extensions)?;
+    write_smart_list(&mut writer, "SceneIntros", "SceneIntro", &doc.smart_type.scene_intros)?;
+    write_smart_list(&mut writer, "Locations", "Location", &doc.smart_type.locations)?;
+    write_smart_list(&mut writer, "TimesOfDay", "TimeOfDay", &doc.smart_type.times_of_day)?;
+    write_smart_list(&mut writer, "Transitions", "Transition", &doc.smart_type.transitions)?;
+    writer.write_event(Event::End(BytesEnd::new("SmartType")))?;
+
+    // Persist Screenplay metadata cleanly as native XML (ignored safely by FD13)
+    let has_para_meta = doc.blocks.iter().any(|b| match b {
+        ContentBlock::Paragraph(p) => {
+            !p.alternates.is_empty()
+                || p.scene_properties
+                    .as_ref()
+                    .and_then(|sp| sp.color.as_ref())
+                    .is_some()
+        }
+        _ => false,
+    });
+    if !doc.beats.is_empty()
+        || !doc.beat_connections.is_empty()
+        || (!doc.beat_board_template.is_empty() && doc.beat_board_template != "free")
+        || !doc.character_highlights.is_empty()
+        || !doc.outline_groups.is_empty()
+        || !doc.bookmarks.is_empty()
+        || !doc.tags.is_empty()
+        || has_para_meta
+    {
+        writer.write_event(Event::Start(BytesStart::new("ScreenplayMeta")))?;
+        if !doc.beat_board_template.is_empty() && doc.beat_board_template != "free" {
+            let mut bc = BytesStart::new("BeatBoardConfig");
+            bc.push_attribute(("Template", doc.beat_board_template.as_str()));
+            writer.write_event(Event::Empty(bc))?;
+        }
+        for b in &doc.beats {
+            let mut be = BytesStart::new("Beat");
+            be.push_attribute(("ID", b.id.as_str()));
+            be.push_attribute(("Title", b.title.as_str()));
+            be.push_attribute(("Body", b.body.as_str()));
+            be.push_attribute(("Color", b.color.as_str()));
+            let xs = format!("{:.1}", b.x);
+            let ys = format!("{:.1}", b.y);
+            let ws = format!("{:.1}", b.width);
+            be.push_attribute(("X", xs.as_str()));
+            be.push_attribute(("Y", ys.as_str()));
+            be.push_attribute(("Width", ws.as_str()));
+            if let Some(si) = b.linked_scene_index {
+                let sis = si.to_string();
+                be.push_attribute(("SceneIndex", sis.as_str()));
+            }
+            writer.write_event(Event::Empty(be))?;
+        }
+        for lnk in &doc.beat_connections {
+            let mut le = BytesStart::new("BeatLink");
+            le.push_attribute(("ID", lnk.id.as_str()));
+            le.push_attribute(("From", lnk.from_id.as_str()));
+            le.push_attribute(("To", lnk.to_id.as_str()));
+            if !lnk.label.is_empty() {
+                le.push_attribute(("Label", lnk.label.as_str()));
+            }
+            writer.write_event(Event::Empty(le))?;
+        }
+        for (ch, col) in &doc.character_highlights {
+            let mut he = BytesStart::new("Highlight");
+            he.push_attribute(("Character", ch.as_str()));
+            he.push_attribute(("Color", col.as_str()));
+            writer.write_event(Event::Empty(he))?;
+        }
+        for og in &doc.outline_groups {
+            let mut e = BytesStart::new("OutlineGroup");
+            e.push_attribute(("ID", og.id.as_str()));
+            e.push_attribute(("Kind", og.kind.as_str()));
+            e.push_attribute(("Title", og.title.as_str()));
+            e.push_attribute(("Color", og.color.as_str()));
+            let resolved = doc.resolve_block_index(og.paragraph_id.as_deref(), og.start_block_index);
+            let sb = resolved.to_string();
+            e.push_attribute(("StartBlock", sb.as_str()));
+            e.push_attribute(("Collapsed", if og.collapsed { "Yes" } else { "No" }));
+            writer.write_event(Event::Empty(e))?;
+        }
+        for bm in &doc.bookmarks {
+            let mut e = BytesStart::new("Bookmark");
+            e.push_attribute(("ID", bm.id.as_str()));
+            e.push_attribute(("Label", bm.label.as_str()));
+            let resolved = doc.resolve_block_index(bm.paragraph_id.as_deref(), bm.block_index);
+            let bi = resolved.to_string();
+            e.push_attribute(("BlockIndex", bi.as_str()));
+            e.push_attribute(("Color", bm.color.as_str()));
+            writer.write_event(Event::Empty(e))?;
+        }
+        for tg in &doc.tags {
+            let mut e = BytesStart::new("Tag");
+            e.push_attribute(("ID", tg.id.as_str()));
+            let resolved = doc.resolve_block_index(tg.paragraph_id.as_deref(), tg.block_index);
+            let bi = resolved.to_string();
+            e.push_attribute(("BlockIndex", bi.as_str()));
+            e.push_attribute(("Text", tg.text.as_str()));
+            e.push_attribute(("Category", tg.category.as_str()));
+            writer.write_event(Event::Empty(e))?;
+        }
+        for (bi, blk) in doc.blocks.iter().enumerate() {
+            if let ContentBlock::Paragraph(p) = blk {
+                let bi_s = bi.to_string();
+                if let Some(col) = p.scene_properties.as_ref().and_then(|sp| sp.color.as_ref()) {
+                    let mut e = BytesStart::new("SceneColor");
+                    e.push_attribute(("BlockIndex", bi_s.as_str()));
+                    e.push_attribute(("Color", col.as_str()));
+                    writer.write_event(Event::Empty(e))?;
+                }
+                if !p.alternates.is_empty() {
+                    let act_s = p.active_alternate.to_string();
+                    for alt in &p.alternates {
+                        let mut e = BytesStart::new("Alt");
+                        e.push_attribute(("BlockIndex", bi_s.as_str()));
+                        e.push_attribute(("Active", act_s.as_str()));
+                        e.push_attribute(("Text", alt.as_str()));
+                        writer.write_event(Event::Empty(e))?;
+                    }
+                }
+            }
+        }
+        writer.write_event(Event::End(BytesEnd::new("ScreenplayMeta")))?;
+    }
+
+    // Write raw preserved sections verbatim
+    let mut xml_bytes = writer.into_inner().into_inner();
+    if !doc.preserved_xml_sections.is_empty() {
+        for raw in &doc.preserved_xml_sections {
+            xml_bytes.extend_from_slice(b"\n  ");
+            xml_bytes.extend_from_slice(raw.as_bytes());
+        }
+    }
+    xml_bytes.extend_from_slice(b"\n</FinalDraft>\n");
+
+    Ok(String::from_utf8_lossy(&xml_bytes).into_owned())
+}
+
+fn write_smart_list(
+    writer: &mut Writer<Cursor<Vec<u8>>>,
+    group: &str,
+    item: &str,
+    values: &[String],
+) -> Result<(), FdxError> {
+    writer.write_event(Event::Start(BytesStart::new(group)))?;
+    for v in values {
+        writer.write_event(Event::Start(BytesStart::new(item)))?;
+        writer.write_event(Event::Text(BytesText::new(v)))?;
+        writer.write_event(Event::End(BytesEnd::new(item)))?;
+    }
+    writer.write_event(Event::End(BytesEnd::new(group)))?;
+    Ok(())
+}
+
+fn write_paragraph(
+    writer: &mut Writer<Cursor<Vec<u8>>>,
+    doc: &Document,
+    p: &Paragraph,
+) -> Result<(), FdxError> {
+    let setting = doc.setting_for(&p.element_type);
+    let mut el = BytesStart::new("Paragraph");
+    el.push_attribute(("Type", p.element_type.to_fdx_name()));
+    if p.starts_new_page {
+        el.push_attribute(("StartsNewPage", "Yes"));
+    }
+    if let Some(align) = p.alignment_override {
+        el.push_attribute(("Alignment", align.to_fdx()));
+    }
+    if let Some(rev) = p.revision_id {
+        let rev_s = rev.to_string();
+        el.push_attribute(("RevisionID", rev_s.as_str()));
+    }
+    if let Some(sp) = &p.scene_properties {
+        if let Some(num) = &sp.number {
+            el.push_attribute(("Number", num.as_str()));
+        }
+    }
+    if let Some(lp) = &p.locked_page_break {
+        el.push_attribute(("LockedPage", lp.as_str()));
+    }
+    writer.write_event(Event::Start(el))?;
+
+    if let Some(sp) = &p.scene_properties {
+        if sp.title.is_some() || sp.length.is_some() || sp.page.is_some() {
+            let mut sp_el = BytesStart::new("SceneProperties");
+            if let Some(l) = &sp.length {
+                sp_el.push_attribute(("Length", l.as_str()));
+            }
+            if let Some(pg) = &sp.page {
+                sp_el.push_attribute(("Page", pg.as_str()));
+            }
+            if let Some(t) = &sp.title {
+                sp_el.push_attribute(("Title", t.as_str()));
+            }
+            writer.write_event(Event::Empty(sp_el))?;
+        }
+    }
+
+    for run in &p.runs {
+        let mut t = BytesStart::new("Text");
+        let has_inline_style = run.style.bold
+            || run.style.italic
+            || run.style.underline
+            || run.style.strikethrough
+            || run.style.all_caps;
+        let has_override = has_inline_style
+            || run.font.is_some()
+            || run.size.is_some()
+            || run.color.is_some()
+            || run.revision_id.is_some();
+
+        if has_override {
+            // Final Draft 13 requires companion FontSpec attributes (AdornmentStyle, Background,
+            // Color, Font, RevisionID, Size, Style) on styled <Text> runs so inline Bold/Italic/Underline
+            // is never ignored or reset when opened in FD13.
+            let mut merged_style = run.style.clone();
+            merged_style.all_caps |= setting.style.all_caps;
+            let style_str = merged_style.to_fdx_style();
+            let font_name = run.font.as_deref().unwrap_or(setting.font.as_str());
+            let sz_s = format!("{}", run.size.unwrap_or(setting.size_pt).round() as i32);
+            let rev_s = run.revision_id.unwrap_or(0).to_string();
+            let col_s = run
+                .color
+                .as_deref()
+                .map(to_fdx_color)
+                .unwrap_or_else(|| "#000000000000".to_string());
+
+            t.push_attribute(("AdornmentStyle", "0"));
+            t.push_attribute(("Background", "#FFFFFFFFFFFF"));
+            t.push_attribute(("Color", col_s.as_str()));
+            t.push_attribute(("Font", font_name));
+            t.push_attribute(("RevisionID", rev_s.as_str()));
+            t.push_attribute(("Size", sz_s.as_str()));
+            t.push_attribute(("Style", style_str.as_str()));
+        }
+        writer.write_event(Event::Start(t))?;
+        writer.write_event(Event::Text(BytesText::new(&run.text)))?;
+        writer.write_event(Event::End(BytesEnd::new("Text")))?;
+    }
+
+    for note in &p.notes {
+        let mut n = BytesStart::new("ScriptNote");
+        if !note.author.is_empty() {
+            n.push_attribute(("Author", note.author.as_str()));
+        }
+        n.push_attribute(("Color", note.color.as_str()));
+        writer.write_event(Event::Start(n))?;
+        writer.write_event(Event::Start(BytesStart::new("Paragraph")))?;
+        writer.write_event(Event::Start(BytesStart::new("Text")))?;
+        writer.write_event(Event::Text(BytesText::new(&note.text)))?;
+        writer.write_event(Event::End(BytesEnd::new("Text")))?;
+        writer.write_event(Event::End(BytesEnd::new("Paragraph")))?;
+        writer.write_event(Event::End(BytesEnd::new("ScriptNote")))?;
+    }
+
+    writer.write_event(Event::End(BytesEnd::new("Paragraph")))?;
+    Ok(())
+}
+
+/// Emit a Header/Footer template string into FD13 XML, turning `{PAGE}`, `{REVISION}`, `{DATE}`
+/// into real `<DynamicLabel Type="..."/>` elements so Final Draft 13 renders them natively!
+fn write_hf_template_with_dynamic_labels<W: std::io::Write>(
+    writer: &mut Writer<W>,
+    template: &str,
+) -> Result<(), FdxError> {
+    let tokens = [
+        ("{PAGE}", "Page #"),
+        ("{REVISION}", "Active Revision"),
+        ("{DATE}", "Last Revised"),
+    ];
+    let mut rest = template;
+    while !rest.is_empty() {
+        let mut earliest: Option<(usize, &str, &str)> = None;
+        for &(tok, label_type) in &tokens {
+            if let Some(pos) = rest.find(tok) {
+                if earliest.map(|e| pos < e.0).unwrap_or(true) {
+                    earliest = Some((pos, tok, label_type));
+                }
+            }
+        }
+        match earliest {
+            Some((pos, tok, label_type)) => {
+                if pos > 0 {
+                    writer.write_event(Event::Start(BytesStart::new("Text")))?;
+                    writer.write_event(Event::Text(BytesText::new(&rest[..pos])))?;
+                    writer.write_event(Event::End(BytesEnd::new("Text")))?;
+                }
+                let mut dl = BytesStart::new("DynamicLabel");
+                dl.push_attribute(("Type", label_type));
+                writer.write_event(Event::Empty(dl))?;
+                rest = &rest[pos + tok.len()..];
+            }
+            None => {
+                writer.write_event(Event::Start(BytesStart::new("Text")))?;
+                writer.write_event(Event::Text(BytesText::new(rest)))?;
+                writer.write_event(Event::End(BytesEnd::new("Text")))?;
+                break;
+            }
+        }
+    }
+    Ok(())
+}

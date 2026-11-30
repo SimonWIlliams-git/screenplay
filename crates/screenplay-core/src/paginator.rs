@@ -1,0 +1,1787 @@
+use crate::metrics::*;
+use crate::model::*;
+use serde::{Deserialize, Serialize};
+
+/// Whether a laid-out visual line originates from user content or auto-generated continuation chrome.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LineKind {
+    Content,
+    DialogueMore,
+    DialogueContdHeader,
+    SceneContinuedBottom,
+    SceneContinuedTop,
+    DualDialogueLeft,
+    DualDialogueRight,
+}
+
+/// A single positioned line on a rendered screenplay page with exact typographic coordinates in points.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PositionedLine {
+    /// Original paragraph ID (empty for synthetic continuation headers/footers).
+    pub paragraph_id: String,
+    pub block_index: usize,
+    pub element_type: ElementType,
+    pub kind: LineKind,
+    pub text: String,
+    pub spans: Vec<WrappedSpan>,
+    /// 0-based line slot on this page (`0..max_lines_per_page`).
+    pub line_slot: usize,
+    /// Exact X coordinate from left edge of physical page in points (`72 pt = 1 in`).
+    pub x_pt: f64,
+    /// Exact Y coordinate from top edge of physical page in points (`72 pt = 1 in`).
+    pub y_pt: f64,
+    /// Max box width in points for alignment rendering.
+    pub width_pt: f64,
+    pub alignment: Alignment,
+    /// Optional scene number printed in left/right margins (only on first line of a Scene Heading).
+    pub scene_number: Option<String>,
+    /// Optional revision mark (`*`) printed in right margin.
+    pub revision_mark: Option<String>,
+    pub revision_id: Option<u32>,
+    /// Start UTF-16 offset within the source paragraph (for exact cross-paragraph drag selection).
+    #[serde(default)]
+    pub char_start: usize,
+    /// End UTF-16 offset within the source paragraph.
+    #[serde(default)]
+    pub char_end: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LayoutPage {
+    /// 1-based physical index in the laid-out stack.
+    pub index: usize,
+    /// Display page label (e.g. "1", "42", "42A").
+    pub label: String,
+    pub header_left: String,
+    #[serde(default)]
+    pub header_center: String,
+    pub header_right: String,
+    pub footer_text: String,
+    /// WGA page color hex (e.g. "#FFFFFF" for White, "#E6F1FF" for Blue revision page).
+    pub page_color_hex: String,
+    pub has_revisions: bool,
+    /// Revision set IDs present on this page (for single-color revision PDF export!).
+    #[serde(default)]
+    pub revision_ids: Vec<u32>,
+    pub lines: Vec<PositionedLine>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SceneLayoutSummary {
+    pub index: usize,
+    pub number: String,
+    pub heading: String,
+    pub paragraph_id: String,
+    pub block_index: usize,
+    pub start_page: String,
+    pub start_line: usize,
+    pub total_lines: usize,
+    /// Industry standard screenplay length in 1/8ths of a page (e.g. "3/8", "1 2/8").
+    pub length_eighths: String,
+    pub omitted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LayoutDocument {
+    pub page_width_pt: f64,
+    pub page_height_pt: f64,
+    pub top_margin_pt: f64,
+    pub bottom_margin_pt: f64,
+    pub header_margin_pt: f64,
+    pub footer_margin_pt: f64,
+    pub line_height_pt: f64,
+    pub char_width_pt: f64,
+    pub max_lines_per_page: usize,
+    pub pages: Vec<LayoutPage>,
+    pub scenes: Vec<SceneLayoutSummary>,
+    pub total_pages: usize,
+    pub estimated_minutes: f64,
+}
+
+/// Minimal incremental layout patch returned over IPC during live typing:
+/// instead of serializing 150+ pages (~600 KB JSON) on every keystroke, only the
+/// 1–2 pages that actually changed are transmitted (~3 KB JSON — 99% payload reduction!).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LayoutDelta {
+    pub total_pages: usize,
+    pub estimated_minutes: f64,
+    pub changed_pages: Vec<(usize, LayoutPage)>,
+    pub scenes: Option<Vec<SceneLayoutSummary>>,
+}
+
+/// Compute the minimal page-level diff between `prev` and `next`.
+pub fn diff_layout(prev: Option<&LayoutDocument>, next: &LayoutDocument) -> LayoutDelta {
+    let mut changed_pages: Vec<(usize, LayoutPage)> = Vec::new();
+    let scenes = match prev {
+        Some(p) => {
+            for (idx, np) in next.pages.iter().enumerate() {
+                if p.pages.get(idx) != Some(np) {
+                    changed_pages.push((idx, np.clone()));
+                }
+            }
+            if p.scenes != next.scenes {
+                Some(next.scenes.clone())
+            } else {
+                None
+            }
+        }
+        None => {
+            for (idx, np) in next.pages.iter().enumerate() {
+                changed_pages.push((idx, np.clone()));
+            }
+            Some(next.scenes.clone())
+        }
+    };
+
+    LayoutDelta {
+        total_pages: next.total_pages,
+        estimated_minutes: next.estimated_minutes,
+        changed_pages,
+        scenes,
+    }
+}
+
+/// Convert line count into industry-standard 1/8ths of a page string (e.g. `3/8`, `1 4/8`).
+pub fn format_eighths(lines: usize, lines_per_page: usize) -> String {
+    let lpp = lines_per_page.max(1) as f64;
+    let total_eighths = ((lines as f64 / lpp) * 8.0).round().max(1.0) as usize;
+    let whole = total_eighths / 8;
+    let rem = total_eighths % 8;
+    match (whole, rem) {
+        (0, r) => format!("{}/8", r.max(1)),
+        (w, 0) => format!("{}", w),
+        (w, r) => format!("{} {}/8", w, r),
+    }
+}
+
+/// Normalize character name for automatic `(CONT'D)` matching (strips extensions like `(V.O.)`, `(CONT'D)`).
+fn base_character_name(raw: &str) -> String {
+    raw.split('(')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_uppercase()
+}
+
+struct PageBuilder {
+    pages: Vec<LayoutPage>,
+    current_lines: Vec<PositionedLine>,
+    current_line_cursor: usize,
+    max_lines: usize,
+    lh_pt: f64,
+    top_pt: f64,
+    base_page_number: u32,
+    a_page_suffix: u32,
+    in_scene: bool,
+    scene_continued_count: u32,
+    current_page_revision_ids: Vec<u32>,
+}
+
+impl PageBuilder {
+    fn new(doc: &Document) -> Self {
+        Self {
+            pages: Vec::new(),
+            current_lines: Vec::new(),
+            current_line_cursor: 0,
+            max_lines: max_lines_per_page(&doc.page_layout),
+            lh_pt: line_height_pt(&doc.page_layout),
+            top_pt: doc.page_layout.top_margin_in * PT_PER_INCH,
+            base_page_number: doc.header_and_footer.starting_page.max(1),
+            a_page_suffix: 0,
+            in_scene: false,
+            scene_continued_count: 0,
+            current_page_revision_ids: Vec::new(),
+        }
+    }
+
+    fn current_label(&self) -> String {
+        if self.a_page_suffix == 0 {
+            self.base_page_number.to_string()
+        } else {
+            let suffix = alpha_suffix(self.a_page_suffix);
+            format!("{}{}", self.base_page_number, suffix)
+        }
+    }
+
+    fn remaining_lines(&self) -> usize {
+        self.max_lines.saturating_sub(self.current_line_cursor)
+    }
+
+    fn is_top_of_page(&self) -> bool {
+        self.current_line_cursor == 0
+    }
+
+    fn push_line(&mut self, mut line: PositionedLine) {
+        line.line_slot = self.current_line_cursor;
+        line.y_pt = self.top_pt + (self.current_line_cursor as f64) * self.lh_pt;
+        if let Some(rev) = line.revision_id {
+            if !self.current_page_revision_ids.contains(&rev) {
+                self.current_page_revision_ids.push(rev);
+            }
+        }
+        self.current_lines.push(line);
+        self.current_line_cursor += 1;
+    }
+
+    /// Push a line at a specific line_slot (used for Dual Dialogue parallel columns).
+    fn push_line_at(&mut self, mut line: PositionedLine, slot: usize) {
+        line.line_slot = slot;
+        line.y_pt = self.top_pt + (slot as f64) * self.lh_pt;
+        if let Some(rev) = line.revision_id {
+            if !self.current_page_revision_ids.contains(&rev) {
+                self.current_page_revision_ids.push(rev);
+            }
+        }
+        self.current_lines.push(line);
+    }
+
+    fn advance_blank_lines(&mut self, blank: usize) {
+        if self.current_line_cursor == 0 {
+            return; // Never add SpaceBefore blank lines at the very top of a page!
+        }
+        self.current_line_cursor = (self.current_line_cursor + blank).min(self.max_lines);
+    }
+
+    fn advance_blank_lines_including_top(&mut self, blank: usize) {
+        self.current_line_cursor = (self.current_line_cursor + blank).min(self.max_lines);
+    }
+
+    /// Flush current page and start the next page.
+    /// If `locked_target_label` is `Some(lbl)`, forces the next page's label to `lbl`.
+    /// If `doc.locked_pages.pages_locked` and `locked_target_label` is `None`, creates an A-Page (`42A`, `42B`).
+    fn start_new_page(
+        &mut self,
+        doc: &Document,
+        emit_scene_continued: bool,
+        locked_target_label: Option<&str>,
+    ) {
+        if emit_scene_continued
+            && self.in_scene
+            && doc.mores_and_continueds.scene_breaks_bottom
+            && !self.current_lines.is_empty()
+        {
+            let slot = self.current_line_cursor.min(self.max_lines.saturating_sub(1));
+            self.push_line_at(
+                PositionedLine {
+                    paragraph_id: String::new(),
+                    block_index: 0,
+                    element_type: ElementType::Transition,
+                    kind: LineKind::SceneContinuedBottom,
+                    text: doc.mores_and_continueds.scene_bottom_text.clone(),
+                    spans: vec![WrappedSpan {
+                        text: doc.mores_and_continueds.scene_bottom_text.clone(),
+                        style: TextStyle::default(),
+                        revision_id: None,
+                    }],
+                    line_slot: slot,
+                    x_pt: 5.50 * PT_PER_INCH,
+                    y_pt: 0.0,
+                    width_pt: 2.00 * PT_PER_INCH,
+                    alignment: Alignment::Right,
+                    scene_number: None,
+                    revision_mark: None,
+                    revision_id: None,
+                    char_start: 0,
+                    char_end: 0,
+                },
+                slot,
+            );
+        }
+
+        let label = self.current_label();
+        let page_index = self.pages.len() + 1;
+        let show_header = doc.header_and_footer.header_visible
+            && (page_index > 1 || doc.header_and_footer.header_first_page);
+        let header_right = if show_header {
+            if !doc.header_and_footer.header_right_text.trim().is_empty() {
+                expand_dynamic_hf_tokens(&doc.header_and_footer.header_right_text, doc, &label)
+            } else if doc.header_and_footer.show_page_number {
+                format!("{}.", label)
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        };
+        let header_left = if show_header {
+            expand_dynamic_hf_tokens(&doc.header_and_footer.header_left_text, doc, &label)
+        } else {
+            String::new()
+        };
+        let header_center = if show_header {
+            expand_dynamic_hf_tokens(&doc.header_and_footer.header_center_text, doc, &label)
+        } else {
+            String::new()
+        };
+        let show_footer = doc.header_and_footer.footer_visible
+            && (page_index > 1 || doc.header_and_footer.footer_first_page);
+        let footer_text = if show_footer {
+            expand_dynamic_hf_tokens(&doc.header_and_footer.footer_text, doc, &label)
+        } else {
+            String::new()
+        };
+
+        let page_color_hex = if doc.revisions.show_page_colors
+            && !self.current_page_revision_ids.is_empty()
+        {
+            let max_rev = *self.current_page_revision_ids.iter().max().unwrap_or(&0);
+            doc.revisions
+                .sets
+                .iter()
+                .find(|s| s.id == max_rev)
+                .map(|s| s.page_color_hex.clone())
+                .unwrap_or_else(|| "#FFFFFF".to_string())
+        } else {
+            "#FFFFFF".to_string()
+        };
+
+        let has_revisions = !self.current_page_revision_ids.is_empty();
+        let revision_ids = self.current_page_revision_ids.clone();
+        let finished_lines = std::mem::take(&mut self.current_lines);
+
+        self.pages.push(LayoutPage {
+            index: page_index,
+            label,
+            header_left,
+            header_center,
+            header_right,
+            footer_text,
+            page_color_hex,
+            has_revisions,
+            revision_ids,
+            lines: finished_lines,
+        });
+
+        self.current_line_cursor = 0;
+        self.current_page_revision_ids.clear();
+
+        // Advance page label
+        if let Some(target) = locked_target_label {
+            if let Ok(num) = target.parse::<u32>() {
+                self.base_page_number = num;
+                self.a_page_suffix = 0;
+            } else {
+                // Parse numeric prefix + alpha suffix if needed
+                let digits: String = target.chars().take_while(|c| c.is_ascii_digit()).collect();
+                if let Ok(num) = digits.parse::<u32>() {
+                    self.base_page_number = num;
+                    self.a_page_suffix = 1;
+                } else {
+                    self.base_page_number += 1;
+                    self.a_page_suffix = 0;
+                }
+            }
+        } else if doc.locked_pages.pages_locked {
+            // Overflow on a locked page produces A-Page (42 -> 42A -> 42B)
+            self.a_page_suffix += 1;
+        } else {
+            self.base_page_number += 1;
+            self.a_page_suffix = 0;
+        }
+
+        // Emit top-of-page CONTINUED: if scene continues across page
+        if emit_scene_continued && self.in_scene && doc.mores_and_continueds.scene_breaks_top {
+            self.scene_continued_count += 1;
+            let text = if doc.mores_and_continueds.scene_continued_number
+                && self.scene_continued_count > 1
+            {
+                format!(
+                    "{} ({})",
+                    doc.mores_and_continueds.scene_top_text, self.scene_continued_count
+                )
+            } else {
+                doc.mores_and_continueds.scene_top_text.clone()
+            };
+            self.push_line(PositionedLine {
+                paragraph_id: String::new(),
+                block_index: 0,
+                element_type: ElementType::Action,
+                kind: LineKind::SceneContinuedTop,
+                text: text.clone(),
+                spans: vec![WrappedSpan {
+                    text,
+                    style: TextStyle::default(),
+                    revision_id: None,
+                }],
+                line_slot: 0,
+                x_pt: 1.50 * PT_PER_INCH,
+                y_pt: 0.0,
+                width_pt: 6.00 * PT_PER_INCH,
+                alignment: Alignment::Left,
+                scene_number: None,
+                revision_mark: None,
+                revision_id: None,
+                char_start: 0,
+                char_end: 0,
+            });
+            self.advance_blank_lines(1);
+        }
+    }
+
+    fn finish(mut self, doc: &Document) -> Vec<LayoutPage> {
+        if !self.current_lines.is_empty() || self.pages.is_empty() {
+            self.start_new_page(doc, false, None);
+        }
+        self.pages
+    }
+}
+
+fn alpha_suffix(n: u32) -> String {
+    if n == 0 {
+        return String::new();
+    }
+    let mut num = n;
+    let mut out = String::new();
+    while num > 0 {
+        let rem = ((num - 1) % 26) as u8;
+        out.insert(0, (b'A' + rem) as char);
+        num = (num - 1) / 26;
+    }
+    out
+}
+
+fn space_before_lines(setting: &ElementSetting, para: &Paragraph) -> usize {
+    let pt = para.space_before_override.unwrap_or(setting.space_before_pt);
+    (pt / 12.0).round().max(0.0) as usize
+}
+
+fn revision_mark_for(doc: &Document, rev_id: Option<u32>) -> Option<String> {
+    let id = rev_id?;
+    if id == 0 {
+        return None;
+    }
+    Some(
+        doc.revisions
+            .sets
+            .iter()
+            .find(|s| s.id == id)
+            .map(|s| s.mark.clone())
+            .unwrap_or_else(|| "*".to_string()),
+    )
+}
+
+fn wrap_paragraph_with_doc(
+    doc: &Document,
+    para: &Paragraph,
+    extra_suffix: Option<&str>,
+) -> (ElementSetting, Vec<WrappedLine>) {
+    let setting = doc.setting_for(&para.element_type);
+    let left_in = para.left_indent_override.unwrap_or(setting.left_indent_in);
+    let right_in = para.right_indent_override.unwrap_or(setting.right_indent_in);
+
+    let mut runs = para.runs.clone();
+    if let Some(suffix) = extra_suffix {
+        if !suffix.is_empty() {
+            let needs_space = runs
+                .last()
+                .map(|r| !r.text.ends_with(' '))
+                .unwrap_or(false);
+            let mut txt = String::new();
+            if needs_space {
+                txt.push(' ');
+            }
+            txt.push_str(suffix);
+            runs.push(TextRun::plain(txt));
+        }
+    }
+
+    let lines = wrap_runs(
+        &runs,
+        &setting.style,
+        left_in,
+        right_in,
+        setting.first_indent_in,
+        &doc.page_layout,
+        setting.size_pt,
+        para.revision_id,
+    );
+    (setting, lines)
+}
+
+/// Paginate an entire `Document` deterministically using Final Draft 13 screenplay layout rules.
+pub fn paginate(doc: &Document) -> LayoutDocument {
+    let mut pb = PageBuilder::new(doc);
+    let max_lines = pb.max_lines;
+    let lh_pt = pb.lh_pt;
+    let cw_pt = char_width_pt(&doc.page_layout, 12.0);
+
+    let mut scenes: Vec<SceneLayoutSummary> = Vec::new();
+    let mut auto_scene_counter: usize = 0;
+    let mut last_locked_scene_base: Option<String> = None;
+    let mut locked_a_scene_suffix: u32 = 0;
+    let mut last_speaker_in_scene: Option<String> = None;
+    let mut interrupted_by_action = false;
+
+    let mut i = 0;
+    while i < doc.blocks.len() {
+        match &doc.blocks[i] {
+            ContentBlock::DualDialogue(dd) => {
+                // Dual dialogue resets single-speaker continuation tracking
+                last_speaker_in_scene = None;
+                interrupted_by_action = false;
+                layout_dual_dialogue(doc, &mut pb, i, dd);
+                i += 1;
+            }
+            ContentBlock::Paragraph(para) => {
+                // Honor locked page break anchor if Pages are locked
+                if doc.locked_pages.pages_locked {
+                    if let Some(target_lbl) = &para.locked_page_break {
+                        if !pb.is_top_of_page() {
+                            pb.start_new_page(doc, true, Some(target_lbl));
+                        } else if pb.pages.is_empty() {
+                            // First page anchor
+                            if let Ok(num) = target_lbl.parse::<u32>() {
+                                pb.base_page_number = num;
+                                pb.a_page_suffix = 0;
+                            }
+                        }
+                    }
+                } else if (para.starts_new_page || doc.setting_for(&para.element_type).starts_new_page)
+                    && !pb.is_top_of_page()
+                {
+                    pb.start_new_page(doc, false, None);
+                }
+
+                match para.element_type {
+                    ElementType::SceneHeading => {
+                        pb.in_scene = true;
+                        pb.scene_continued_count = 0;
+                        last_speaker_in_scene = None;
+                        interrupted_by_action = false;
+
+                        let (setting, lines) = wrap_paragraph_with_doc(doc, para, None);
+                        let sb = if pb.is_top_of_page() {
+                            0
+                        } else {
+                            space_before_lines(&setting, para)
+                        };
+
+                        // Anti-orphan Scene Heading rule:
+                        // Verify that the immediately following block (Action or Character+Dialogue) can ACTUALLY
+                        // start on this page (either fit completely, or legally split respecting sentence/widow rules),
+                        // so a Scene Heading is NEVER left orphaned at the bottom of a page!
+                        let mut needed_with_follower = match doc.blocks.get(i + 1) {
+                            None => sb + lines.len(),
+                            Some(ContentBlock::Paragraph(np))
+                                if np.element_type == ElementType::SceneHeading =>
+                            {
+                                sb + lines.len()
+                            }
+                            Some(ContentBlock::Paragraph(np))
+                                if np.element_type == ElementType::Character =>
+                            {
+                                let (sc, lc) = wrap_paragraph_with_doc(doc, np, None);
+                                let header_lines = sb + lines.len() + space_before_lines(&sc, np) + lc.len();
+                                let mut k = i + 2;
+                                let mut paren_lines = 0usize;
+                                let mut first_dial: Option<(&Paragraph, ElementSetting, Vec<WrappedLine>)> = None;
+                                let mut dial_lines = 0usize;
+                                while let Some(ContentBlock::Paragraph(dp)) = doc.blocks.get(k) {
+                                    if matches!(dp.element_type, ElementType::Parenthetical | ElementType::Dialogue) {
+                                        let (ds, dl) = wrap_paragraph_with_doc(doc, dp, None);
+                                        if dp.element_type == ElementType::Parenthetical {
+                                            paren_lines += dl.len();
+                                        } else {
+                                            dial_lines += dl.len();
+                                            if first_dial.is_none() {
+                                                first_dial = Some((dp, ds, dl));
+                                            }
+                                        }
+                                        k += 1;
+                                    } else {
+                                        break;
+                                    }
+                                }
+                                let full_need = header_lines + paren_lines + dial_lines;
+                                if full_need <= pb.remaining_lines() || dial_lines < 4 {
+                                    full_need
+                                } else {
+                                    // Can the first dialogue legally split within the remaining space?
+                                    let avail_d = pb.remaining_lines().saturating_sub(header_lines + paren_lines);
+                                    let min_b = 2usize.saturating_sub(paren_lines).max(1);
+                                    let can_split = if doc.page_layout.break_dialogue_and_action_at_sentences {
+                                        first_dial
+                                            .map(|(dp, ds, _)| {
+                                                let l_in = dp.left_indent_override.unwrap_or(ds.left_indent_in);
+                                                let r_in = dp.right_indent_override.unwrap_or(ds.right_indent_in);
+                                                split_runs_at_sentence(
+                                                    &dp.runs,
+                                                    &ds.style,
+                                                    l_in,
+                                                    r_in,
+                                                    ds.first_indent_in,
+                                                    &doc.page_layout,
+                                                    ds.size_pt,
+                                                    dp.revision_id,
+                                                    avail_d,
+                                                    min_b,
+                                                    2,
+                                                    true,
+                                                )
+                                                .is_some()
+                                            })
+                                            .unwrap_or(false)
+                                    } else {
+                                        avail_d >= 2
+                                    };
+                                    if can_split {
+                                        header_lines + paren_lines + min_b
+                                    } else {
+                                        full_need
+                                    }
+                                }
+                            }
+                            Some(ContentBlock::Paragraph(np)) => {
+                                let (s1, l1) = wrap_paragraph_with_doc(doc, np, None);
+                                let sb1 = space_before_lines(&s1, np);
+                                let full_need = sb + lines.len() + sb1 + l1.len();
+                                // Action of <= 3 lines cannot split (requires 2 before + 2 after)!
+                                if full_need <= pb.remaining_lines() || l1.len() <= 3 {
+                                    full_need
+                                } else {
+                                    let avail_a = pb.remaining_lines().saturating_sub(sb + lines.len() + sb1);
+                                    let can_split = if doc.page_layout.break_dialogue_and_action_at_sentences {
+                                        let l_in = np.left_indent_override.unwrap_or(s1.left_indent_in);
+                                        let r_in = np.right_indent_override.unwrap_or(s1.right_indent_in);
+                                        split_runs_at_sentence(
+                                            &np.runs,
+                                            &s1.style,
+                                            l_in,
+                                            r_in,
+                                            s1.first_indent_in,
+                                            &doc.page_layout,
+                                            s1.size_pt,
+                                            np.revision_id,
+                                            avail_a,
+                                            2,
+                                            2,
+                                            false,
+                                        )
+                                        .is_some()
+                                    } else {
+                                        avail_a >= 2
+                                    };
+                                    if can_split {
+                                        sb + lines.len() + sb1 + 2
+                                    } else {
+                                        full_need
+                                    }
+                                }
+                            }
+                            _ => sb + lines.len() + 3,
+                        };
+                        if let Some(ContentBlock::Paragraph(next1)) = doc.blocks.get(i + 1) {
+                            if !matches!(next1.element_type, ElementType::SceneHeading | ElementType::Character) {
+                                let (s1, l1) = wrap_paragraph_with_doc(doc, next1, None);
+                                let sb1 = space_before_lines(&s1, next1);
+                                if let Some(ContentBlock::Paragraph(next2)) = doc.blocks.get(i + 2) {
+                                    if next2.element_type == ElementType::Transition && l1.len() <= 3 {
+                                        let (s2, l2) = wrap_paragraph_with_doc(doc, next2, None);
+                                        let sb2 = space_before_lines(&s2, next2);
+                                        let combined = sb + lines.len() + sb1 + l1.len() + sb2 + l2.len();
+                                        needed_with_follower = needed_with_follower.max(combined);
+                                    }
+                                }
+                            }
+                        }
+                        if !pb.is_top_of_page() && needed_with_follower > pb.remaining_lines() {
+                            pb.start_new_page(doc, false, None);
+                        } else {
+                            pb.advance_blank_lines(sb);
+                        }
+
+                        auto_scene_counter += 1;
+                        let explicit_num = para
+                            .scene_properties
+                            .as_ref()
+                            .and_then(|sp| sp.number.clone())
+                            .filter(|n| !n.trim().is_empty());
+                        let scene_num_label = if let Some(exp) = &explicit_num {
+                            last_locked_scene_base = Some(exp.clone());
+                            locked_a_scene_suffix = 0;
+                            if let Ok(parsed) = exp.trim().parse::<usize>() {
+                                auto_scene_counter = parsed;
+                            }
+                            exp.clone()
+                        } else if doc.locked_pages.scenes_locked {
+                            // Check if any subsequent SceneHeading already has a locked number ahead
+                            let has_locked_ahead = doc.blocks[i + 1..].iter().any(|b| match b {
+                                ContentBlock::Paragraph(np)
+                                    if np.element_type == ElementType::SceneHeading =>
+                                {
+                                    np.scene_properties
+                                        .as_ref()
+                                        .and_then(|sp| sp.number.as_ref())
+                                        .map(|n| !n.trim().is_empty())
+                                        .unwrap_or(false)
+                                }
+                                _ => false,
+                            });
+                            if has_locked_ahead {
+                                locked_a_scene_suffix += 1;
+                                let suffix = alpha_suffix(locked_a_scene_suffix);
+                                match &last_locked_scene_base {
+                                    Some(base) => format!("{}{}", base, suffix),
+                                    None => format!("{}1", suffix),
+                                }
+                            } else {
+                                locked_a_scene_suffix = 0;
+                                let lbl = auto_scene_counter.to_string();
+                                last_locked_scene_base = Some(lbl.clone());
+                                lbl
+                            }
+                        } else {
+                            auto_scene_counter.to_string()
+                        };
+                        let display_scene_num = if doc.page_layout.show_scene_numbers
+                            || explicit_num.is_some()
+                        {
+                            Some(scene_num_label.clone())
+                        } else {
+                            None
+                        };
+
+                        // Close previous scene line count
+                        let global_line_pos =
+                            pb.pages.len() * max_lines + pb.current_line_cursor;
+                        if let Some(prev) = scenes.last_mut() {
+                            let span = global_line_pos.saturating_sub(prev.start_line).max(1);
+                            prev.total_lines = span;
+                            prev.length_eighths = format_eighths(span, max_lines);
+                        }
+
+                        scenes.push(SceneLayoutSummary {
+                            index: scenes.len() + 1,
+                            number: scene_num_label,
+                            heading: para.plain_text().to_uppercase(),
+                            paragraph_id: para.id.clone(),
+                            block_index: i,
+                            start_page: pb.current_label(),
+                            start_line: global_line_pos,
+                            total_lines: 1,
+                            length_eighths: "1/8".into(),
+                            omitted: para
+                                .scene_properties
+                                .as_ref()
+                                .map(|s| s.omitted)
+                                .unwrap_or(false),
+                        });
+
+                        let align = para.alignment_override.unwrap_or(setting.alignment);
+                        for (li, wl) in lines.into_iter().enumerate() {
+                            let rev_mark = revision_mark_for(doc, wl.revision_id);
+                            pb.push_line(PositionedLine {
+                                paragraph_id: para.id.clone(),
+                                block_index: i,
+                                element_type: para.element_type.clone(),
+                                kind: LineKind::Content,
+                                text: wl.text,
+                                spans: wl.spans,
+                                line_slot: 0,
+                                x_pt: wl.left_in * PT_PER_INCH,
+                                y_pt: 0.0,
+                                width_pt: (wl.right_in - wl.left_in) * PT_PER_INCH,
+                                alignment: align,
+                                scene_number: if li == 0 {
+                                    display_scene_num.clone()
+                                } else {
+                                    None
+                                },
+                                revision_mark: rev_mark,
+                                revision_id: wl.revision_id,
+                                char_start: wl.char_start,
+                                char_end: wl.char_end,
+                            });
+                        }
+                        i += 1;
+                    }
+
+                    ElementType::Character => {
+                        // Collect the full dialogue group: Character + optional Parentheticals + Dialogue paragraphs
+                        let group_start = i;
+                        let mut group_end = i + 1;
+                        while group_end < doc.blocks.len() {
+                            match &doc.blocks[group_end] {
+                                ContentBlock::Paragraph(next_p)
+                                    if matches!(
+                                        next_p.element_type,
+                                        ElementType::Parenthetical | ElementType::Dialogue
+                                    ) && !next_p.starts_new_page
+                                        && !(doc.locked_pages.pages_locked
+                                            && next_p.locked_page_break.is_some()) =>
+                                {
+                                    group_end += 1;
+                                }
+                                _ => break,
+                            }
+                        }
+
+                        // Automatic Character Continueds check
+                        let base_name = base_character_name(&para.plain_text());
+                        let already_has_contd = para
+                            .plain_text()
+                            .to_ascii_uppercase()
+                            .contains("CONT'D");
+                        let auto_contd = doc.mores_and_continueds.automatic_character_continueds
+                            && interrupted_by_action
+                            && !already_has_contd
+                            && last_speaker_in_scene.as_deref() == Some(base_name.as_str())
+                            && !base_name.is_empty();
+
+                        layout_dialogue_group(
+                            doc,
+                            &mut pb,
+                            group_start,
+                            group_end,
+                            auto_contd,
+                            &base_name,
+                        );
+
+                        if !base_name.is_empty() {
+                            last_speaker_in_scene = Some(base_name);
+                        }
+                        interrupted_by_action = false;
+                        i = group_end;
+                    }
+
+                    _ => {
+                        if matches!(
+                            para.element_type,
+                            ElementType::Action | ElementType::Shot | ElementType::General
+                        ) {
+                            interrupted_by_action = true;
+                        }
+                        layout_standard_paragraph(doc, &mut pb, i, para);
+                        i += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    // Finalize last scene's length in 1/8ths
+    let final_global_line = pb.pages.len() * max_lines + pb.current_line_cursor;
+    if let Some(last_scene) = scenes.last_mut() {
+        let span = final_global_line.saturating_sub(last_scene.start_line).max(1);
+        last_scene.total_lines = span;
+        last_scene.length_eighths = format_eighths(span, max_lines);
+    }
+
+    let pages = pb.finish(doc);
+    let total_pages = pages.len();
+
+    // Estimate screen time: ~1 minute per page (refine using final page fill ratio)
+    let estimated_minutes = if total_pages == 0 {
+        0.0
+    } else {
+        let last_fill = pages
+            .last()
+            .map(|p| {
+                p.lines
+                    .iter()
+                    .map(|l| l.line_slot + 1)
+                    .max()
+                    .unwrap_or(0) as f64
+                    / max_lines.max(1) as f64
+            })
+            .unwrap_or(1.0);
+        ((total_pages - 1) as f64 + last_fill).max(0.1)
+    };
+
+    LayoutDocument {
+        page_width_pt: doc.page_layout.page_width_in * PT_PER_INCH,
+        page_height_pt: doc.page_layout.page_height_in * PT_PER_INCH,
+        top_margin_pt: doc.page_layout.top_margin_in * PT_PER_INCH,
+        bottom_margin_pt: doc.page_layout.bottom_margin_in * PT_PER_INCH,
+        header_margin_pt: doc.page_layout.header_margin_in * PT_PER_INCH,
+        footer_margin_pt: doc.page_layout.footer_margin_in * PT_PER_INCH,
+        line_height_pt: lh_pt,
+        char_width_pt: cw_pt,
+        max_lines_per_page: max_lines,
+        pages,
+        scenes,
+        total_pages,
+        estimated_minutes,
+    }
+}
+
+fn layout_standard_paragraph(
+    doc: &Document,
+    pb: &mut PageBuilder,
+    block_index: usize,
+    para: &Paragraph,
+) {
+    let (setting, lines) = wrap_paragraph_with_doc(doc, para, None);
+    let align = para.alignment_override.unwrap_or(setting.alignment);
+    let sb = if pb.is_top_of_page() && !setting.starts_new_page {
+        0
+    } else {
+        space_before_lines(&setting, para)
+    };
+
+    // Anti-orphan Transition rule: if the immediately following block is a Transition,
+    // make sure it won't be stranded alone at the top of the next page.
+    let trailing_transition_lines = if !matches!(para.element_type, ElementType::Transition) {
+        if let Some(ContentBlock::Paragraph(next_p)) = doc.blocks.get(block_index + 1) {
+            if next_p.element_type == ElementType::Transition && !next_p.starts_new_page {
+                let (ts, tl) = wrap_paragraph_with_doc(doc, next_p, None);
+                space_before_lines(&ts, next_p) + tl.len()
+            } else {
+                0
+            }
+        } else {
+            0
+        }
+    } else {
+        0
+    };
+
+    // Fits completely on current page (including any glued trailing Transition)?
+    if sb + lines.len() + trailing_transition_lines <= pb.remaining_lines() {
+        if setting.starts_new_page {
+            pb.advance_blank_lines_including_top(sb);
+        } else {
+            pb.advance_blank_lines(sb);
+        }
+        for wl in lines {
+            push_wrapped_line(pb, para, block_index, align, wl, LineKind::Content);
+        }
+        return;
+    }
+
+    // If this short paragraph fits alone, but its glued trailing Transition would spill to next page,
+    // push this paragraph (or its last 2 lines) to the next page so the Transition is never orphaned!
+    if trailing_transition_lines > 0
+        && sb + lines.len() <= pb.remaining_lines()
+        && !pb.is_top_of_page()
+    {
+        if lines.len() <= 3 {
+            pb.start_new_page(doc, true, None);
+            for wl in lines {
+                push_wrapped_line(pb, para, block_index, align, wl, LineKind::Content);
+            }
+            return;
+        } else {
+            // Keep at least 2 lines with the Transition on the next page
+            let split_n = lines.len() - 2;
+            pb.advance_blank_lines(sb);
+            for wl in &lines[..split_n] {
+                push_wrapped_line(pb, para, block_index, align, wl.clone(), LineKind::Content);
+            }
+            pb.start_new_page(doc, true, None);
+            for wl in &lines[split_n..] {
+                push_wrapped_line(pb, para, block_index, align, wl.clone(), LineKind::Content);
+            }
+            return;
+        }
+    }
+
+    // Doesn't fit completely. Check if we can split cleanly respecting Final Draft's sentence-break & orphan/widow rules.
+    let avail_after_sb = pb.remaining_lines().saturating_sub(sb);
+    let left_in = para.left_indent_override.unwrap_or(setting.left_indent_in);
+    let right_in = para.right_indent_override.unwrap_or(setting.right_indent_in);
+
+    if !pb.is_top_of_page() && lines.len() <= pb.max_lines {
+        // When `BreakDialogueAndActionAtSentences` is active, Final Draft 13 ONLY splits Action at a
+        // true sentence boundary (min 2 lines before); if no sentence boundary fits, it moves the whole
+        // paragraph cleanly to the next page instead of splitting mid-sentence!
+        if doc.page_layout.break_dialogue_and_action_at_sentences {
+            if avail_after_sb >= 2 {
+                if let Some((left_wl, _right_runs, right_wl)) = split_runs_at_sentence(
+                    &para.runs,
+                    &setting.style,
+                    left_in,
+                    right_in,
+                    setting.first_indent_in,
+                    &doc.page_layout,
+                    setting.size_pt,
+                    para.revision_id,
+                    avail_after_sb,
+                    2,
+                    2,
+                    false,
+                ) {
+                    pb.advance_blank_lines(sb);
+                    for wl in left_wl {
+                        push_wrapped_line(pb, para, block_index, align, wl, LineKind::Content);
+                    }
+                    pb.start_new_page(doc, true, None);
+                    for wl in right_wl {
+                        push_wrapped_line(pb, para, block_index, align, wl, LineKind::Content);
+                    }
+                    return;
+                }
+            }
+            // No valid sentence boundary fit -> move whole paragraph to next page!
+            pb.start_new_page(doc, true, None);
+        } else if let Some(split_n) = choose_split_point(
+            &lines,
+            avail_after_sb,
+            2,
+            2,
+            false,
+        ) {
+            pb.advance_blank_lines(sb);
+            for wl in &lines[..split_n] {
+                push_wrapped_line(pb, para, block_index, align, wl.clone(), LineKind::Content);
+            }
+            pb.start_new_page(doc, true, None);
+            for wl in &lines[split_n..] {
+                push_wrapped_line(pb, para, block_index, align, wl.clone(), LineKind::Content);
+            }
+            return;
+        } else {
+            // Move entire paragraph to next page (prevents orphan/widow)
+            pb.start_new_page(doc, true, None);
+        }
+    }
+
+    // Emit across as many pages as needed (handles very long paragraphs > 1 page too)
+    let mut offset = 0;
+    while offset < lines.len() {
+        let rem = pb.remaining_lines();
+        if lines.len() - offset <= rem {
+            for wl in &lines[offset..] {
+                push_wrapped_line(pb, para, block_index, align, wl.clone(), LineKind::Content);
+            }
+            break;
+        }
+        let chunk = choose_split_point(
+            &lines[offset..],
+            rem,
+            2,
+            2,
+            doc.page_layout.break_dialogue_and_action_at_sentences,
+        )
+        .unwrap_or_else(|| rem.max(1).min(lines.len() - offset));
+
+        for wl in &lines[offset..offset + chunk] {
+            push_wrapped_line(pb, para, block_index, align, wl.clone(), LineKind::Content);
+        }
+        offset += chunk;
+        if offset < lines.len() {
+            pb.start_new_page(doc, true, None);
+        }
+    }
+}
+
+fn layout_dialogue_group(
+    doc: &Document,
+    pb: &mut PageBuilder,
+    group_start: usize,
+    group_end: usize,
+    auto_contd: bool,
+    base_name: &str,
+) {
+    // Wrap all paragraphs in this dialogue group
+    struct GroupItem<'a> {
+        block_index: usize,
+        para: &'a Paragraph,
+        setting: ElementSetting,
+        lines: Vec<WrappedLine>,
+    }
+
+    let mut items: Vec<GroupItem<'_>> = Vec::new();
+    for idx in group_start..group_end {
+        if let ContentBlock::Paragraph(p) = &doc.blocks[idx] {
+            let suffix = if idx == group_start && auto_contd {
+                Some(doc.mores_and_continueds.character_continued_text.as_str())
+            } else {
+                None
+            };
+            let (setting, lines) = wrap_paragraph_with_doc(doc, p, suffix);
+            items.push(GroupItem {
+                block_index: idx,
+                para: p,
+                setting,
+                lines,
+            });
+        }
+    }
+
+    if items.is_empty() {
+        return;
+    }
+
+    let char_setting = &items[0].setting;
+    let char_para = items[0].para;
+    let sb = if pb.is_top_of_page() {
+        0
+    } else {
+        space_before_lines(char_setting, char_para)
+    };
+    let total_group_lines: usize = items.iter().map(|it| it.lines.len()).sum();
+
+    // Check if this dialogue group is immediately followed by a Transition (anti-orphan Transition rule!)
+    let trailing_transition_lines = if let Some(ContentBlock::Paragraph(next_p)) = doc.blocks.get(group_end) {
+        if next_p.element_type == ElementType::Transition && !next_p.starts_new_page {
+            let (ts, tl) = wrap_paragraph_with_doc(doc, next_p, None);
+            space_before_lines(&ts, next_p) + tl.len()
+        } else {
+            0
+        }
+    } else {
+        0
+    };
+
+    // Case 1: Entire dialogue group (including any glued trailing Transition) fits cleanly on the current page
+    if sb + total_group_lines + trailing_transition_lines <= pb.remaining_lines() {
+        pb.advance_blank_lines(sb);
+        for it in items {
+            let align = it.para.alignment_override.unwrap_or(it.setting.alignment);
+            for wl in it.lines {
+                push_wrapped_line(pb, it.para, it.block_index, align, wl, LineKind::Content);
+            }
+        }
+        return;
+    }
+
+    // Only subtract `trailing_transition_lines` when the dialogue itself fits on this page
+    // and only the trailing Transition overflows (otherwise the Transition lands on a later page!).
+    let only_transition_overflows =
+        trailing_transition_lines > 0 && sb + total_group_lines <= pb.remaining_lines();
+    let effective_remaining = if only_transition_overflows {
+        pb.remaining_lines().saturating_sub(trailing_transition_lines)
+    } else {
+        pb.remaining_lines()
+    };
+
+    // Check minimum lines required to start this dialogue block on the current page:
+    // Empirically verified on Final Draft 13 across 443 pages (US Letter & A4):
+    // - `(MORE)` prints below the last body line (0 reserved body lines).
+    // - A split dialogue block MUST keep at least 2 lines BELOW the `Character` cue before `(MORE)`:
+    //   * With a leading Parenthetical (1+ lines), 1 line of Dialogue suffices (`1 Paren + 1 Dial = 2`).
+    //   * Without a leading Parenthetical, at least 2 lines of Dialogue are required (`min_before = 2`).
+    // - A dialogue group with fewer than 4 dialogue lines NEVER splits (moves whole to next page).
+    let char_lines_len = items[0].lines.len();
+    let leading_header_lines: usize = items
+        .iter()
+        .take_while(|it| !matches!(it.para.element_type, ElementType::Dialogue))
+        .map(|it| it.lines.len())
+        .sum();
+    let leading_paren_lines = leading_header_lines.saturating_sub(char_lines_len);
+    let min_before_first_dial = 2usize.saturating_sub(leading_paren_lines).max(1);
+    let more_reserve: usize = 0;
+    let min_to_start = sb + leading_header_lines + min_before_first_dial + more_reserve;
+
+    let dialogue_lines_total = total_group_lines.saturating_sub(leading_header_lines);
+    let mut can_split_on_current = !pb.is_top_of_page()
+        && effective_remaining >= min_to_start
+        && dialogue_lines_total >= 4;
+
+    // When `BreakDialogueAndActionAtSentences` is active, Final Draft 13 refuses to start a
+    // single-page dialogue block at the bottom of a page unless a genuine sentence boundary
+    // fits within the remaining dialogue lines!
+    if can_split_on_current
+        && doc.page_layout.break_dialogue_and_action_at_sentences
+        && total_group_lines <= pb.max_lines
+    {
+        let avail_for_first_dial = effective_remaining
+            .saturating_sub(sb + leading_header_lines + more_reserve);
+        if let Some(first_dial) = items
+            .iter()
+            .find(|it| matches!(it.para.element_type, ElementType::Dialogue))
+        {
+            if first_dial.lines.len() > avail_for_first_dial {
+                let l_in = first_dial
+                    .para
+                    .left_indent_override
+                    .unwrap_or(first_dial.setting.left_indent_in);
+                let r_in = first_dial
+                    .para
+                    .right_indent_override
+                    .unwrap_or(first_dial.setting.right_indent_in);
+                let has_sentence_split = split_runs_at_sentence(
+                    &first_dial.para.runs,
+                    &first_dial.setting.style,
+                    l_in,
+                    r_in,
+                    first_dial.setting.first_indent_in,
+                    &doc.page_layout,
+                    first_dial.setting.size_pt,
+                    first_dial.para.revision_id,
+                    avail_for_first_dial,
+                    min_before_first_dial,
+                    2,
+                    true,
+                )
+                .is_some();
+                if !has_sentence_split {
+                    can_split_on_current = false;
+                }
+            }
+        }
+    }
+
+    if !pb.is_top_of_page() && !can_split_on_current {
+        // Move entire dialogue group cleanly to top of next page (never orphan Character or Parenthetical!)
+        pb.start_new_page(doc, true, None);
+    } else {
+        pb.advance_blank_lines(sb);
+    }
+
+    // Final Draft 13 preserves extensions like `(V.O.)` / `(O.S.)` in continued dialogue headers:
+    // e.g. `DAVID SHOUN (V.O.) (CONT'D)`. Only avoid duplicating `(CONT'D)`.
+    let raw_char_upper = char_para.plain_text().trim().to_uppercase();
+    let contd_header_text = if raw_char_upper.is_empty() {
+        format!("{} {}", base_name, doc.mores_and_continueds.dialogue_top_text)
+    } else if raw_char_upper.contains("CONT'D") {
+        raw_char_upper
+    } else {
+        format!("{} {}", raw_char_upper, doc.mores_and_continueds.dialogue_top_text)
+    };
+    let char_left_pt = char_setting.left_indent_in * PT_PER_INCH;
+    let char_width_box_pt = (char_setting.right_indent_in - char_setting.left_indent_in) * PT_PER_INCH;
+
+    let mut item_idx = 0;
+    while item_idx < items.len() {
+        let it = &items[item_idx];
+        let align = it.para.alignment_override.unwrap_or(it.setting.alignment);
+
+        if matches!(
+            it.para.element_type,
+            ElementType::Character | ElementType::Parenthetical
+        ) {
+            // Initial Parenthetical right after Character is already protected by `min_to_start`;
+            // mid-dialogue Parentheticals in Final Draft 13 only need room for their own lines
+            // (and `(MORE)` prints cleanly right beneath them in the bottom margin!).
+            let min_needed = it.lines.len();
+            if !pb.is_top_of_page() && pb.remaining_lines() < min_needed {
+                emit_dialogue_break(
+                    doc,
+                    pb,
+                    &contd_header_text,
+                    char_left_pt,
+                    char_width_box_pt,
+                    item_idx > 0,
+                );
+            }
+            for wl in &it.lines {
+                push_wrapped_line(pb, it.para, it.block_index, align, wl.clone(), LineKind::Content);
+            }
+            item_idx += 1;
+            continue;
+        }
+
+        // Dialogue paragraph: split cleanly with true mid-line sentence splitting + (MORE) / CHARACTER (CONT'D)
+        let left_in = it.para.left_indent_override.unwrap_or(it.setting.left_indent_in);
+        let right_in = it.para.right_indent_override.unwrap_or(it.setting.right_indent_in);
+        let mut active_runs = it.para.runs.clone();
+        let mut cur_lines = it.lines.clone();
+        let mut first_segment = true;
+
+        let is_last_item = item_idx + 1 == items.len();
+
+        loop {
+            let reserved_tail = if is_last_item
+                && trailing_transition_lines > 0
+                && cur_lines.len() <= pb.remaining_lines()
+                && cur_lines.len() + trailing_transition_lines > pb.remaining_lines()
+            {
+                trailing_transition_lines
+            } else {
+                0
+            };
+
+            if cur_lines.len() + reserved_tail <= pb.remaining_lines() {
+                for wl in cur_lines {
+                    push_wrapped_line(pb, it.para, it.block_index, align, wl, LineKind::Content);
+                }
+                break;
+            }
+
+            let avail_for_text = pb
+                .remaining_lines()
+                .saturating_sub(more_reserve + reserved_tail);
+
+            // First try Final Draft 13's exact mid-line sentence split (re-wrapping the remainder on the next page!)
+            let min_before_dial = if first_segment && item_idx == 1 {
+                min_before_first_dial
+            } else {
+                1
+            };
+            let min_after_dial = if is_last_item && reserved_tail > 0 { 1 } else { 2 };
+            if doc.page_layout.break_dialogue_and_action_at_sentences
+                && avail_for_text >= min_before_dial
+            {
+                if let Some((left_wl, right_runs, right_wl)) = split_runs_at_sentence(
+                    &active_runs,
+                    &it.setting.style,
+                    left_in,
+                    right_in,
+                    it.setting.first_indent_in,
+                    &doc.page_layout,
+                    it.setting.size_pt,
+                    it.para.revision_id,
+                    avail_for_text,
+                    min_before_dial,
+                    min_after_dial,
+                    true,
+                ) {
+                    for wl in left_wl {
+                        push_wrapped_line(
+                            pb,
+                            it.para,
+                            it.block_index,
+                            align,
+                            wl,
+                            LineKind::Content,
+                        );
+                    }
+                    emit_dialogue_break(
+                        doc,
+                        pb,
+                        &contd_header_text,
+                        char_left_pt,
+                        char_width_box_pt,
+                        true,
+                    );
+                    active_runs = right_runs;
+                    cur_lines = right_wl;
+                    first_segment = false;
+                    continue;
+                }
+            }
+
+            // Fallback: line-level split when no sentence boundary fits.
+            // When `BreakDialogueAndActionAtSentences` is enabled and this dialogue paragraph fits on
+            // a single page, Final Draft 13 NEVER splits mid-sentence — it breaks cleanly before the
+            // paragraph with `(MORE)` / `CHARACTER (CONT'D)`.
+            let allow_mid_sentence_fallback = !doc.page_layout.break_dialogue_and_action_at_sentences
+                || cur_lines.len() > pb.max_lines
+                || pb.is_top_of_page();
+            let split_n = if allow_mid_sentence_fallback {
+                choose_split_point(
+                    &cur_lines,
+                    avail_for_text,
+                    2,
+                    2,
+                    false,
+                )
+            } else {
+                None
+            };
+
+            if let Some(n) = split_n {
+                for wl in &cur_lines[..n] {
+                    push_wrapped_line(
+                        pb,
+                        it.para,
+                        it.block_index,
+                        align,
+                        wl.clone(),
+                        LineKind::Content,
+                    );
+                }
+                cur_lines = cur_lines.split_off(n);
+                // Rebuild active_runs from remaining lines for any subsequent page breaks
+                active_runs = vec![TextRun::plain(
+                    cur_lines
+                        .iter()
+                        .map(|l| l.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                )];
+                emit_dialogue_break(
+                    doc,
+                    pb,
+                    &contd_header_text,
+                    char_left_pt,
+                    char_width_box_pt,
+                    true,
+                );
+                first_segment = false;
+            } else if !pb.is_top_of_page() {
+                emit_dialogue_break(
+                    doc,
+                    pb,
+                    &contd_header_text,
+                    char_left_pt,
+                    char_width_box_pt,
+                    !first_segment || item_idx > 0,
+                );
+            } else {
+                let take = avail_for_text.max(1).min(cur_lines.len());
+                for wl in &cur_lines[..take] {
+                    push_wrapped_line(
+                        pb,
+                        it.para,
+                        it.block_index,
+                        align,
+                        wl.clone(),
+                        LineKind::Content,
+                    );
+                }
+                cur_lines = cur_lines.split_off(take);
+                active_runs = vec![TextRun::plain(
+                    cur_lines
+                        .iter()
+                        .map(|l| l.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                )];
+                if !cur_lines.is_empty() {
+                    emit_dialogue_break(
+                        doc,
+                        pb,
+                        &contd_header_text,
+                        char_left_pt,
+                        char_width_box_pt,
+                        true,
+                    );
+                    first_segment = false;
+                }
+            }
+        }
+        item_idx += 1;
+    }
+}
+
+fn emit_dialogue_break(
+    doc: &Document,
+    pb: &mut PageBuilder,
+    contd_header_text: &str,
+    char_left_pt: f64,
+    char_width_pt: f64,
+    emit_more: bool,
+) {
+    if emit_more && doc.mores_and_continueds.dialogue_breaks_bottom {
+        // In Final Draft 13, `(MORE)` prints right below the last dialogue line (allowed into bottom margin)
+        let slot = pb.current_line_cursor;
+        pb.push_line_at(
+            PositionedLine {
+                paragraph_id: String::new(),
+                block_index: 0,
+                element_type: ElementType::Character,
+                kind: LineKind::DialogueMore,
+                text: doc.mores_and_continueds.dialogue_bottom_text.clone(),
+                spans: vec![WrappedSpan {
+                    text: doc.mores_and_continueds.dialogue_bottom_text.clone(),
+                    style: TextStyle::default(),
+                    revision_id: None,
+                }],
+                line_slot: slot,
+                x_pt: char_left_pt,
+                y_pt: pb.top_pt + (slot as f64) * pb.lh_pt,
+                width_pt: char_width_pt,
+                alignment: Alignment::Left,
+                scene_number: None,
+                revision_mark: None,
+                revision_id: None,
+                char_start: 0,
+                char_end: 0,
+            },
+            slot,
+        );
+    }
+
+    pb.start_new_page(doc, true, None);
+
+    if doc.mores_and_continueds.dialogue_breaks_top {
+        // In Final Draft 13, `CHARACTER (CONT'D)` at top of a continued page sits above line 1
+        // (`top_margin - 0.15"`, i.e. y=0.97" baseline) and does NOT consume line slot 0!
+        pb.current_lines.push(PositionedLine {
+            paragraph_id: String::new(),
+            block_index: 0,
+            element_type: ElementType::Character,
+            kind: LineKind::DialogueContdHeader,
+            text: contd_header_text.to_string(),
+            spans: vec![WrappedSpan {
+                text: contd_header_text.to_string(),
+                style: TextStyle {
+                    all_caps: true,
+                    ..Default::default()
+                },
+                revision_id: None,
+            }],
+            line_slot: 0,
+            x_pt: char_left_pt,
+            y_pt: (pb.top_pt - pb.lh_pt * 0.90).max(0.0),
+            width_pt: char_width_pt,
+            alignment: Alignment::Left,
+            scene_number: None,
+            revision_mark: None,
+            revision_id: None,
+            char_start: 0,
+            char_end: 0,
+        });
+    }
+}
+
+fn layout_dual_dialogue(
+    doc: &Document,
+    pb: &mut PageBuilder,
+    block_index: usize,
+    dd: &DualDialogueBlock,
+) {
+    // Empirically verified Final Draft 13 Dual Dialogue columns:
+    // Left column: 1.50"..4.35" (2.85"), Character centered across full 2.85" (fits 28-char names on 1 line!), Parenthetical 1.75"..4.25"
+    // Right column: 4.61"..7.46" (2.85"), Character centered across full 2.85", Parenthetical 4.86"..7.36"
+    let wrap_column = |paras: &[Paragraph], base_left: f64, base_right: f64| -> Vec<(String, ElementType, Alignment, WrappedLine)> {
+        let mut col = Vec::new();
+        for p in paras {
+            let setting = doc.setting_for(&p.element_type);
+            let (l_in, r_in, align) = match p.element_type {
+                ElementType::Character => (base_left, base_right, Alignment::Center),
+                ElementType::Parenthetical => (base_left + 0.25, base_right - 0.10, Alignment::Left),
+                _ => (base_left, base_right, Alignment::Left),
+            };
+            let wrapped = wrap_runs(
+                &p.runs,
+                &setting.style,
+                l_in,
+                r_in,
+                0.0,
+                &doc.page_layout,
+                setting.size_pt,
+                p.revision_id,
+            );
+            for wl in wrapped {
+                col.push((p.id.clone(), p.element_type.clone(), align, wl));
+            }
+        }
+        col
+    };
+
+    let left_lines = wrap_column(&dd.left, 1.50, 4.35);
+    let right_lines = wrap_column(&dd.right, 4.61, 7.46);
+    let height = left_lines.len().max(right_lines.len());
+    let sb = if pb.is_top_of_page() { 0 } else { 1 };
+
+    if !pb.is_top_of_page() && sb + height > pb.remaining_lines() {
+        pb.start_new_page(doc, true, None);
+    } else {
+        pb.advance_blank_lines(sb);
+    }
+
+    let start_slot = pb.current_line_cursor;
+    for (idx, (pid, et, align, wl)) in left_lines.into_iter().enumerate() {
+        let slot = start_slot + idx;
+        if slot < pb.max_lines {
+            let rev_mark = revision_mark_for(doc, wl.revision_id);
+            pb.push_line_at(
+                PositionedLine {
+                    paragraph_id: pid,
+                    block_index,
+                    element_type: et,
+                    kind: LineKind::DualDialogueLeft,
+                    text: wl.text,
+                    spans: wl.spans,
+                    line_slot: slot,
+                    x_pt: wl.left_in * PT_PER_INCH,
+                    y_pt: 0.0,
+                    width_pt: (wl.right_in - wl.left_in) * PT_PER_INCH,
+                    alignment: align,
+                    scene_number: None,
+                    revision_mark: rev_mark,
+                    revision_id: wl.revision_id,
+                    char_start: wl.char_start,
+                    char_end: wl.char_end,
+                },
+                slot,
+            );
+        }
+    }
+    for (idx, (pid, et, align, wl)) in right_lines.into_iter().enumerate() {
+        let slot = start_slot + idx;
+        if slot < pb.max_lines {
+            let rev_mark = revision_mark_for(doc, wl.revision_id);
+            pb.push_line_at(
+                PositionedLine {
+                    paragraph_id: pid,
+                    block_index,
+                    element_type: et,
+                    kind: LineKind::DualDialogueRight,
+                    text: wl.text,
+                    spans: wl.spans,
+                    line_slot: slot,
+                    x_pt: wl.left_in * PT_PER_INCH,
+                    y_pt: 0.0,
+                    width_pt: (wl.right_in - wl.left_in) * PT_PER_INCH,
+                    alignment: align,
+                    scene_number: None,
+                    revision_mark: rev_mark,
+                    revision_id: wl.revision_id,
+                    char_start: wl.char_start,
+                    char_end: wl.char_end,
+                },
+                slot,
+            );
+        }
+    }
+    pb.current_line_cursor = (start_slot + height).min(pb.max_lines);
+}
+
+fn push_wrapped_line(
+    pb: &mut PageBuilder,
+    para: &Paragraph,
+    block_index: usize,
+    alignment: Alignment,
+    wl: WrappedLine,
+    kind: LineKind,
+) {
+    let rev_mark = if wl.has_revision {
+        Some("*".to_string())
+    } else {
+        None
+    };
+    pb.push_line(PositionedLine {
+        paragraph_id: para.id.clone(),
+        block_index,
+        element_type: para.element_type.clone(),
+        kind,
+        text: wl.text,
+        spans: wl.spans,
+        line_slot: 0,
+        x_pt: wl.left_in * PT_PER_INCH,
+        y_pt: 0.0,
+        width_pt: (wl.right_in - wl.left_in) * PT_PER_INCH,
+        alignment,
+        scene_number: None,
+        revision_mark: rev_mark,
+        revision_id: wl.revision_id,
+        char_start: wl.char_start,
+        char_end: wl.char_end,
+    });
+}
+
+/// Expand FD13-compatible dynamic tokens (`{PAGE}`, `{DATE}`, `{REVISION}`, `{TITLE}`, `{AUTHOR}`)
+/// inside Header and Footer templates.
+fn expand_dynamic_hf_tokens(template: &str, doc: &Document, page_label: &str) -> String {
+    if template.is_empty() {
+        return String::new();
+    }
+    if !template.contains('{') {
+        return template.to_string();
+    }
+    let active_rev_name = doc
+        .revisions
+        .sets
+        .iter()
+        .find(|s| s.id == doc.revisions.active_set_id)
+        .map(|s| s.name.as_str())
+        .unwrap_or("");
+    let active_rev_date = doc
+        .revisions
+        .sets
+        .iter()
+        .find(|s| s.id == doc.revisions.active_set_id)
+        .map(|s| s.date.as_str())
+        .filter(|d| !d.trim().is_empty())
+        .or_else(|| {
+            let dd = doc.title_page.draft_date.trim();
+            if dd.is_empty() { None } else { Some(dd) }
+        })
+        .unwrap_or("");
+
+    template
+        .replace("{PAGE}", page_label)
+        .replace("{REVISION}", active_rev_name)
+        .replace("{DATE}", active_rev_date)
+        .replace("{TITLE}", doc.title_page.title.trim())
+        .replace("{AUTHOR}", doc.title_page.author.trim())
+}
+
+/// Lock pages: snapshots current natural page boundaries onto the first paragraph of every page,
+/// enabling production A-Pages (`42A`, `42B`) without shifting downstream page numbers.
+pub fn lock_pages(doc: &mut Document) {
+    // First clear existing locks and compute natural pagination
+    for block in &mut doc.blocks {
+        if let ContentBlock::Paragraph(p) = block {
+            p.locked_page_break = None;
+        }
+    }
+    doc.locked_pages.pages_locked = false;
+    let layout = paginate(doc);
+
+    for page in &layout.pages {
+        if let Some(first_content) = page
+            .lines
+            .iter()
+            .find(|l| !l.paragraph_id.is_empty() && l.kind == LineKind::Content)
+        {
+            if let Some(ContentBlock::Paragraph(p)) = doc.blocks.get_mut(first_content.block_index)
+            {
+                if p.id == first_content.paragraph_id {
+                    p.locked_page_break = Some(page.label.clone());
+                }
+            }
+        }
+    }
+    doc.locked_pages.pages_locked = true;
+}
+
+/// Unlock pages: clears all locked page anchors and restores dynamic pagination.
+pub fn unlock_pages(doc: &mut Document) {
+    for block in &mut doc.blocks {
+        if let ContentBlock::Paragraph(p) = block {
+            p.locked_page_break = None;
+        }
+    }
+    doc.locked_pages.pages_locked = false;
+}
+
+/// Number and lock all scenes (1, 2, 3...) — preserving already locked scene numbers
+/// and assigning Hollywood A-Scene numbers (e.g., `42A`, `42B`, or `A1` before scene 1)
+/// to newly inserted scenes between locked scenes without shifting subsequent scene numbers!
+pub fn number_and_lock_scenes(doc: &mut Document) {
+    doc.page_layout.show_scene_numbers = true;
+    doc.locked_pages.scenes_locked = true;
+
+    // Collect indices of SceneHeadings that already have locked numbers
+    let existing_nums: Vec<Option<String>> = doc
+        .blocks
+        .iter()
+        .map(|b| match b {
+            ContentBlock::Paragraph(p) if p.element_type == ElementType::SceneHeading => p
+                .scene_properties
+                .as_ref()
+                .and_then(|sp| sp.number.clone())
+                .filter(|n| !n.trim().is_empty()),
+            _ => None,
+        })
+        .collect();
+
+    let mut last_base: Option<String> = None;
+    let mut a_suffix: u32 = 0;
+    let mut seq: usize = 0;
+
+    for idx in 0..doc.blocks.len() {
+        let is_heading = matches!(
+            &doc.blocks[idx],
+            ContentBlock::Paragraph(p) if p.element_type == ElementType::SceneHeading
+        );
+        if !is_heading {
+            continue;
+        }
+        if let Some(existing) = &existing_nums[idx] {
+            last_base = Some(existing.clone());
+            a_suffix = 0;
+            if let Ok(parsed) = existing.trim().parse::<usize>() {
+                seq = parsed;
+            }
+            continue;
+        }
+
+        let has_locked_ahead = existing_nums[idx + 1..].iter().any(|o| o.is_some());
+        let assigned = if has_locked_ahead {
+            a_suffix += 1;
+            let sfx = alpha_suffix(a_suffix);
+            match &last_base {
+                Some(base) => format!("{}{}", base, sfx),
+                None => format!("{}1", sfx),
+            }
+        } else {
+            seq += 1;
+            a_suffix = 0;
+            let lbl = seq.to_string();
+            last_base = Some(lbl.clone());
+            lbl
+        };
+
+        if let ContentBlock::Paragraph(p) = &mut doc.blocks[idx] {
+            let sp = p.scene_properties.get_or_insert_with(SceneProperties::default);
+            sp.number = Some(assigned);
+        }
+    }
+}

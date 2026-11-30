@@ -1,0 +1,28 @@
+# Build outputs & dependencies
+/target/
+/dist/
+/node_modules/
+/src-tauri/target/
+/src-tauri/gen/
+
+# Local test cache & logs
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Windows shortcuts & local editor configs
+*.lnk
+.vscode/
+.idea/
+
+# Local calibration screenplays & reference PDFs (NEVER commit third-party scripts!)
+/_COPYRIGHT_DA_SPOSTARE/
+*.pdf
+/calibration/*.fdx
+/calibration/*.pdf
+/calibration/*.fountain
+/calibration/*.docx
+/calibration/*.rtf
+!/samples/*.fdx

@@ -1,0 +1,520 @@
+﻿import React, { useEffect, useMemo, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { BackupEntry, DocumentModel, ScriptSpellIssue, UiLanguage } from "../../types";
+import { t } from "../../i18n";
+
+export const BackupsModal: React.FC<{
+  recentFiles: string[];
+  backups: BackupEntry[];
+  language: UiLanguage;
+  onOpenPath: (path: string) => void;
+  onClose: () => void;
+}> = ({ recentFiles, backups, language, onOpenPath, onClose }) => {
+  const formatTime = (epoch: number) => {
+    if (!epoch) return "";
+    return new Date(epoch * 1000).toLocaleString();
+  };
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal" style={{ width: 780 }} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header">
+          <h2>{t(language, "recentBackupsTitle")}</h2>
+          <button className="btn" onClick={onClose}>
+            {t(language, "close")}
+          </button>
+        </div>
+        <div className="modal-body">
+          <div className="inspector-section-title">
+            {t(language, "recentFiles")} ({recentFiles.length})
+          </div>
+          {recentFiles.length === 0 ? (
+            <div style={{ color: "var(--text-muted)", fontSize: 12 }}>
+              No recent files yet. Open or save a .fdx file to see it here.
+            </div>
+          ) : (
+            <table className="data-table">
+              <tbody>
+                {recentFiles.map((p) => (
+                  <tr key={p}>
+                    <td style={{ fontFamily: "var(--script-font)" }}>{p}</td>
+                    <td style={{ width: 90, textAlign: "right" }}>
+                      <button
+                        className="btn active"
+                        onClick={() => {
+                          onOpenPath(p);
+                          onClose();
+                        }}
+                      >
+                        Open
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+
+          <div className="inspector-section-title" style={{ marginTop: 12 }}>
+            Autosave Backups ({backups.length} snapshots in %LOCALAPPDATA%\Screenplay\backups)
+          </div>
+          {backups.length === 0 ? (
+            <div style={{ color: "var(--text-muted)", fontSize: 12 }}>
+              Autosave runs automatically every 30 seconds while you write.
+            </div>
+          ) : (
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Snapshot</th>
+                  <th>Saved</th>
+                  <th>Size</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                {backups.map((b) => (
+                  <tr key={b.path}>
+                    <td style={{ fontFamily: "var(--script-font)" }}>{b.name}</td>
+                    <td>{formatTime(b.modified_epoch)}</td>
+                    <td>{(b.size_bytes / 1024).toFixed(1)} KB</td>
+                    <td style={{ textAlign: "right" }}>
+                      <button
+                        className="btn active"
+                        onClick={() => {
+                          onOpenPath(b.path);
+                          onClose();
+                        }}
+                      >
+                        Restore
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+
+
+
+export interface PaletteCommand {
+  id: string;
+  label: string;
+  shortcut?: string;
+  run: () => void;
+}
+
+export const CommandPaletteModal: React.FC<{
+  commands: PaletteCommand[];
+  language: UiLanguage;
+  onClose: () => void;
+}> = ({ commands, language, onClose }) => {
+  const [q, setQ] = useState("");
+  const filtered = useMemo(() => {
+    const ql = q.trim().toLowerCase();
+    if (!ql) return commands;
+    return commands.filter(
+      (c) =>
+        c.label.toLowerCase().includes(ql) ||
+        (c.shortcut && c.shortcut.toLowerCase().includes(ql))
+    );
+  }, [commands, q]);
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal" style={{ width: 540 }} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header">
+          <input
+            className="search-input"
+            style={{ width: "100%", fontSize: 13 }}
+            placeholder={t(language, "commandPlaceholder")}
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            autoFocus
+            onKeyDown={(e) => {
+              if (e.key === "Escape") onClose();
+              if (e.key === "Enter" && filtered[0]) {
+                filtered[0].run();
+                onClose();
+              }
+            }}
+          />
+        </div>
+        <div className="modal-body" style={{ maxHeight: 420, gap: 4 }}>
+          {filtered.map((cmd) => (
+            <button
+              key={cmd.id}
+              className="btn"
+              style={{
+                justifyContent: "space-between",
+                width: "100%",
+                padding: "8px 12px",
+                textAlign: "left",
+              }}
+              onClick={() => {
+                cmd.run();
+                onClose();
+              }}
+            >
+              <span>{cmd.label}</span>
+              {cmd.shortcut && (
+                <span style={{ color: "var(--text-muted)", fontSize: 11 }}>{cmd.shortcut}</span>
+              )}
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+
+
+export const SpellcheckModal: React.FC<{
+  doc: DocumentModel;
+  language: UiLanguage;
+  spellcheckEnabled: boolean;
+  spellcheckLanguage: string;
+  customDictionary: string[];
+  onToggleEnabled: (enabled: boolean) => void;
+  onChangeSpellLanguage: (lang: string) => void;
+  onAddDictionaryWord: (word: string) => void;
+  onRemoveDictionaryWord: (word: string) => void;
+  onReplaceIssue: (blockIndex: number, start: number, length: number, replacement: string) => void;
+  onJumpToBlock: (blockIndex: number) => void;
+  onClose: () => void;
+}> = ({
+  doc,
+  language,
+  spellcheckEnabled,
+  spellcheckLanguage,
+  customDictionary,
+  onToggleEnabled,
+  onChangeSpellLanguage,
+  onAddDictionaryWord,
+  onRemoveDictionaryWord,
+  onReplaceIssue,
+  onJumpToBlock,
+  onClose,
+}) => {
+  const [tab, setTab] = useState<"scan" | "dict">("scan");
+  const [availableLangs, setAvailableLangs] = useState<string[]>(["it-IT", "en-US"]);
+  const [issues, setIssues] = useState<ScriptSpellIssue[]>([]);
+  const [scanning, setScanning] = useState(false);
+  const [hasScanned, setHasScanned] = useState(false);
+  const [newWord, setNewWord] = useState("");
+
+  useEffect(() => {
+    invoke<string[]>("spellcheck_languages_cmd")
+      .then((list) => {
+        if (list.length > 0) setAvailableLangs(list);
+      })
+      .catch(() => {});
+  }, []);
+
+  const runScan = async (langOverride?: string) => {
+    setScanning(true);
+    try {
+      const res = await invoke<ScriptSpellIssue[]>("spellcheck_document_cmd", {
+        doc,
+        language: langOverride ?? spellcheckLanguage,
+      });
+      setIssues(res);
+      setHasScanned(true);
+    } catch {
+      setIssues([]);
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  useEffect(() => {
+    runScan();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [spellcheckLanguage, customDictionary]);
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal" style={{ width: 720 }} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header">
+          <h2>
+            {language === "it"
+              ? "Controllo Ortografico & Dizionario Personalizzato"
+              : "Spellcheck & Custom Dictionary"}
+          </h2>
+          <button className="btn" onClick={onClose}>
+            {t(language, "close")}
+          </button>
+        </div>
+        <div className="modal-body">
+          <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={spellcheckEnabled}
+                onChange={(e) => onToggleEnabled(e.target.checked)}
+              />
+              <span>
+                {language === "it"
+                  ? "Controllo ortografico dal vivo mentre scrivi"
+                  : "Live spellcheck while typing"}
+              </span>
+            </label>
+            <div style={{ display: "flex", alignItems: "center", gap: 6, marginLeft: "auto" }}>
+              <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                {language === "it" ? "Lingua dizionario:" : "Dictionary language:"}
+              </span>
+              <select
+                className="select-control"
+                value={spellcheckLanguage}
+                onChange={(e) => onChangeSpellLanguage(e.target.value)}
+              >
+                {availableLangs.map((lg) => (
+                  <option key={lg} value={lg}>
+                    {lg}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="tab-row">
+            <button
+              className={`btn ${tab === "scan" ? "active" : ""}`}
+              onClick={() => setTab("scan")}
+            >
+              {language === "it" ? "Errori nel copione" : "Script Errors"} ({issues.length})
+            </button>
+            <button
+              className={`btn ${tab === "dict" ? "active" : ""}`}
+              onClick={() => setTab("dict")}
+            >
+              {language === "it" ? "Dizionario personalizzato" : "Custom Dictionary"} (
+              {customDictionary.length})
+            </button>
+            {tab === "scan" && (
+              <button
+                className="btn primary"
+                style={{ marginLeft: "auto" }}
+                disabled={scanning}
+                onClick={() => runScan()}
+              >
+                {scanning
+                  ? language === "it"
+                    ? "Scansione..."
+                    : "Scanning..."
+                  : language === "it"
+                  ? "Riscansiona copione"
+                  : "Rescan Script"}
+              </button>
+            )}
+          </div>
+
+          {tab === "scan" ? (
+            issues.length === 0 ? (
+              <div style={{ padding: 24, textAlign: "center", color: "var(--text-muted)" }}>
+                {scanning
+                  ? language === "it"
+                    ? "Analisi ortografica in corso..."
+                    : "Scanning screenplay..."
+                  : hasScanned
+                  ? language === "it"
+                    ? "Nessun errore ortografico rilevato! (Nomi dei personaggi e location sono esclusi automaticamente.)"
+                    : "No spelling errors found! (Character names & locations are whitelisted automatically.)"
+                  : ""}
+              </div>
+            ) : (
+              <div style={{ maxHeight: 380, overflowY: "auto", display: "flex", flexDirection: "column", gap: 8 }}>
+                {issues.map((iss, i) => (
+                  <div
+                    key={`${iss.block_index}-${iss.start}-${i}`}
+                    style={{
+                      border: "1px solid var(--border)",
+                      borderRadius: 6,
+                      padding: 10,
+                      background: "var(--bg-app)",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 6,
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                      <div>
+                        <strong style={{ color: "#f87171", fontFamily: "var(--script-font)" }}>
+                          {iss.word}
+                        </strong>
+                        <span style={{ fontSize: 11, color: "var(--text-muted)", marginLeft: 10 }}>
+                          {iss.context}
+                        </span>
+                      </div>
+                      <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                        <button
+                          className="btn"
+                          style={{ fontSize: 11, padding: "2px 8px" }}
+                          onClick={() => {
+                            onJumpToBlock(iss.block_index);
+                            onClose();
+                          }}
+                        >
+                          {language === "it" ? "Vai" : "Jump"}
+                        </button>
+                        <button
+                          className="btn"
+                          style={{ fontSize: 11, padding: "2px 8px" }}
+                          onClick={() => onAddDictionaryWord(iss.word)}
+                        >
+                          + {language === "it" ? "Dizionario" : "Dictionary"}
+                        </button>
+                      </div>
+                    </div>
+                    {iss.suggestions.length > 0 && (
+                      <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                        <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                          {language === "it" ? "Suggerimenti:" : "Suggestions:"}
+                        </span>
+                        {iss.suggestions.map((sug) => (
+                          <button
+                            key={sug}
+                            className="btn"
+                            style={{ fontSize: 11, padding: "2px 8px", color: "var(--accent)" }}
+                            onClick={() => {
+                              onReplaceIssue(iss.block_index, iss.start, iss.length, sug);
+                              setIssues((prev) => prev.filter((_, idx) => idx !== i));
+                            }}
+                          >
+                            {sug}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              <div style={{ display: "flex", gap: 8 }}>
+                <input
+                  className="search-input"
+                  value={newWord}
+                  onChange={(e) => setNewWord(e.target.value)}
+                  placeholder={
+                    language === "it"
+                      ? "Aggiungi parola o nome (es. CYBERPUNK, VALERIO)..."
+                      : "Add custom word or name..."
+                  }
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && newWord.trim()) {
+                      onAddDictionaryWord(newWord.trim());
+                      setNewWord("");
+                    }
+                  }}
+                />
+                <button
+                  className="btn primary"
+                  disabled={!newWord.trim()}
+                  onClick={() => {
+                    onAddDictionaryWord(newWord.trim());
+                    setNewWord("");
+                  }}
+                >
+                  {language === "it" ? "Aggiungi" : "Add"}
+                </button>
+              </div>
+              {customDictionary.length === 0 ? (
+                <div style={{ color: "var(--text-muted)", fontSize: 12, padding: 14 }}>
+                  {language === "it"
+                    ? "Il dizionario personalizzato è vuoto. Puoi aggiungere parole da qui o con tasto destro su qualsiasi parola sottolineata."
+                    : "Custom dictionary is empty. Add words here or right-click any underlined word."}
+                </div>
+              ) : (
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 6, maxHeight: 300, overflowY: "auto" }}>
+                  {customDictionary.map((w) => (
+                    <span
+                      key={w}
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 6,
+                        padding: "4px 9px",
+                        borderRadius: 99,
+                        border: "1px solid var(--border)",
+                        background: "var(--bg-app)",
+                        fontSize: 12,
+                      }}
+                    >
+                      {w}
+                      <button
+                        className="btn"
+                        style={{ padding: "0 4px", fontSize: 11, border: "none" }}
+                        onClick={() => onRemoveDictionaryWord(w)}
+                        title={language === "it" ? "Rimuovi" : "Remove"}
+                      >
+                        &times;
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+
+
+export const UnsavedChangesModal: React.FC<{
+  language: UiLanguage;
+  actionLabel: string;
+  onSaveAndContinue: () => void;
+  onDiscardAndContinue: () => void;
+  onCancel: () => void;
+}> = ({ language, actionLabel, onSaveAndContinue, onDiscardAndContinue, onCancel }) => {
+  return (
+    <div className="modal-backdrop" onClick={onCancel}>
+      <div className="modal" style={{ width: 460 }} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header">
+          <h2>
+            {language === "it" ? "Modifiche non salvate" : "Unsaved Changes"}
+          </h2>
+          <button className="btn" onClick={onCancel}>
+            {t(language, "cancel")}
+          </button>
+        </div>
+        <div className="modal-body">
+          <p style={{ margin: 0, lineHeight: 1.5, color: "var(--text-main)" }}>
+            {language === "it"
+              ? `Hai modifiche non salvate nella sceneggiatura corrente. Vuoi salvare prima di ${actionLabel}?`
+              : `You have unsaved changes in the current screenplay. Save before ${actionLabel}?`}
+          </p>
+        </div>
+        <div className="modal-footer" style={{ justifyContent: "space-between" }}>
+          <button
+            className="btn danger-active"
+            onClick={onDiscardAndContinue}
+          >
+            {language === "it" ? "Scarta modifiche" : "Discard Changes"}
+          </button>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button className="btn" onClick={onCancel}>
+              {t(language, "cancel")}
+            </button>
+            <button className="btn primary" onClick={onSaveAndContinue}>
+              {language === "it" ? "Salva e continua" : "Save & Continue"}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+

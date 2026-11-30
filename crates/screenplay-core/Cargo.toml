@@ -1,0 +1,17 @@
+[package]
+name = "screenplay-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description.workspace = true
+repository.workspace = true
+
+[dependencies]
+quick-xml = "0.37"
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+uuid = { version = "1", features = ["v4"] }
+flate2 = "1"
+
+[dev-dependencies]
+pretty_assertions = "1"
