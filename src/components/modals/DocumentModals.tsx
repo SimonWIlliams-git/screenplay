@@ -545,9 +545,19 @@ export const HeaderFooterModal: React.FC<{
 
 export const TemplatePickerModal: React.FC<{
   language: UiLanguage;
+  initialMode?: "new" | "apply";
   onPickTemplate: (templateId: string) => void;
+  onApplyFormatTemplate?: (templateId: string) => void;
   onClose: () => void;
-}> = ({ language, onPickTemplate, onClose }) => {
+}> = ({
+  language,
+  initialMode = "new",
+  onPickTemplate,
+  onApplyFormatTemplate,
+  onClose,
+}) => {
+  const [mode, setMode] = useState<"new" | "apply">(initialMode);
+
   const templates = [
     {
       id: "feature",
@@ -564,6 +574,14 @@ export const TemplatePickerModal: React.FC<{
       titleEn: "European Feature (A4)",
       descIt: "Formato A4 210×297 mm professionale, pronto per produzioni europee, RAI e bandi ministeriali.",
       descEn: "Professional A4 210×297 mm screenplay format for European productions.",
+    },
+    {
+      id: "tv_drama_1hr",
+      badge: "TV 1-HOUR",
+      titleIt: "Dramma Televisivo (1 Ora)",
+      titleEn: "1-Hour TV Drama",
+      descIt: "Standard serie TV 1 ora: intestazioni in grassetto, cambi atto (TEASER / ACT ONE) con salto pagina e header episodico.",
+      descEn: "Network / prestige 1-hour drama standard: bold sluglines, page-breaking Act headers (TEASER / ACT ONE), and episodic running header.",
     },
     {
       id: "sitcom",
@@ -601,16 +619,49 @@ export const TemplatePickerModal: React.FC<{
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal" style={{ width: 680 }} onClick={(e) => e.stopPropagation()}>
+      <div className="modal" style={{ width: 700 }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h2>
-            {language === "it" ? "Nuovo Progetto — Scegli Template" : "New Project — Choose Template"}
+            {mode === "apply"
+              ? language === "it"
+                ? "Cambia Modello di Formattazione (Copione Corrente)"
+                : "Switch Format Template (Current Script)"
+              : language === "it"
+              ? "Nuovo Progetto — Scegli Template"
+              : "New Project — Choose Template"}
           </h2>
           <button className="btn" onClick={onClose}>
             {t(language, "cancel")}
           </button>
         </div>
         <div className="modal-body">
+          {onApplyFormatTemplate && (
+            <div className="tab-row" style={{ marginBottom: 6 }}>
+              <button
+                className={`btn ${mode === "apply" ? "active" : ""}`}
+                onClick={() => setMode("apply")}
+              >
+                {language === "it"
+                  ? "Applica al copione attuale (mantieni testo)"
+                  : "Apply to current script (keep text)"}
+              </button>
+              <button
+                className={`btn ${mode === "new" ? "active" : ""}`}
+                onClick={() => setMode("new")}
+              >
+                {language === "it"
+                  ? "Crea nuovo copione da template"
+                  : "Create new script from template"}
+              </button>
+            </div>
+          )}
+          {mode === "apply" && (
+            <p style={{ margin: "0 0 8px", fontSize: 12, color: "var(--text-muted)" }}>
+              {language === "it"
+                ? "Aggiorna istantaneamente margini, stili, interlinea e formato pagina sul copione aperto senza perdere testo, note o revisioni (annullabile con Ctrl+Z)."
+                : "Instantly updates margins, styles, spacing, and page layout on your open script without losing any text, notes, or revisions (undoable with Ctrl+Z)."}
+            </p>
+          )}
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
             {templates.map((tpl) => (
               <button
@@ -626,7 +677,11 @@ export const TemplatePickerModal: React.FC<{
                   whiteSpace: "normal",
                 }}
                 onClick={() => {
-                  onPickTemplate(tpl.id);
+                  if (mode === "apply" && onApplyFormatTemplate) {
+                    onApplyFormatTemplate(tpl.id);
+                  } else {
+                    onPickTemplate(tpl.id);
+                  }
                   onClose();
                 }}
               >

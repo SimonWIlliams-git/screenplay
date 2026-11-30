@@ -1340,4 +1340,47 @@ ET\n",
         assert_eq!(texts[3], "INT. APARTMENT - NIGHT");
         assert_eq!(texts[4], "Bottom scene action.");
     }
+
+    #[test]
+    fn apply_format_template_switches_feature_to_tv_drama_and_stageplay_in_place() {
+        let mut doc = Document::new_from_template("feature");
+        let original_block_count = doc.blocks.len();
+        let original_first_text = match &doc.blocks[0] {
+            ContentBlock::Paragraph(p) => p.plain_text(),
+            _ => String::new(),
+        };
+        let mut cache = crate::paginator::PaginationWrapCache::new();
+        let lay_feature = crate::paginator::paginate_with_cache(&doc, &mut cache);
+        assert!(
+            !lay_feature.pages[0].lines[0].spans[0].style.bold,
+            "Feature film scene headings default to non-bold"
+        );
+
+        // Switch existing script to 1-Hour TV Drama without losing text
+        doc.apply_format_template("tv_drama_1hr");
+        assert_eq!(doc.blocks.len(), original_block_count);
+        if let ContentBlock::Paragraph(p) = &doc.blocks[0] {
+            assert_eq!(p.plain_text(), original_first_text);
+        }
+        let lay_tv = crate::paginator::paginate_with_cache(&doc, &mut cache);
+        assert!(
+            lay_tv.pages[0].lines[0].spans[0].style.bold,
+            "1-Hour TV Drama scene headings must immediately update to bold on repagination"
+        );
+        assert!(
+            doc.setting_for(&ElementType::Custom("New Act".to_string()))
+                .starts_new_page
+        );
+
+        // Switch to Stageplay (centered character + italic indented stage directions) and verify instant reflow
+        doc.apply_format_template("stageplay");
+        let lay_stage = crate::paginator::paginate_with_cache(&doc, &mut cache);
+        let action_line = lay_stage.pages[0]
+            .lines
+            .iter()
+            .find(|l| l.element_type == ElementType::Action)
+            .expect("action line");
+        assert!(action_line.spans[0].style.italic);
+        assert!(action_line.x_pt >= 2.9 * 72.0);
+    }
 }

@@ -532,6 +532,7 @@ fn doc_wrap_fingerprint(doc: &Document) -> u64 {
         es.right_indent_in.to_bits().hash(&mut h);
         es.first_indent_in.to_bits().hash(&mut h);
         es.space_before_pt.to_bits().hash(&mut h);
+        es.spacing.to_bits().hash(&mut h);
         es.size_pt.to_bits().hash(&mut h);
         es.style.bold.hash(&mut h);
         es.style.italic.hash(&mut h);

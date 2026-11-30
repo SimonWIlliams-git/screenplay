@@ -70,6 +70,7 @@ interface StudioHeaderProps {
   onOpenSpellcheck: () => void;
   onOpenSmartType: () => void;
   onOpenTitlePage: () => void;
+  onOpenFormatTemplates: () => void;
   onOpenPageLayout: () => void;
   onOpenElementSettings: () => void;
   onOpenHeaderFooter: () => void;
@@ -122,6 +123,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = React.memo(({
   onOpenSpellcheck,
   onOpenSmartType,
   onOpenTitlePage,
+  onOpenFormatTemplates,
   onOpenPageLayout,
   onOpenElementSettings,
   onOpenHeaderFooter,
@@ -355,6 +357,17 @@ export const StudioHeader: React.FC<StudioHeaderProps> = React.memo(({
                 <button className="menu-item" onClick={() => runMenuAction(onOpenTitlePage)}>
                   <span className="menu-item-left">
                     <FileText size={14} /> {t(language, "titlePage")}
+                  </span>
+                </button>
+                <button
+                  className="menu-item"
+                  onClick={() => runMenuAction(onOpenFormatTemplates)}
+                >
+                  <span className="menu-item-left">
+                    <Sparkles size={14} />{" "}
+                    {language === "it"
+                      ? "Cambia Modello / Formato (Film, TV 1h, Sitcom…)"
+                      : "Switch Format Template (Feature, 1-Hr TV, Sitcom…)"}
                   </span>
                 </button>
                 <button className="menu-item" onClick={() => runMenuAction(onOpenPageLayout)}>

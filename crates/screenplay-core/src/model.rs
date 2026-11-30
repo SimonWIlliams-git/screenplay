@@ -948,20 +948,96 @@ impl Document {
         }
     }
 
-    /// Create a new document initialized from an industry-standard writing template:
-    /// `"feature"`, `"feature_a4"`, `"sitcom"`, `"stageplay"`, `"comic"`, `"av_doc"`.
-    pub fn new_from_template(template_id: &str) -> Self {
-        let mut doc = Self::new_us_letter_screenplay();
+    /// Apply an industry-standard formatting template's page layout & element styles
+    /// IN-PLACE to an existing screenplay without erasing any text, notes, revisions, or beats.
+    /// Supported `template_id` values:
+    /// `"feature"`, `"feature_a4"`, `"tv_drama_1hr"`, `"sitcom"`, `"stageplay"`, `"comic"`, `"av_doc"`.
+    pub fn apply_format_template(&mut self, template_id: &str) {
+        let base = Self::new_us_letter_screenplay();
+        self.page_layout = base.page_layout;
+        self.element_settings = base.element_settings;
+
+        let upsert_custom_setting = |settings: &mut Vec<ElementSetting>, item: ElementSetting| {
+            if let Some(existing) = settings
+                .iter_mut()
+                .find(|s| s.element_type == item.element_type)
+            {
+                *existing = item;
+            } else {
+                settings.push(item);
+            }
+        };
+
         match template_id {
             "feature_a4" => {
-                doc.page_layout = PageLayout::a4_european();
-                doc.title_page.title = "UNTITLED FEATURE (A4)".to_string();
-                doc
+                self.page_layout = PageLayout::a4_european();
+            }
+            "tv_drama_1hr" => {
+                // 1-Hour Single-Cam TV Drama (Network / HBO / Streaming standard):
+                // US Letter 54 lines/page, bold ALL-CAPS Scene Headings, centered underlined Act breaks
+                // starting on fresh pages, and episodic running header `{TITLE} — {REVISION}`.
+                for s in &mut self.element_settings {
+                    match s.element_type {
+                        ElementType::SceneHeading => {
+                            s.style.bold = true;
+                            s.style.all_caps = true;
+                        }
+                        ElementType::Shot => {
+                            s.style.bold = true;
+                            s.style.all_caps = true;
+                        }
+                        _ => {}
+                    }
+                }
+                upsert_custom_setting(
+                    &mut self.element_settings,
+                    ElementSetting {
+                        element_type: ElementType::Custom("New Act".to_string()),
+                        left_indent_in: 1.50,
+                        right_indent_in: 7.50,
+                        first_indent_in: 0.0,
+                        space_before_pt: 0.0,
+                        spacing: 1.0,
+                        alignment: Alignment::Center,
+                        style: TextStyle {
+                            bold: true,
+                            underline: true,
+                            all_caps: true,
+                            ..Default::default()
+                        },
+                        font: "Courier Final Draft".to_string(),
+                        size_pt: 12.0,
+                        starts_new_page: true,
+                    },
+                );
+                upsert_custom_setting(
+                    &mut self.element_settings,
+                    ElementSetting {
+                        element_type: ElementType::Custom("End of Act".to_string()),
+                        left_indent_in: 1.50,
+                        right_indent_in: 7.50,
+                        first_indent_in: 0.0,
+                        space_before_pt: 24.0,
+                        spacing: 1.0,
+                        alignment: Alignment::Center,
+                        style: TextStyle {
+                            bold: true,
+                            underline: true,
+                            all_caps: true,
+                            ..Default::default()
+                        },
+                        font: "Courier Final Draft".to_string(),
+                        size_pt: 12.0,
+                        starts_new_page: false,
+                    },
+                );
+                if self.header_and_footer.header_left_text.trim().is_empty() {
+                    self.header_and_footer.header_left_text = "{TITLE} — {REVISION}".to_string();
+                }
             }
             "sitcom" => {
-                // TV Multi-Cam Sitcom (FD13 Multi-Cam style: underlined Scene Headings, double-spaced Dialogue!)
-                doc.title_page.title = "UNTITLED SITCOM — EPISODE 101".to_string();
-                for s in &mut doc.element_settings {
+                // TV Multi-Cam Sitcom (FD13 Multi-Cam style: underlined Scene Headings, ALL-CAPS Action, double-spaced Dialogue!)
+                for s in &mut self.element_settings {
                     match s.element_type {
                         ElementType::SceneHeading => {
                             s.style.underline = true;
@@ -978,6 +1054,136 @@ impl Document {
                         _ => {}
                     }
                 }
+                upsert_custom_setting(
+                    &mut self.element_settings,
+                    ElementSetting {
+                        element_type: ElementType::Custom("New Act".to_string()),
+                        left_indent_in: 1.50,
+                        right_indent_in: 7.50,
+                        first_indent_in: 0.0,
+                        space_before_pt: 0.0,
+                        spacing: 1.0,
+                        alignment: Alignment::Center,
+                        style: TextStyle {
+                            underline: true,
+                            all_caps: true,
+                            ..Default::default()
+                        },
+                        font: "Courier Final Draft".to_string(),
+                        size_pt: 12.0,
+                        starts_new_page: true,
+                    },
+                );
+            }
+            "stageplay" => {
+                // Stageplay (FD13 Dramatists Guild style: centered Character, full-width Dialogue, indented italic Stage Directions)
+                for s in &mut self.element_settings {
+                    match s.element_type {
+                        ElementType::SceneHeading => {
+                            s.alignment = Alignment::Center;
+                            s.style.underline = true;
+                        }
+                        ElementType::Character => {
+                            s.alignment = Alignment::Center;
+                            s.left_indent_in = 1.50;
+                            s.right_indent_in = 7.50;
+                        }
+                        ElementType::Dialogue => {
+                            s.left_indent_in = 1.50;
+                            s.right_indent_in = 7.50;
+                        }
+                        ElementType::Action => {
+                            s.left_indent_in = 3.00;
+                            s.right_indent_in = 7.25;
+                            s.style.italic = true;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            "comic" => {
+                // Comic Book / Graphic Novel Script (PAGE / PANEL / CAPTION / SFX / DIALOGUE)
+                for s in &mut self.element_settings {
+                    if s.element_type == ElementType::SceneHeading {
+                        s.style.bold = true;
+                        s.style.underline = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Create a new document initialized from an industry-standard writing template:
+    /// `"feature"`, `"feature_a4"`, `"tv_drama_1hr"`, `"sitcom"`, `"stageplay"`, `"comic"`, `"av_doc"`.
+    pub fn new_from_template(template_id: &str) -> Self {
+        let mut doc = Self::new_us_letter_screenplay();
+        doc.apply_format_template(template_id);
+        match template_id {
+            "feature_a4" => {
+                doc.title_page.title = "UNTITLED FEATURE (A4)".to_string();
+                doc
+            }
+            "tv_drama_1hr" => {
+                doc.title_page.title = "UNTITLED 1-HOUR DRAMA — EPISODE 101".to_string();
+                doc.blocks = vec![
+                    ContentBlock::Paragraph(Paragraph::new(
+                        ElementType::Custom("New Act".to_string()),
+                        "TEASER",
+                    )),
+                    ContentBlock::Paragraph(Paragraph::new(
+                        ElementType::SceneHeading,
+                        "EXT. HARBOR PRECINCT — NIGHT",
+                    )),
+                    ContentBlock::Paragraph(Paragraph::new(
+                        ElementType::Action,
+                        "Sodium lamps shimmer across wet asphalt. DETECTIVE MARA VANCE (40s) steps out of an unmarked sedan and eyes the crime-scene tape.",
+                    )),
+                    ContentBlock::Paragraph(Paragraph::new(ElementType::Character, "MARA")),
+                    ContentBlock::Paragraph(Paragraph::new(
+                        ElementType::Dialogue,
+                        "Tell me the harbor cameras were actually recording tonight.",
+                    )),
+                    ContentBlock::Paragraph(Paragraph::new(
+                        ElementType::Custom("End of Act".to_string()),
+                        "END OF TEASER",
+                    )),
+                    ContentBlock::Paragraph(Paragraph::new(
+                        ElementType::Custom("New Act".to_string()),
+                        "ACT ONE",
+                    )),
+                    ContentBlock::Paragraph(Paragraph::new(
+                        ElementType::SceneHeading,
+                        "INT. PRECINCT BRIEFING ROOM — MORNING",
+                    )),
+                    ContentBlock::Paragraph(Paragraph::new(
+                        ElementType::Action,
+                        "Case photos cover the glass wall. Mara pins a shipping manifest right beside the victim's timeline.",
+                    )),
+                ];
+                doc.outline_groups.push(OutlineGroup {
+                    id: Uuid::new_v4().to_string(),
+                    kind: "act".into(),
+                    title: "TEASER".into(),
+                    color: "#F59E0B".into(),
+                    start_block_index: 0,
+                    paragraph_id: doc.block_id_at(0),
+                    collapsed: false,
+                });
+                doc.outline_groups.push(OutlineGroup {
+                    id: Uuid::new_v4().to_string(),
+                    kind: "act".into(),
+                    title: "ACT ONE".into(),
+                    color: "#3B82F6".into(),
+                    start_block_index: 6,
+                    paragraph_id: doc.block_id_at(6),
+                    collapsed: false,
+                });
+                doc.refresh_smart_type();
+                doc
+            }
+            "sitcom" => {
+                doc.title_page.title = "UNTITLED SITCOM — EPISODE 101".to_string();
                 doc.blocks = vec![
                     ContentBlock::Paragraph(Paragraph::new(ElementType::Shot, "COLD OPEN")),
                     ContentBlock::Paragraph(Paragraph::new(
@@ -1013,31 +1219,7 @@ impl Document {
                 doc
             }
             "stageplay" => {
-                // Stageplay (FD13 Dramatists Guild style: centered Character, full-width Dialogue, indented Stage Directions)
                 doc.title_page.title = "UNTITLED STAGEPLAY".to_string();
-                for s in &mut doc.element_settings {
-                    match s.element_type {
-                        ElementType::SceneHeading => {
-                            s.alignment = Alignment::Center;
-                            s.style.underline = true;
-                        }
-                        ElementType::Character => {
-                            s.alignment = Alignment::Center;
-                            s.left_indent_in = 1.50;
-                            s.right_indent_in = 7.50;
-                        }
-                        ElementType::Dialogue => {
-                            s.left_indent_in = 1.50;
-                            s.right_indent_in = 7.50;
-                        }
-                        ElementType::Action => {
-                            s.left_indent_in = 3.00;
-                            s.right_indent_in = 7.25;
-                            s.style.italic = true;
-                        }
-                        _ => {}
-                    }
-                }
                 doc.blocks = vec![
                     ContentBlock::Paragraph(Paragraph::new(
                         ElementType::SceneHeading,
@@ -1071,14 +1253,7 @@ impl Document {
                 doc
             }
             "comic" => {
-                // Comic Book / Graphic Novel Script (PAGE / PANEL / CAPTION / SFX / DIALOGUE)
                 doc.title_page.title = "UNTITLED GRAPHIC NOVEL — ISSUE #1".to_string();
-                for s in &mut doc.element_settings {
-                    if s.element_type == ElementType::SceneHeading {
-                        s.style.bold = true;
-                        s.style.underline = true;
-                    }
-                }
                 doc.blocks = vec![
                     ContentBlock::Paragraph(Paragraph::new(
                         ElementType::SceneHeading,
@@ -1104,7 +1279,6 @@ impl Document {
                 doc
             }
             "av_doc" => {
-                // Documentary / Commercial 2-Column A/V Script using native DualDialogue columns!
                 doc.title_page.title = "UNTITLED DOCUMENTARY / A/V SPOT (2-COL)".to_string();
                 doc.blocks = vec![
                     ContentBlock::Paragraph(Paragraph::new(

@@ -568,6 +568,19 @@ fn new_document_from_template(
     }
 }
 
+/// Applies a formatting template (`feature`, `feature_a4`, `tv_drama_1hr`, `sitcom`, `stageplay`,
+/// `comic`, `av_doc`) IN-PLACE to the active screenplay without losing any text, notes, or beats,
+/// and immediately repaginates the entire script.
+#[tauri::command]
+fn apply_format_template_cmd(
+    doc: Option<Document>,
+    template_id: String,
+    state: State<'_, AppRuntimeState>,
+) -> Result<DocumentBundle, String> {
+    let (bundle, _) = mutate_active_doc(doc, &state, |d| d.apply_format_template(&template_id))?;
+    Ok(bundle)
+}
+
 /// Instant metadata-only sync (Beats, Highlights, Outline Groups, Bookmarks, Breakdown Tags):
 /// updates Rust cache in <0.1ms WITHOUT re-paginating the entire screenplay!
 #[tauri::command]
@@ -1596,6 +1609,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             new_document,
             new_document_from_template,
+            apply_format_template_cmd,
             get_startup_file,
             paginate_document,
             update_paragraph_delta,

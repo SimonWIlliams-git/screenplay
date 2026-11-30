@@ -188,7 +188,7 @@ export const App: React.FC = () => {
   const [showHeaderFooterModal, setShowHeaderFooterModal] = useState(false);
   const [showSpellcheckModal, setShowSpellcheckModal] = useState(false);
   const [showRevisionModal, setShowRevisionModal] = useState(false);
-  const [showTemplateModal, setShowTemplateModal] = useState(false);
+  const [templateModalMode, setTemplateModalMode] = useState<"new" | "apply" | null>(null);
   const [showPdfModal, setShowPdfModal] = useState(false);
   const [diffState, setDiffState] = useState<{
     report: ScriptDiffReport;
@@ -462,7 +462,7 @@ export const App: React.FC = () => {
       showHeaderFooterModal ||
       showSpellcheckModal ||
       showRevisionModal ||
-      showTemplateModal ||
+      !!templateModalMode ||
       showSmartTypeModal ||
       showCalibration ||
       showBackupsModal ||
@@ -481,7 +481,7 @@ export const App: React.FC = () => {
       else if (showHeaderFooterModal) setShowHeaderFooterModal(false);
       else if (showSpellcheckModal) setShowSpellcheckModal(false);
       else if (showRevisionModal) setShowRevisionModal(false);
-      else if (showTemplateModal) setShowTemplateModal(false);
+      else if (templateModalMode) setTemplateModalMode(null);
       else if (showSmartTypeModal) setShowSmartTypeModal(false);
       else if (showCalibration) setShowCalibration(false);
       else if (showBackupsModal) setShowBackupsModal(false);
@@ -500,7 +500,7 @@ export const App: React.FC = () => {
     showHeaderFooterModal,
     showSpellcheckModal,
     showRevisionModal,
-    showTemplateModal,
+    templateModalMode,
     showSmartTypeModal,
     showCalibration,
     showBackupsModal,
@@ -846,7 +846,7 @@ export const App: React.FC = () => {
   );
 
   const handleNew = () => {
-    setShowTemplateModal(true);
+    setTemplateModalMode("new");
   };
 
   const handleNewFromTemplate = (templateId: string) => {
@@ -861,6 +861,28 @@ export const App: React.FC = () => {
       setSelectedBlockIndex(0);
       setStatusMessage(`Created new screenplay from template "${templateId}".`);
     });
+  };
+
+  const handleApplyFormatTemplate = async (templateId: string) => {
+    if (!doc) return;
+    await flushPendingDelta();
+    setUndoStack((prev) => pushBoundedUndo(prev, { kind: "snapshot", doc }));
+    setRedoStack([]);
+    try {
+      const bundle = await invoke<DocumentBundle>("apply_format_template_cmd", {
+        doc: null,
+        templateId,
+      });
+      applyBundle(bundle);
+      setDirty(true);
+      setStatusMessage(
+        language === "it"
+          ? `Modello "${templateId}" applicato al copione corrente (${bundle.layout.total_pages} pagine).`
+          : `Applied "${templateId}" format template to current script (${bundle.layout.total_pages} pages).`
+      );
+    } catch (err) {
+      setStatusMessage(`Format template failed: ${String(err)}`);
+    }
   };
 
   const openFromPath = async (picked: string) => {
@@ -2305,6 +2327,7 @@ export const App: React.FC = () => {
           onOpenSpellcheck={() => setShowSpellcheckModal(true)}
           onOpenSmartType={() => setShowSmartTypeModal(true)}
           onOpenTitlePage={() => setShowTitleModal(true)}
+          onOpenFormatTemplates={() => setTemplateModalMode("apply")}
           onOpenPageLayout={() => setShowLayoutModal(true)}
           onOpenElementSettings={() => setShowElementSettingsModal(true)}
           onOpenHeaderFooter={() => setShowHeaderFooterModal(true)}
@@ -2685,11 +2708,13 @@ export const App: React.FC = () => {
         />
       )}
 
-      {showTemplateModal && (
+      {templateModalMode && (
         <TemplatePickerModal
           language={language}
+          initialMode={templateModalMode}
           onPickTemplate={handleNewFromTemplate}
-          onClose={() => setShowTemplateModal(false)}
+          onApplyFormatTemplate={handleApplyFormatTemplate}
+          onClose={() => setTemplateModalMode(null)}
         />
       )}
 
