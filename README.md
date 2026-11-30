@@ -24,12 +24,13 @@ Screenplay is a 100% local, zero-account, **~12 MB** desktop screenwriting studi
 ## Key Features
 
 ### Writing & Cinema Pagination
-- **Deterministic Rust Pagination Engine**: Exact US Letter (54 lines/page) & European A4 pagination with `(MORE)` / `(CONT'D)`, orphan/widow scene protection, sentence-boundary dialogue splitting, and **Locked Pages (`42A` / `42B`)** & **Locked A-Scenes**.
-- **Fluid Word-Processor Editing**: Direct on-page typing, live inline **Bold / Italic / Underline**, continuous **mouse & keyboard (`Shift + Arrows`)** cross-paragraph selection, multi-line smart screenplay paste, and SmartType autocomplete.
-- **Multi-Document Tabs**: Open and work on multiple screenplays simultaneously (`Ctrl+T`, `Ctrl+W`, `Ctrl+Tab`) with per-tab Undo/Redo and unsaved-change protection.
+- **Deterministic Rust Pagination Engine**: Exact US Letter (54 lines/page) & European A4 pagination with `(MORE)` / `(CONT'D)`, orphan/widow scene protection, element line spacing (`1.0` / `1.5` / `2.0` for Multi-Cam Sitcoms), sentence-boundary dialogue splitting, **incremental scene-boundary checkpoints**, and **Locked Pages (`42A` / `42B`)** & **Locked A-Scenes**.
+- **In-Place Format Template Switching**: Switch an open screenplay instantly between **Feature Film (US / A4)**, **1-Hour TV Drama**, **Multi-Cam Sitcom**, **Stageplay**, **Comic**, and **2-Col A/V** without losing a single line of text, notes, or beats (fully undoable with `Ctrl+Z`).
+- **Fluid Word-Processor Editing**: Direct on-page typing, live inline **Bold / Italic / Underline**, custom act-break elements (`New Act` / `End of Act`), continuous **mouse & keyboard (`Shift + Arrows`)** cross-paragraph selection, Rust multi-line smart screenplay paste, Rust full-text search (`Ctrl+F`), and SmartType autocomplete.
+- **Multi-Document Tabs & Rust Undo/Redo**: Open and work on multiple screenplays simultaneously (`Ctrl+T`, `Ctrl+W`, `Ctrl+Tab`) with per-tab Undo/Redo history stored directly inside Rust `TabCache` and per-tab unsaved-change protection.
 - **Dual Dialogue**: Direct on-page 2-column editing plus 1-click Merge & Split.
 - **Alternate Dialogues**: Save and switch multiple line takes right on any block.
-- **Native Spellcheck**: Built-in Windows `ISpellChecker` COM integration (EN / IT / multi-language) with live squiggles, right-click suggestions, and custom dictionary.
+- **Native Cross-Platform Spellcheck**: Built-in **Windows** (`ISpellChecker` COM), **macOS** (`NSSpellChecker` AppKit), and **Linux** (`hunspell` / `aspell`) backends with cinema terminology whitelist, live squiggles, right-click suggestions, and custom dictionary.
 
 ### Visual Planning & Revision Tools
 - **Pro Beat Board**: Freeform canvas + structural lane presets (**3-Act**, **Save the Cat**, **8 Sequences**), curved SVG arrows connecting beats, canvas zoom, scene sync, and vector `.svg` export.
@@ -95,9 +96,9 @@ npm run tauri build
 
 ```text
 Screenplay/
-├── crates/screenplay-core/   # Pure-Rust screenwriting engine (FDX, paginator, PDF/TTF subsetter, DOCX, diff, reports)
-├── src-tauri/                # Tauri v2 desktop bridge, Rust document RAM cache, Windows native spellcheck
-├── src/                      # React + TypeScript Studio UI
+├── crates/screenplay-core/   # Pure-Rust engine (FDX/FDR/PDF/DOCX/RTF/Fountain, checkpoint paginator, PDF/TTF subsetter, Beat SVG, diff, reports)
+├── src-tauri/                # Tauri v2 desktop bridge, Rust TabCache & Undo/Redo, native Windows/macOS/Linux spellcheck
+├── src/                      # React + TypeScript Studio UI (modular editor, Beat Board, Index Cards, Split View)
 ├── tests/                    # Zero-dependency Node unit test suite for frontend logic
 └── samples/                  # Original public-domain demo screenplay
 ```
@@ -106,7 +107,7 @@ Screenplay/
 
 ## Roadmap
 
-See [ROADMAP.md](ROADMAP.md) and the open [Milestones](https://github.com/SimonWIlliams-git/screenplay/milestones) for upcoming work toward `v0.2.0` (Rust Undo/Redo stack, native macOS/Linux spellcheck, Rust Beat Board SVG & search engine, and frontend modularization).
+See [ROADMAP.md](ROADMAP.md) for completed foundations and upcoming `v0.3.0` ideas (`screenplay-cli` headless companion, additional UI translations, custom user export presets, and optional code signing).
 
 ---
 

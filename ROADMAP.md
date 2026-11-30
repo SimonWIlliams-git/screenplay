@@ -1,6 +1,6 @@
 # Screenplay Roadmap
 
-This roadmap tracks completed foundations and upcoming priorities for **Screenplay**. Community suggestions and Pull Requests are always welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) and the open [Milestones](https://github.com/SimonWIlliams-git/screenplay/milestones).
+This roadmap tracks completed foundations and upcoming priorities for **Screenplay**. Community suggestions and Pull Requests are always welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ---
 

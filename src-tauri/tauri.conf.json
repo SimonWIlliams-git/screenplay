@@ -36,6 +36,12 @@
         "mimeType": "application/xml"
       },
       {
+        "ext": ["fdr"],
+        "name": "Legacy Final Draft Document",
+        "description": "Legacy Final Draft 5-7 Screenplay (.fdr)",
+        "mimeType": "application/octet-stream"
+      },
+      {
         "ext": ["fountain"],
         "name": "Fountain Screenplay",
         "description": "Fountain Plain-Text Screenplay (.fountain)",

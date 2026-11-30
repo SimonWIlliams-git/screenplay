@@ -17,13 +17,13 @@ use screenplay_core::model::{
 use screenplay_core::ops::{
     clear_all_revisions, compare_with_previous_draft, delete_text_range, merge_into_dual_dialogue,
     paste_screenplay_text, rename_character, rename_location, reorder_scene, replace_all_text,
-    search_blocks, split_dual_dialogue, toggle_omit_scene, toggle_run_style_utf16,
+    search_blocks, split_dual_dialogue, toggle_omit_scene,
 };
 use screenplay_core::paginator::{
     diff_layout, lock_pages, number_and_lock_scenes, paginate_with_cache, unlock_pages,
     LayoutDelta, LayoutDocument, PaginationWrapCache,
 };
-use screenplay_core::pdf::{export_pdf, export_pdf_with_options, PdfExportOptions};
+use screenplay_core::pdf::{export_pdf_with_options, PdfExportOptions};
 use screenplay_core::pdf_import::import_pdf;
 use screenplay_core::reports::{
     breakdown_to_csv, breakdown_to_movie_magic_sex, generate_reports_from_layout, reports_to_csv,
@@ -1209,24 +1209,6 @@ async fn export_fountain_file(
 }
 
 #[tauri::command]
-async fn export_pdf_file(
-    path: String,
-    doc: Option<Document>,
-    state: State<'_, AppRuntimeState>,
-) -> Result<usize, String> {
-    validate_ipc_path_ext(Path::new(&path), &["pdf"])?;
-    let doc_arc = resolve_doc_arc(doc, &state)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let bytes = export_pdf(&doc_arc);
-        let len = bytes.len();
-        write_bytes_atomic(Path::new(&path), &bytes)?;
-        Ok(len)
-    })
-    .await
-    .map_err(|e| format!("PDF export task failed: {}", e))?
-}
-
-#[tauri::command]
 async fn export_pdf_with_options_file(
     path: String,
     doc: Option<Document>,
@@ -1689,56 +1671,6 @@ fn paste_screenplay_text_cmd(
 }
 
 #[tauri::command]
-fn toggle_paragraph_style_cmd(
-    block_index: usize,
-    prop: String,
-    sel_start: usize,
-    sel_end: usize,
-    state: State<'_, AppRuntimeState>,
-) -> Result<LayoutDelta, String> {
-    let key = active_tab_key(&state);
-    let mut tabs = state.tabs.lock().map_err(|e| e.to_string())?;
-    let tab = tabs
-        .get_mut(&key)
-        .ok_or_else(|| "No active document cached in Rust state".to_string())?;
-    let (before_para, after_para) = {
-        let doc = Arc::make_mut(&mut tab.doc);
-        let active_rev = if doc.revisions.active {
-            Some(doc.revisions.active_set_id)
-        } else {
-            None
-        };
-        let blk = doc
-            .blocks
-            .get_mut(block_index)
-            .ok_or_else(|| format!("Block index {} out of range", block_index))?;
-        match blk {
-            ContentBlock::Paragraph(p) => {
-                let before = p.clone();
-                p.runs = toggle_run_style_utf16(&p.runs, &prop, sel_start, sel_end, active_rev);
-                if let Some(rev) = active_rev {
-                    p.revision_id = Some(rev);
-                }
-                (before, p.clone())
-            }
-            ContentBlock::DualDialogue(_) => {
-                return Err("Style toggle targets DualDialogue block".to_string());
-            }
-        }
-    };
-    tab.record_paragraph_undo(block_index, before_para, after_para, false);
-    let next_layout = paginate_with_cache(&tab.doc, &mut tab.wrap_cache);
-    let delta = diff_layout(Some(tab.layout.as_ref()), &next_layout);
-    tab.layout = Arc::new(next_layout);
-    tab.dirty = true;
-    drop(tabs);
-    if let Ok(mut d) = state.dirty.lock() {
-        *d = true;
-    }
-    Ok(delta)
-}
-
-#[tauri::command]
 fn load_user_settings(state: State<'_, AppRuntimeState>) -> UserSettings {
     get_cached_settings(&state)
 }
@@ -1863,7 +1795,6 @@ fn list_recent_files() -> Vec<String> {
         .collect()
 }
 
-#[tauri::command]
 fn remember_recent_file(path: String) -> Result<Vec<String>, String> {
     let dir = app_data_dir();
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -2142,7 +2073,6 @@ pub fn run() {
             export_fountain_file,
             export_beat_board_svg_cmd,
             export_docx_cmd,
-            export_pdf_file,
             export_pdf_with_options_file,
             get_reports,
             export_report_csv,
@@ -2169,13 +2099,11 @@ pub fn run() {
             replace_all_cmd,
             search_blocks_cmd,
             paste_screenplay_text_cmd,
-            toggle_paragraph_style_cmd,
             load_user_settings,
             save_user_settings,
             autosave_backup,
             list_backups,
             list_recent_files,
-            remember_recent_file,
             generate_calibration_fdx,
             compare_with_fd_pdf,
         ])

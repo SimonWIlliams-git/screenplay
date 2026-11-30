@@ -551,6 +551,9 @@ mod platform_impl {
             return std::ptr::null_mut();
         };
         let cls = unsafe { get_class(c"NSString") };
+        if cls.is_null() {
+            return std::ptr::null_mut();
+        }
         let sel = unsafe { get_sel(c"stringWithUTF8String:") };
         let send = unsafe { std::mem::transmute::<*const (), SendFn>(objc_msgSend as *const ()) };
         unsafe { send(cls, sel, cstr.as_ptr()) }
@@ -860,14 +863,27 @@ mod platform_impl {
     }
 
     struct PipeSession {
-        _child: Child,
+        child: Child,
         stdin: ChildStdin,
         stdout: BufReader<ChildStdout>,
+    }
+
+    impl Drop for PipeSession {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
     }
 
     impl PipeSession {
         fn spawn(kind: BackendKind, lang: &str) -> Option<Self> {
             let dict = lang.replace('-', "_");
+            if dict.is_empty()
+                || dict.len() > 32
+                || !dict.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
+                return None;
+            }
             let mut cmd = match kind {
                 BackendKind::Hunspell => {
                     let mut c = Command::new("hunspell");
@@ -892,10 +908,11 @@ mod platform_impl {
             let mut banner = String::new();
             if stdout.read_line(&mut banner).is_err() || banner.is_empty() {
                 let _ = child.kill();
+                let _ = child.wait();
                 return None;
             }
             Some(Self {
-                _child: child,
+                child,
                 stdin,
                 stdout,
             })

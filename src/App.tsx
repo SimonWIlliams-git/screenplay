@@ -1683,6 +1683,7 @@ export const App: React.FC = () => {
       delete nextMap[key];
     }
     const nextDoc = { ...doc, character_highlights: nextMap };
+    pushMetaUndo(nextDoc);
     setDoc(nextDoc);
     setDirty(true);
     invoke("update_doc_meta", {
@@ -2116,6 +2117,8 @@ export const App: React.FC = () => {
         path: picked,
       });
       applyBundle(bundle);
+      setCanUndo(false);
+      setCanRedo(false);
       setFilePath(picked);
       setDirty(false);
       setSelectedBlockIndex(0);

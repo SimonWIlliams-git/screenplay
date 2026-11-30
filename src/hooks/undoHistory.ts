@@ -1,45 +1,11 @@
 import { defaultTextStyle } from "../richRuns";
 import {
-  BeatCard,
-  BeatConnection,
-  Bookmark,
   DocumentModel,
   ElementType,
   LayoutDocument,
-  OutlineGroup,
   Paragraph,
-  ScriptTag,
   UiLanguage,
 } from "../types";
-
-export const MAX_UNDO = 200;
-export const MAX_SNAPSHOTS = 25;
-
-export interface DocMetaSnapshot {
-  beats: BeatCard[];
-  beat_connections: BeatConnection[];
-  beat_board_template: string;
-  outline_groups: OutlineGroup[];
-  bookmarks: Bookmark[];
-  tags: ScriptTag[];
-}
-
-export type UndoEntry =
-  | {
-      kind: "paragraph";
-      blockIndex: number;
-      before: Paragraph;
-      after: Paragraph;
-    }
-  | {
-      kind: "meta";
-      before: DocMetaSnapshot;
-      after: DocMetaSnapshot;
-    }
-  | {
-      kind: "snapshot";
-      doc: DocumentModel;
-    };
 
 export interface ScriptTab {
   id: string;
@@ -82,33 +48,6 @@ export function makeParagraph(
   };
 }
 
-export function captureDocMeta(doc: DocumentModel): DocMetaSnapshot {
-  return {
-    beats: doc.beats ?? [],
-    beat_connections: doc.beat_connections ?? [],
-    beat_board_template: doc.beat_board_template ?? "free",
-    outline_groups: doc.outline_groups ?? [],
-    bookmarks: doc.bookmarks ?? [],
-    tags: doc.tags ?? [],
-  };
-}
-
-export function pushBoundedUndo(stack: UndoEntry[], entry: UndoEntry): UndoEntry[] {
-  const next = [...stack, entry];
-  let snapCount = 0;
-  const filtered: UndoEntry[] = [];
-  for (let i = next.length - 1; i >= 0; i--) {
-    const it = next[i];
-    if (it.kind === "snapshot") {
-      if (snapCount >= MAX_SNAPSHOTS) continue;
-      snapCount++;
-    }
-    filtered.push(it);
-    if (filtered.length >= MAX_UNDO) break;
-  }
-  return filtered.reverse();
-}
-
 export function tabDisplayLabel(
   filePath: string | null,
   doc: DocumentModel,
@@ -118,8 +57,6 @@ export function tabDisplayLabel(
     return filePath.split(/[\\/]/).pop() || filePath;
   }
   const title = doc.title_page.title.trim();
-  if (title && title.toUpperCase() !== "UNTITLED SCREENPLAY") {
-    return title;
-  }
+  if (title) return title;
   return language === "it" ? "Senza titolo" : "Untitled";
 }
