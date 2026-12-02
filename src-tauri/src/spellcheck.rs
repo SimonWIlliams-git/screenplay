@@ -815,9 +815,10 @@ mod platform_impl {
         Aspell,
     }
 
-    fn detect_backend() -> Option<(BackendKind, Vec<String>, HashMap<String, String>)> {
-        static DETECTED: OnceLock<Option<(BackendKind, Vec<String>, HashMap<String, String>)>> =
-            OnceLock::new();
+    type DetectedBackend = (BackendKind, Vec<String>, HashMap<String, String>);
+
+    fn detect_backend() -> Option<DetectedBackend> {
+        static DETECTED: OnceLock<Option<DetectedBackend>> = OnceLock::new();
         DETECTED
             .get_or_init(|| {
                 if let Ok(out) = Command::new("hunspell").arg("-D").output() {
