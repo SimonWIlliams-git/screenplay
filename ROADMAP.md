@@ -20,7 +20,8 @@ This roadmap tracks completed foundations and upcoming priorities for **Screenpl
 ## v0.2.0 — Production Workflows, Importers, Localization & Engine Optimization (Completed)
 
 - [x] **Move Undo/Redo Stack into Rust (`TabCache`)**: delta, splice-block, metadata & `Arc<Document>` structural history live inside `src-tauri` `TabCache` with 650ms typing coalescing and 200-level delta undo/redo (`undo_delta_cmd` / `redo_delta_cmd`)
-- [x] **Native Spellcheck for macOS & Linux**: integrated native AppKit `NSSpellChecker` on macOS and persistent pipe-mode `hunspell` / `aspell` worker on Linux alongside the Windows STA COM backend in `spellcheck.rs` with cached Rust whitelists
+- [x] **41-Language Cross-Platform Spellcheck (Native + Pure-Rust Hunspell)**: integrated native Windows STA COM, macOS AppKit `NSSpellChecker`, and Linux `hunspell`/`aspell` alongside a built-in pure-Rust `spellbook` Hunspell engine with a 41-language auto-downloading offline catalog and cached Rust whitelists
+- [x] **Keyboard-First Editing & Navigator UX**: full 7-element `Tab`/`Shift+Tab` cycling, keyboard SmartType navigation on empty/non-empty lines, Final Draft–style Element Picker on empty `Enter`, Navigator scene color dropdown popover, and sanitized Parenthetical/SmartType handling
 - [x] **Move Beat Board SVG Exporter into `screenplay-core`**: pure-Rust `beat_svg.rs` with full XML escaping, template lanes, Bézier arrows, and unit tests
 - [x] **Rust Full-Text Search & Multi-Line Paste Engine**: `search_blocks`, `parse_multiline_paste`, `paste_screenplay_text`, and UTF-16-safe `toggle_run_style_utf16` implemented in `screenplay-core::ops`
 - [x] **Modularize `PageEditor.tsx`**: decomposed into focused hooks (`useCrossSelection.ts`, `useSmartType.ts`) and `EditorFormatStrip.tsx`

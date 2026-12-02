@@ -18,5 +18,5 @@ What you expected to happen.
 
 ## Environment
 - OS: (e.g. Windows 11, macOS 15, Ubuntu 24.04)
-- Screenplay version: (e.g. v0.1.0)
+- Screenplay version: (e.g. v0.2.0)
 - File format (if applicable): `.fdx` / `.fountain` / `.docx` / `.pdf`
