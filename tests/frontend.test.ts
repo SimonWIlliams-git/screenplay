@@ -14,7 +14,8 @@ import {
   parseMultiLineScreenplayPaste,
   stepVisualCaretLine,
 } from "../src/layoutUtils";
-import { DocumentModel, LayoutDocument, TextRun, resolveBlockIndex } from "../src/types";
+import { DocumentModel, LayoutDocument, TextRun, UI_LANGUAGES, isUiLanguage, resolveBlockIndex } from "../src/types";
+import { getAllI18nDictionaries, t } from "../src/i18n";
 
 function plainRun(text: string): TextRun {
   return {
@@ -325,6 +326,30 @@ export const frontendTestCases: { name: string; run: () => void }[] = [
       assertTrue(stepUp !== null, "step back up");
       assertEq(stepUp.blockIndex, 1, "returned to block 1");
       assertEq(stepUp.offset, 10, "restored preferred column 10");
+    },
+  },
+  {
+    name: "i18n: all 6 UI languages (EN, IT, ES, FR, DE, PT) have complete non-empty translations",
+    run: () => {
+      const dicts = getAllI18nDictionaries();
+      assertEq(UI_LANGUAGES.length, 6, "6 supported UI languages");
+      const enKeys = Object.keys(dicts.en);
+      assertTrue(enKeys.length >= 100, "at least 100 i18n keys");
+      for (const item of UI_LANGUAGES) {
+        assertTrue(isUiLanguage(item.code), `${item.code} is valid UiLanguage`);
+        const langDict = dicts[item.code];
+        for (const k of enKeys) {
+          const val = (langDict as Record<string, string>)[k];
+          assertTrue(
+            typeof val === "string" && val.trim().length > 0,
+            `missing/empty key ${k} in ${item.code}`
+          );
+        }
+      }
+      assertEq(t("es", "scriptView"), "Guion", "es scriptView");
+      assertEq(t("fr", "scriptView"), "Scénario", "fr scriptView");
+      assertEq(t("de", "scriptView"), "Drehbuch", "de scriptView");
+      assertEq(t("pt", "scriptView"), "Roteiro", "pt scriptView");
     },
   },
 ];

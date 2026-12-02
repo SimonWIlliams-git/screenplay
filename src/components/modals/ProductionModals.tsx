@@ -1,5 +1,6 @@
-﻿import React, { useMemo, useState } from "react";
+﻿import React, { useEffect, useMemo, useState } from "react";
 import {
+  BatchPdfExportRequest,
   CalibrationReport,
   DocumentModel,
   PdfExportOptions,
@@ -80,8 +81,8 @@ export const ReportsModal: React.FC<{
                 </tr>
               </thead>
               <tbody>
-                {reports.scenes.map((s) => (
-                  <tr key={`${s.number}-${s.heading}`}>
+                {reports.scenes.map((s, idx) => (
+                  <tr key={`${idx}-${s.number}-${s.heading}`}>
                     <td>{s.number}</td>
                     <td>{s.page}</td>
                     <td>{s.length_eighths}</td>
@@ -290,56 +291,264 @@ export const CalibrationModal: React.FC<{
 export const PdfExportModal: React.FC<{
   language: UiLanguage;
   defaultWatermark: string;
+  defaultBatchWatermarkTemplate?: string;
+  defaultEmbedUnicodePdf?: boolean;
   hasTitlePage: boolean;
   revisedCount: number;
   revisionSets: RevisionSet[];
   revisionPageCounts: Record<number, number>;
+  defaultColorRevisionText: boolean;
   characters: string[];
-  onExport: (opts: PdfExportOptions) => void;
+  onExport: (opts: PdfExportOptions) => boolean | Promise<boolean>;
+  onBatchExport: (req: BatchPdfExportRequest) => boolean | Promise<boolean>;
   onClose: () => void;
 }> = ({
   language,
   defaultWatermark,
+  defaultBatchWatermarkTemplate = "",
+  defaultEmbedUnicodePdf = true,
   hasTitlePage,
   revisedCount,
   revisionSets,
   revisionPageCounts,
+  defaultColorRevisionText,
   characters,
   onExport,
+  onBatchExport,
   onClose,
 }) => {
+  const isIt = language === "it";
+  const [exportMode, setExportMode] = useState<"single" | "batch">("single");
   const [watermark, setWatermark] = useState(defaultWatermark);
+  const [batchTemplate, setBatchTemplate] = useState(
+    defaultBatchWatermarkTemplate.trim()
+      ? defaultBatchWatermarkTemplate
+      : defaultWatermark.trim()
+      ? defaultWatermark.includes("{NAME}")
+        ? defaultWatermark
+        : `${defaultWatermark.trim()} - {NAME}`
+      : isIt
+      ? "RISERVATO — {NAME}"
+      : "CONFIDENTIAL — {NAME}"
+  );
+  const [batchRecipientsText, setBatchRecipientsText] = useState("");
+  const [batchIncludeDate, setBatchIncludeDate] = useState(true);
   const [revisedOnly, setRevisedOnly] = useState(false);
   const [revisionSetId, setRevisionSetId] = useState<number | null>(null);
   const [includeTitle, setIncludeTitle] = useState(hasTitlePage);
   const [includeHighlights, setIncludeHighlights] = useState(true);
-  const [embedUnicode, setEmbedUnicode] = useState(true);
+  const [colorRevisionText, setColorRevisionText] = useState(defaultColorRevisionText);
+  const [embedUnicode, setEmbedUnicode] = useState(defaultEmbedUnicodePdf);
   const [sidesScenes, setSidesScenes] = useState("");
   const [sidesCharacter, setSidesCharacter] = useState("");
 
+  const parsedRecipients = useMemo(
+    () =>
+      batchRecipientsText
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0),
+    [batchRecipientsText]
+  );
+
+  const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
+  const previewWatermark = useMemo(() => {
+    const sampleName = parsedRecipients[0] || (isIt ? "MARIO ROSSI" : "JOHN DOE");
+    const tpl = batchTemplate.trim();
+    let base = !tpl
+      ? sampleName
+      : tpl.includes("{NAME}")
+      ? tpl.replace(/\{NAME\}/g, sampleName)
+      : tpl.includes("{name}")
+      ? tpl.replace(/\{name\}/g, sampleName)
+      : `${tpl} - ${sampleName}`;
+    if (batchIncludeDate) base += ` (${todayIso})`;
+    return base.toUpperCase();
+  }, [batchTemplate, batchIncludeDate, parsedRecipients, todayIso, isIt]);
+
+  const titleDisabled =
+    revisedOnly || revisionSetId !== null || !!sidesScenes.trim() || !!sidesCharacter;
+  const buildBaseOptions = (wm: string | null): PdfExportOptions => ({
+    watermark_text: wm,
+    revised_pages_only: revisionSetId !== null ? false : revisedOnly,
+    include_title_page: titleDisabled ? false : includeTitle,
+    include_character_highlights: includeHighlights,
+    sides_scenes: sidesScenes.trim() || null,
+    sides_character: sidesCharacter || null,
+    embed_unicode_font: embedUnicode,
+    revision_set_id: revisionSetId,
+    color_revision_text: colorRevisionText,
+  });
+
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal" style={{ width: 540 }} onClick={(e) => e.stopPropagation()}>
+      <div className="modal" style={{ width: 600 }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h2>{t(language, "pdfOptionsTitle")}</h2>
           <button className="btn" onClick={onClose}>
             {t(language, "cancel")}
           </button>
         </div>
-        <div className="modal-body">
-          <div className="field">
-            <label>{t(language, "watermarkLabel")}</label>
-            <input
-              value={watermark}
-              onChange={(e) => setWatermark(e.target.value)}
-              placeholder="CONFIDENTIAL — CAST COPY"
-              autoFocus
-            />
+        <div className="modal-body" style={{ maxHeight: "75vh", overflowY: "auto" }}>
+          <div style={{ display: "flex", gap: 6, marginBottom: 4 }}>
+            <button
+              className={`btn ${exportMode === "single" ? "active" : ""}`}
+              style={{ flex: 1, justifyContent: "center" }}
+              onClick={() => setExportMode("single")}
+            >
+              {isIt ? "PDF Singolo" : "Single PDF"}
+            </button>
+            <button
+              className={`btn ${exportMode === "batch" ? "active" : ""}`}
+              style={{ flex: 1, justifyContent: "center" }}
+              onClick={() => setExportMode("batch")}
+            >
+              {isIt
+                ? "Batch Anti-Leak (Cast / Produzione)"
+                : "Batch Anti-Leak (Cast / Crew)"}
+            </button>
           </div>
+
+          {exportMode === "single" ? (
+            <div className="field">
+              <label>{t(language, "watermarkLabel")}</label>
+              <input
+                value={watermark}
+                onChange={(e) => setWatermark(e.target.value)}
+                placeholder="CONFIDENTIAL — CAST COPY"
+                autoFocus
+              />
+            </div>
+          ) : (
+            <div
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: 8,
+                padding: "10px 12px",
+                borderRadius: 6,
+                border: "1px solid var(--border)",
+                background: "var(--bg-elevated)",
+              }}
+            >
+              <div className="field" style={{ marginBottom: 0 }}>
+                <label>
+                  {isIt
+                    ? "Template Filigrana (usa {NAME} per il destinatario)"
+                    : "Watermark Template (use {NAME} for each recipient)"}
+                </label>
+                <input
+                  value={batchTemplate}
+                  onChange={(e) => setBatchTemplate(e.target.value)}
+                  placeholder="CONFIDENTIAL — {NAME}"
+                />
+              </div>
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={batchIncludeDate}
+                  onChange={(e) => setBatchIncludeDate(e.target.checked)}
+                />
+                <span>
+                  {isIt
+                    ? `Includi data odierna nella filigrana (${todayIso})`
+                    : `Append today's date to watermark (${todayIso})`}
+                </span>
+              </label>
+              <div
+                style={{
+                  fontSize: 11,
+                  color: "var(--text-muted)",
+                  padding: "4px 8px",
+                  borderRadius: 4,
+                  background: "var(--bg-surface)",
+                  border: "1px dashed var(--border)",
+                }}
+              >
+                <strong>{isIt ? "Anteprima:" : "Preview:"}</strong> {previewWatermark}
+              </div>
+              <div className="field" style={{ marginBottom: 0 }}>
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    marginBottom: 4,
+                  }}
+                >
+                  <label style={{ margin: 0 }}>
+                    {isIt
+                      ? `Destinatari (uno per riga — ${parsedRecipients.length} PDF)`
+                      : `Recipients (one per line — ${parsedRecipients.length} PDFs)`}
+                  </label>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    {characters.length > 0 && (
+                      <button
+                        type="button"
+                        className="btn"
+                        style={{ padding: "2px 8px", fontSize: 11 }}
+                        onClick={() => {
+                          const existing = new Set(
+                            parsedRecipients.map((r) => r.toUpperCase())
+                          );
+                          const merged = [...parsedRecipients];
+                          for (const ch of characters) {
+                            if (!existing.has(ch.toUpperCase())) {
+                              merged.push(ch);
+                              existing.add(ch.toUpperCase());
+                            }
+                          }
+                          setBatchRecipientsText(merged.join("\n"));
+                        }}
+                      >
+                        {isIt
+                          ? `+ Carica Cast (${characters.length})`
+                          : `+ Load Cast (${characters.length})`}
+                      </button>
+                    )}
+                    {parsedRecipients.length > 0 && (
+                      <button
+                        type="button"
+                        className="btn"
+                        style={{ padding: "2px 8px", fontSize: 11 }}
+                        onClick={() => setBatchRecipientsText("")}
+                      >
+                        {isIt ? "Pulisci" : "Clear"}
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <textarea
+                  rows={5}
+                  value={batchRecipientsText}
+                  onChange={(e) => setBatchRecipientsText(e.target.value)}
+                  placeholder={
+                    isIt
+                      ? "MARIO ROSSI — REGISTA\nCLARA BIANCHI — PROD. ESECUTIVO\nLUCA VERDI — DOP"
+                      : "JANE DOE — DIRECTOR\nJOHN SMITH — PRODUCER\nCAST MEMBER 1"
+                  }
+                  style={{
+                    width: "100%",
+                    resize: "vertical",
+                    fontFamily: "var(--script-font)",
+                    fontSize: 12,
+                    padding: "6px 8px",
+                    borderRadius: 5,
+                    border: "1px solid var(--border)",
+                    background: "var(--bg-surface)",
+                    color: "var(--text-main)",
+                    boxSizing: "border-box",
+                  }}
+                />
+              </div>
+            </div>
+          )}
+
           <div className="field-grid">
             <div className="field">
               <label>
-                {language === "it"
+                {isIt
                   ? "Sides — Filtra Scene (es. 1, 4, 12-15, 42A)"
                   : "Production Sides — Scene Filter (e.g. 1, 4, 12-15, 42A)"}
               </label>
@@ -351,7 +560,7 @@ export const PdfExportModal: React.FC<{
             </div>
             <div className="field">
               <label>
-                {language === "it"
+                {isIt
                   ? "Sides — Filtra Personaggio (opzionale)"
                   : "Production Sides — Character Filter (optional)"}
               </label>
@@ -360,7 +569,7 @@ export const PdfExportModal: React.FC<{
                 onChange={(e) => setSidesCharacter(e.target.value)}
               >
                 <option value="">
-                  {language === "it" ? "(Tutti i personaggi)" : "(All characters)"}
+                  {isIt ? "(Tutti i personaggi)" : "(All characters)"}
                 </option>
                 {characters.map((ch) => (
                   <option key={ch} value={ch}>
@@ -392,7 +601,7 @@ export const PdfExportModal: React.FC<{
           </label>
           <div className="field">
             <label>
-              {language === "it"
+              {isIt
                 ? "Esporta solo pagine di un singolo colore di revisione (opzionale)"
                 : "Export ONLY pages from one revision color (optional)"}
             </label>
@@ -404,17 +613,29 @@ export const PdfExportModal: React.FC<{
               }}
             >
               <option value="">
-                {language === "it" ? "(Nessun filtro per colore singolo)" : "(All revision colors)"}
+                {isIt ? "(Nessun filtro per colore singolo)" : "(All revision colors)"}
               </option>
               {revisionSets.map((rs) => (
                 <option key={rs.id} value={rs.id}>
                   {rs.name}
                   {rs.date ? ` (${rs.date})` : ""} — {revisionPageCounts[rs.id] ?? 0}{" "}
-                  {language === "it" ? "pag." : "pgs"}
+                  {isIt ? "pag." : "pgs"}
                 </option>
               ))}
             </select>
           </div>
+          <label className="checkbox-row">
+            <input
+              type="checkbox"
+              checked={colorRevisionText}
+              onChange={(e) => setColorRevisionText(e.target.checked)}
+            />
+            <span>
+              {isIt
+                ? "Colora il testo e gli asterischi (*) delle revisioni per Revision Set (Blue, Pink, Yellow...)"
+                : "Color revised text & revision marks (*) by Revision Set (Blue, Pink, Yellow...)"}
+            </span>
+          </label>
           <label className="checkbox-row">
             <input
               type="checkbox"
@@ -430,7 +651,7 @@ export const PdfExportModal: React.FC<{
               onChange={(e) => setEmbedUnicode(e.target.checked)}
             />
             <span>
-              {language === "it"
+              {isIt
                 ? "Incorpora font Courier TrueType Unicode (PDF portatile — greco, cirillico, polacco)"
                 : "Embed TrueType Courier Unicode Font (portable PDF — Greek, Cyrillic, Polish)"}
             </span>
@@ -440,24 +661,35 @@ export const PdfExportModal: React.FC<{
           <button className="btn" onClick={onClose}>
             {t(language, "cancel")}
           </button>
-          <button
-            className="btn primary"
-            onClick={() => {
-              onExport({
-                watermark_text: watermark.trim() || null,
-                revised_pages_only: revisedOnly,
-                include_title_page: includeTitle,
-                include_character_highlights: includeHighlights,
-                sides_scenes: sidesScenes.trim() || null,
-                sides_character: sidesCharacter || null,
-                embed_unicode_font: embedUnicode,
-                revision_set_id: revisionSetId,
-              });
-              onClose();
-            }}
-          >
-            {t(language, "exportNow")}
-          </button>
+          {exportMode === "single" ? (
+            <button
+              className="btn primary"
+              onClick={async () => {
+                const ok = await onExport(buildBaseOptions(watermark.trim() || null));
+                if (ok) onClose();
+              }}
+            >
+              {t(language, "exportNow")}
+            </button>
+          ) : (
+            <button
+              className="btn primary"
+              disabled={parsedRecipients.length === 0}
+              onClick={async () => {
+                const ok = await onBatchExport({
+                  recipients: parsedRecipients,
+                  watermarkTemplate: batchTemplate.trim(),
+                  dateStamp: batchIncludeDate ? todayIso : null,
+                  options: buildBaseOptions(null),
+                });
+                if (ok) onClose();
+              }}
+            >
+              {isIt
+                ? `Scegli Cartella ed Esporta ${parsedRecipients.length} PDF...`
+                : `Choose Folder & Export ${parsedRecipients.length} PDFs...`}
+            </button>
+          )}
         </div>
       </div>
     </div>
@@ -657,6 +889,7 @@ export const RevisionManagerModal: React.FC<{
   const rev = doc.revisions;
   const [newName, setNewName] = useState("");
   const [newDate, setNewDate] = useState(new Date().toISOString().slice(0, 10));
+  const [newTextColor, setNewTextColor] = useState("#4F46E5");
   const [newPageColor, setNewPageColor] = useState("#E8E4FF");
   const [newMark, setNewMark] = useState("*");
 
@@ -673,7 +906,7 @@ export const RevisionManagerModal: React.FC<{
     const created: RevisionSet = {
       id: maxId + 1,
       name: newName.trim() || `Rev. #${maxId + 1}`,
-      color_hex: "#4F46E5",
+      color_hex: newTextColor,
       page_color_hex: newPageColor,
       mark: newMark.trim() || "*",
       date: newDate.trim(),
@@ -688,7 +921,7 @@ export const RevisionManagerModal: React.FC<{
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal" style={{ width: 740 }} onClick={(e) => e.stopPropagation()}>
+      <div className="modal" style={{ width: 780 }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h2>
             {language === "it"
@@ -725,6 +958,18 @@ export const RevisionManagerModal: React.FC<{
                   : "Show WGA colored pages on screen & PDF"}
               </span>
             </label>
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={rev.show_text_colors}
+                onChange={(e) => updateRev({ show_text_colors: e.target.checked })}
+              />
+              <span>
+                {language === "it"
+                  ? "Mostra colore testo revisioni su schermo e PDF"
+                  : "Show revision text colors on screen & PDF"}
+              </span>
+            </label>
             <button
               className="btn"
               style={{ marginLeft: "auto" }}
@@ -741,7 +986,8 @@ export const RevisionManagerModal: React.FC<{
                   <th style={{ width: 52 }}>{language === "it" ? "Attivo" : "Active"}</th>
                   <th>{language === "it" ? "Nome Revision Set" : "Revision Set Name"}</th>
                   <th style={{ width: 120 }}>{language === "it" ? "Data Draft" : "Draft Date"}</th>
-                  <th style={{ width: 64 }}>{language === "it" ? "Carta" : "Page"}</th>
+                  <th style={{ width: 58 }}>{language === "it" ? "Testo" : "Ink"}</th>
+                  <th style={{ width: 58 }}>{language === "it" ? "Carta" : "Page"}</th>
                   <th style={{ width: 52 }}>{language === "it" ? "Segno" : "Mark"}</th>
                   <th style={{ width: 52 }}></th>
                 </tr>
@@ -774,6 +1020,16 @@ export const RevisionManagerModal: React.FC<{
                     <td style={{ textAlign: "center" }}>
                       <input
                         type="color"
+                        title={language === "it" ? "Colore testo revisione" : "Revision text color"}
+                        value={s.color_hex}
+                        onChange={(e) => updateSet(s.id, { color_hex: e.target.value })}
+                        style={{ width: 34, height: 24, border: "none", background: "transparent", cursor: "pointer" }}
+                      />
+                    </td>
+                    <td style={{ textAlign: "center" }}>
+                      <input
+                        type="color"
+                        title={language === "it" ? "Colore pagina WGA" : "WGA page color"}
                         value={s.page_color_hex}
                         onChange={(e) => updateSet(s.id, { page_color_hex: e.target.value })}
                         style={{ width: 34, height: 24, border: "none", background: "transparent", cursor: "pointer" }}
@@ -840,9 +1096,17 @@ export const RevisionManagerModal: React.FC<{
             />
             <input
               type="color"
+              title={language === "it" ? "Colore testo revisione" : "Revision text color"}
+              value={newTextColor}
+              onChange={(e) => setNewTextColor(e.target.value)}
+              style={{ width: 34, height: 28, border: "none", background: "transparent", cursor: "pointer" }}
+            />
+            <input
+              type="color"
+              title={language === "it" ? "Colore pagina WGA" : "WGA page color"}
               value={newPageColor}
               onChange={(e) => setNewPageColor(e.target.value)}
-              style={{ width: 36, height: 28, border: "none", background: "transparent", cursor: "pointer" }}
+              style={{ width: 34, height: 28, border: "none", background: "transparent", cursor: "pointer" }}
             />
             <input
               className="search-input"
@@ -878,16 +1142,38 @@ export const DiffViewerModal: React.FC<{
 }) => {
   const [changesOnly, setChangesOnly] = useState(true);
   const [query, setQuery] = useState("");
+  const [renderLimit, setRenderLimit] = useState(120);
+
+  // Pre-compute lowercase search haystacks once per diff report instead of re-joining tokens on every keystroke!
+  const indexedEntries = useMemo(
+    () =>
+      report.entries.map((entry) => ({
+        entry,
+        textLower: entry.tokens.map((tok) => tok.text).join("").toLowerCase(),
+        elLower: entry.element_type.toLowerCase(),
+      })),
+    [report.entries]
+  );
 
   const visibleEntries = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return report.entries.filter((e) => {
-      if (changesOnly && e.kind === "equal") return false;
-      if (!q) return true;
-      const full = e.tokens.map((tok) => tok.text).join("").toLowerCase();
-      return full.includes(q) || e.element_type.toLowerCase().includes(q);
-    });
-  }, [report.entries, changesOnly, query]);
+    const out: typeof report.entries = [];
+    for (const item of indexedEntries) {
+      if (changesOnly && item.entry.kind === "equal") continue;
+      if (q && !item.textLower.includes(q) && !item.elLower.includes(q)) continue;
+      out.push(item.entry);
+    }
+    return out;
+  }, [indexedEntries, changesOnly, query]);
+
+  useEffect(() => {
+    setRenderLimit(120);
+  }, [changesOnly, query, report]);
+
+  const renderedEntries = useMemo(
+    () => visibleEntries.slice(0, renderLimit),
+    [visibleEntries, renderLimit]
+  );
 
   const totalChanged = report.added_blocks + report.deleted_blocks + report.modified_blocks;
 
@@ -975,8 +1261,19 @@ export const DiffViewerModal: React.FC<{
             />
           </div>
 
-          {/* Track Changes scroll list */}
-          <div className="diff-scroll-area">
+          {/* Track Changes scroll list (windowed progressive rendering for 3,000+ block scripts) */}
+          <div
+            className="diff-scroll-area"
+            onScroll={(e) => {
+              const el = e.currentTarget;
+              if (
+                renderLimit < visibleEntries.length &&
+                el.scrollTop + el.clientHeight >= el.scrollHeight - 400
+              ) {
+                setRenderLimit((prev) => Math.min(visibleEntries.length, prev + 120));
+              }
+            }}
+          >
             {visibleEntries.length === 0 ? (
               <div style={{ padding: 28, textAlign: "center", color: "var(--text-muted)", fontSize: 13 }}>
                 {totalChanged === 0
@@ -988,48 +1285,66 @@ export const DiffViewerModal: React.FC<{
                   : "No diff entries match your filter."}
               </div>
             ) : (
-              visibleEntries.map((entry, idx) => {
-                const clickable = entry.current_block_index !== null;
-                return (
-                  <div
-                    key={idx}
-                    className={`diff-row diff-row-${entry.kind} ${clickable ? "clickable" : ""}`}
-                    onClick={() => {
-                      if (entry.current_block_index !== null) {
-                        onJumpToBlock(entry.current_block_index);
-                        onClose();
-                      }
-                    }}
-                    title={
-                      clickable
-                        ? language === "it"
-                          ? "Clicca per saltare a questo blocco nell'editor"
-                          : "Click to jump to this block in the editor"
-                        : undefined
-                    }
-                  >
-                    <div className="diff-row-meta">
-                      <span className="diff-el-badge">{entry.element_type}</span>
-                      {entry.current_block_index !== null && (
-                        <span className="diff-block-num">#{entry.current_block_index + 1}</span>
-                      )}
-                    </div>
+              <>
+                {renderedEntries.map((entry, idx) => {
+                  const clickable = entry.current_block_index !== null;
+                  return (
                     <div
-                      className="diff-row-text"
-                      style={{
-                        paddingLeft: indentFor(entry.element_type),
-                        fontWeight: entry.element_type === "Scene Heading" ? 700 : 400,
+                      key={idx}
+                      className={`diff-row diff-row-${entry.kind} ${clickable ? "clickable" : ""}`}
+                      style={{ contentVisibility: "auto", containIntrinsicSize: "0 44px" }}
+                      onClick={() => {
+                        if (entry.current_block_index !== null) {
+                          onJumpToBlock(entry.current_block_index);
+                          onClose();
+                        }
                       }}
+                      title={
+                        clickable
+                          ? language === "it"
+                            ? "Clicca per saltare a questo blocco nell'editor"
+                            : "Click to jump to this block in the editor"
+                          : undefined
+                      }
                     >
-                      {entry.tokens.map((tok, ti) => (
-                        <span key={ti} className={`diff-tok diff-tok-${tok.kind}`}>
-                          {tok.text}
-                        </span>
-                      ))}
+                      <div className="diff-row-meta">
+                        <span className="diff-el-badge">{entry.element_type}</span>
+                        {entry.current_block_index !== null && (
+                          <span className="diff-block-num">#{entry.current_block_index + 1}</span>
+                        )}
+                      </div>
+                      <div
+                        className="diff-row-text"
+                        style={{
+                          paddingLeft: indentFor(entry.element_type),
+                          fontWeight: entry.element_type === "Scene Heading" ? 700 : 400,
+                        }}
+                      >
+                        {entry.tokens.map((tok, ti) => (
+                          <span key={ti} className={`diff-tok diff-tok-${tok.kind}`}>
+                            {tok.text}
+                          </span>
+                        ))}
+                      </div>
                     </div>
+                  );
+                })}
+                {renderedEntries.length < visibleEntries.length && (
+                  <div style={{ textAlign: "center", padding: "10px 0" }}>
+                    <button
+                      className="btn"
+                      style={{ fontSize: 11 }}
+                      onClick={() =>
+                        setRenderLimit((prev) => Math.min(visibleEntries.length, prev + 240))
+                      }
+                    >
+                      {language === "it"
+                        ? `Mostra altri blocchi (${renderedEntries.length}/${visibleEntries.length})`
+                        : `Show more blocks (${renderedEntries.length}/${visibleEntries.length})`}
+                    </button>
                   </div>
-                );
-              })
+                )}
+              </>
             )}
           </div>
 

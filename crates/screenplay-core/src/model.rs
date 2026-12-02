@@ -82,7 +82,7 @@ impl ElementType {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Alignment {
     Left,
     Center,
@@ -110,7 +110,7 @@ impl Alignment {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum LineSpacingMode {
     Normal,    // ~54-55 lines per US Letter page
     Tight,     // ~58 lines
@@ -156,7 +156,7 @@ pub enum PaperSizePreset {
     Custom,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum FontProfile {
     /// Calibrated to match Final Draft's Courier Final Draft metrics (10 CPI with FD's exact horizontal allowance).
     CourierFinalDraftCalibrated,
@@ -533,11 +533,17 @@ pub struct RevisionSet {
     pub date: String,
 }
 
+fn default_true_rev() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RevisionConfig {
     pub active: bool,
     pub active_set_id: u32,
     pub show_page_colors: bool,
+    #[serde(default = "default_true_rev")]
+    pub show_text_colors: bool,
     pub sets: Vec<RevisionSet>,
 }
 
@@ -547,6 +553,7 @@ impl Default for RevisionConfig {
             active: false,
             active_set_id: 1,
             show_page_colors: true,
+            show_text_colors: true,
             sets: vec![
                 RevisionSet {
                     id: 1,
@@ -621,6 +628,23 @@ impl Default for RevisionConfig {
 pub struct LockedPagesConfig {
     pub pages_locked: bool,
     pub scenes_locked: bool,
+}
+
+/// Reusable user-saved screenplay format preset capturing page size (A4 / US Letter),
+/// element margins & typography, `(MORE)`/`(CONT'D)` or `(CONTINUA)`/`(SEGUE)` strings,
+/// running header/footer, and revision color display preferences.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CustomFormatPreset {
+    pub id: String,
+    pub name: String,
+    pub page_layout: PageLayout,
+    pub element_settings: Vec<ElementSetting>,
+    pub mores_and_continueds: MoresAndContinueds,
+    pub header_and_footer: HeaderAndFooter,
+    #[serde(default = "default_true_rev")]
+    pub show_page_colors: bool,
+    #[serde(default = "default_true_rev")]
+    pub show_text_colors: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -950,6 +974,39 @@ impl Document {
 
     /// Apply an industry-standard formatting template's page layout & element styles
     /// IN-PLACE to an existing screenplay without erasing any text, notes, revisions, or beats.
+    /// Snapshot the current document's formatting configuration into a reusable `CustomFormatPreset`.
+    pub fn extract_custom_preset(&self, id: String, name: String) -> CustomFormatPreset {
+        CustomFormatPreset {
+            id,
+            name,
+            page_layout: self.page_layout.clone(),
+            element_settings: self.element_settings.clone(),
+            mores_and_continueds: self.mores_and_continueds.clone(),
+            header_and_footer: self.header_and_footer.clone(),
+            show_page_colors: self.revisions.show_page_colors,
+            show_text_colors: self.revisions.show_text_colors,
+        }
+    }
+
+    /// Apply a user-saved `CustomFormatPreset` in-place without losing any text, notes, beats, or revisions.
+    pub fn apply_custom_preset(&mut self, preset: &CustomFormatPreset) {
+        self.page_layout = preset.page_layout.clone();
+        if !preset.element_settings.is_empty() {
+            self.element_settings = preset.element_settings.clone();
+        }
+        self.mores_and_continueds = preset.mores_and_continueds.clone();
+        self.header_and_footer = preset.header_and_footer.clone();
+        self.revisions.show_page_colors = preset.show_page_colors;
+        self.revisions.show_text_colors = preset.show_text_colors;
+    }
+
+    /// Create a fresh screenplay document initialized with a user-saved `CustomFormatPreset`.
+    pub fn new_from_custom_preset(preset: &CustomFormatPreset) -> Self {
+        let mut doc = Self::new_us_letter_screenplay();
+        doc.apply_custom_preset(preset);
+        doc
+    }
+
     /// Supported `template_id` values:
     /// `"feature"`, `"feature_a4"`, `"tv_drama_1hr"`, `"sitcom"`, `"stageplay"`, `"comic"`, `"av_doc"`.
     pub fn apply_format_template(&mut self, template_id: &str) {
@@ -1338,6 +1395,16 @@ impl Document {
     pub fn resolve_block_index(&self, paragraph_id: Option<&str>, fallback_index: usize) -> usize {
         if let Some(pid) = paragraph_id {
             if !pid.is_empty() {
+                // O(1) fast path: 99% of lookups still sit at `fallback_index`
+                if let Some(blk) = self.blocks.get(fallback_index) {
+                    let matches = match blk {
+                        ContentBlock::Paragraph(p) => p.id == pid,
+                        ContentBlock::DualDialogue(d) => d.id == pid,
+                    };
+                    if matches {
+                        return fallback_index;
+                    }
+                }
                 if let Some(found) = self.blocks.iter().position(|b| match b {
                     ContentBlock::Paragraph(p) => p.id == pid,
                     ContentBlock::DualDialogue(d) => d.id == pid,
@@ -1349,53 +1416,74 @@ impl Document {
         fallback_index.min(self.blocks.len().saturating_sub(1))
     }
 
-    pub fn setting_for(&self, element_type: &ElementType) -> ElementSetting {
+    /// Borrow the active `ElementSetting` for `element_type` with zero heap allocation on hit.
+    pub fn setting_for_ref(&self, element_type: &ElementType) -> std::borrow::Cow<'_, ElementSetting> {
         if let Some(found) = self
             .element_settings
             .iter()
             .find(|s| &s.element_type == element_type)
         {
-            return found.clone();
+            return std::borrow::Cow::Borrowed(found);
         }
-        Self::default_fd13_element_settings()
-            .into_iter()
-            .find(|s| &s.element_type == element_type)
-            .unwrap_or_else(|| ElementSetting {
-                element_type: element_type.clone(),
-                font: "Courier Final Draft".into(),
-                size_pt: 12.0,
-                style: TextStyle::default(),
-                alignment: Alignment::Left,
-                left_indent_in: 1.50,
-                right_indent_in: 7.50,
-                first_indent_in: 0.0,
-                space_before_pt: 12.0,
-                spacing: 1.0,
-                starts_new_page: false,
-            })
+        std::borrow::Cow::Owned(
+            Self::default_fd13_element_settings()
+                .into_iter()
+                .find(|s| &s.element_type == element_type)
+                .unwrap_or_else(|| ElementSetting {
+                    element_type: element_type.clone(),
+                    font: "Courier Final Draft".into(),
+                    size_pt: 12.0,
+                    style: TextStyle::default(),
+                    alignment: Alignment::Left,
+                    left_indent_in: 1.50,
+                    right_indent_in: 7.50,
+                    first_indent_in: 0.0,
+                    space_before_pt: 12.0,
+                    spacing: 1.0,
+                    starts_new_page: false,
+                }),
+        )
+    }
+
+    pub fn setting_for(&self, element_type: &ElementType) -> ElementSetting {
+        self.setting_for_ref(element_type).into_owned()
     }
 
     /// Rebuild SmartType character & location lists from current document content.
     pub fn refresh_smart_type(&mut self) {
-        let mut chars: Vec<String> = self.smart_type.characters.clone();
-        let mut locs: Vec<String> = self.smart_type.locations.clone();
+        let mut chars: std::collections::BTreeSet<String> =
+            self.smart_type.characters.iter().cloned().collect();
+        let mut locs: std::collections::BTreeSet<String> =
+            self.smart_type.locations.iter().cloned().collect();
 
         let mut scan_para = |p: &Paragraph| {
-            let txt = p.plain_text().trim().to_uppercase();
-            if txt.is_empty() {
-                return;
-            }
             match p.element_type {
                 ElementType::Character => {
+                    let txt = p.plain_text();
+                    let trimmed = txt.trim();
+                    if trimmed.is_empty() {
+                        return;
+                    }
                     // Strip trailing extension like (V.O.), (CONT'D)
-                    let base = txt.split('(').next().unwrap_or("").trim().to_string();
-                    if !base.is_empty() && !chars.iter().any(|c| c == &base) {
-                        chars.push(base);
+                    let base = trimmed
+                        .split('(')
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .to_uppercase();
+                    if !base.is_empty() {
+                        chars.insert(base);
                     }
                 }
                 ElementType::SceneHeading => {
+                    let txt = p.plain_text();
+                    let trimmed = txt.trim();
+                    if trimmed.is_empty() {
+                        return;
+                    }
+                    let upper = trimmed.to_uppercase();
                     // Extract location between intro (INT./EXT.) and " - TIME"
-                    let without_intro = txt
+                    let without_intro = upper
                         .trim_start_matches("INT./EXT.")
                         .trim_start_matches("EXT./INT.")
                         .trim_start_matches("INT.")
@@ -1408,8 +1496,8 @@ impl Document {
                         .unwrap_or("")
                         .trim()
                         .to_string();
-                    if !loc.is_empty() && !locs.iter().any(|l| l == &loc) {
-                        locs.push(loc);
+                    if !loc.is_empty() {
+                        locs.insert(loc);
                     }
                 }
                 _ => {}
@@ -1430,9 +1518,7 @@ impl Document {
             }
         }
 
-        chars.sort();
-        locs.sort();
-        self.smart_type.characters = chars;
-        self.smart_type.locations = locs;
+        self.smart_type.characters = chars.into_iter().collect();
+        self.smart_type.locations = locs.into_iter().collect();
     }
 }

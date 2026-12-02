@@ -1,5 +1,5 @@
 ﻿import React, { useState } from "react";
-import { Alignment, DocumentModel, ElementSetting, ElementType, FontProfile, HeaderAndFooter, LineSpacingMode, PaperSizePreset, STANDARD_ELEMENTS, UiLanguage, elementLabel, elementTypeEquals, elementTypeKey } from "../../types";
+import { Alignment, CustomFormatPreset, DocumentModel, ElementSetting, ElementType, FontProfile, HeaderAndFooter, LineSpacingMode, PaperSizePreset, STANDARD_ELEMENTS, UiLanguage, elementLabel, elementTypeEquals, elementTypeKey } from "../../types";
 import { t } from "../../i18n";
 
 export const TitlePageModal: React.FC<{
@@ -94,11 +94,17 @@ export const TitlePageModal: React.FC<{
 
 export const PageLayoutModal: React.FC<{
   doc: DocumentModel;
+  language: UiLanguage;
   onChange: (doc: DocumentModel) => void;
+  onSaveAsPreset?: (name: string, setAsDefault: boolean) => boolean | Promise<boolean>;
   onClose: () => void;
-}> = ({ doc, onChange, onClose }) => {
+}> = ({ doc, language, onChange, onSaveAsPreset, onClose }) => {
+  const isIt = language === "it";
   const pl = doc.page_layout;
   const mc = doc.mores_and_continueds;
+  const [presetName, setPresetName] = useState("");
+  const [setAsDefault, setSetAsDefault] = useState(true);
+  const [savedFeedback, setSavedFeedback] = useState<string | null>(null);
 
   const updatePl = (patch: Partial<typeof pl>) =>
     onChange({ ...doc, page_layout: { ...pl, ...patch } });
@@ -132,6 +138,11 @@ export const PageLayoutModal: React.FC<{
               >
                 <option value="UsLetter">US Letter (8.5&quot; × 11.0&quot; — Cinema Standard)</option>
                 <option value="A4">A4 (8.27&quot; × 11.69&quot; — European)</option>
+                {pl.preset === "Custom" && (
+                  <option value="Custom">
+                    Custom ({pl.page_width_in.toFixed(2)}&quot; × {pl.page_height_in.toFixed(2)}&quot;)
+                  </option>
+                )}
               </select>
             </div>
             <div className="field">
@@ -172,13 +183,17 @@ export const PageLayoutModal: React.FC<{
                 step="0.01"
                 placeholder="Auto from profile (e.g. 7.15)"
                 value={pl.custom_char_width_pt ?? ""}
-                onChange={(e) =>
-                  updatePl({
-                    custom_char_width_pt: e.target.value
-                      ? parseFloat(e.target.value)
-                      : null,
-                  })
-                }
+                onChange={(e) => {
+                  const raw = e.target.value.trim();
+                  if (!raw) {
+                    updatePl({ custom_char_width_pt: null });
+                    return;
+                  }
+                  const parsed = parseFloat(raw);
+                  if (Number.isFinite(parsed) && parsed > 0) {
+                    updatePl({ custom_char_width_pt: parsed });
+                  }
+                }}
               />
             </div>
             <div className="field">
@@ -189,13 +204,17 @@ export const PageLayoutModal: React.FC<{
                 max={75}
                 placeholder="Auto (54 for US Letter Normal)"
                 value={pl.max_lines_override ?? ""}
-                onChange={(e) =>
-                  updatePl({
-                    max_lines_override: e.target.value
-                      ? parseInt(e.target.value, 10)
-                      : null,
-                  })
-                }
+                onChange={(e) => {
+                  const raw = e.target.value.trim();
+                  if (!raw) {
+                    updatePl({ max_lines_override: null });
+                    return;
+                  }
+                  const parsed = parseInt(raw, 10);
+                  if (Number.isFinite(parsed) && parsed > 0) {
+                    updatePl({ max_lines_override: parsed });
+                  }
+                }}
               />
             </div>
             <div className="field">
@@ -306,10 +325,80 @@ export const PageLayoutModal: React.FC<{
             />
             <span>Show Scene Numbers in Left &amp; Right Margins</span>
           </label>
+          {onSaveAsPreset && (
+            <div
+              style={{
+                marginTop: 8,
+                padding: "10px 12px",
+                borderRadius: 6,
+                border: "1px solid var(--border)",
+                background: "var(--bg-elevated)",
+                display: "flex",
+                flexDirection: "column",
+                gap: 8,
+              }}
+            >
+              <div style={{ fontWeight: 700, fontSize: 12 }}>
+                {isIt
+                  ? "Salva questo layout come Preset riutilizzabile"
+                  : "Save This Layout as a Reusable Preset"}
+              </div>
+              <div style={{ display: "flex", gap: 8 }}>
+                <input
+                  className="search-input"
+                  style={{ flex: 1 }}
+                  value={presetName}
+                  onChange={(e) => setPresetName(e.target.value)}
+                  placeholder={
+                    isIt
+                      ? "Es. Mio Cinema Europeo A4"
+                      : "e.g. My European A4 Format"
+                  }
+                />
+                <button
+                  type="button"
+                  className="btn active"
+                  disabled={!presetName.trim()}
+                  onClick={async () => {
+                    const name = presetName.trim();
+                    if (!name) return;
+                    const ok = await onSaveAsPreset(name, setAsDefault);
+                    if (ok) {
+                      setPresetName("");
+                      setSavedFeedback(
+                        isIt
+                          ? `Preset "${name}" salvato${setAsDefault ? " e impostato come predefinito all'avvio" : ""}!`
+                          : `Preset "${name}" saved${setAsDefault ? " and set as startup default" : ""}!`
+                      );
+                    }
+                  }}
+                >
+                  {isIt ? "Salva Preset" : "Save Preset"}
+                </button>
+              </div>
+              <label className="checkbox-row" style={{ margin: 0 }}>
+                <input
+                  type="checkbox"
+                  checked={setAsDefault}
+                  onChange={(e) => setSetAsDefault(e.target.checked)}
+                />
+                <span style={{ fontSize: 12 }}>
+                  {isIt
+                    ? "Usa automaticamente all'avvio e per tutte le nuove schede"
+                    : "Use automatically on startup and for all new tabs"}
+                </span>
+              </label>
+              {savedFeedback && (
+                <div style={{ fontSize: 11, color: "var(--accent)", fontWeight: 600 }}>
+                  {savedFeedback}
+                </div>
+              )}
+            </div>
+          )}
         </div>
         <div className="modal-footer">
           <button className="btn primary" onClick={onClose}>
-            Apply &amp; Repaginate
+            {t(language, "applyRepaginate")}
           </button>
         </div>
       </div>
@@ -477,9 +566,12 @@ export const HeaderFooterModal: React.FC<{
                 type="number"
                 min={1}
                 value={hf.starting_page}
-                onChange={(e) =>
-                  update({ starting_page: Math.max(1, parseInt(e.target.value || "1", 10)) })
-                }
+                onChange={(e) => {
+                  const parsed = parseInt(e.target.value || "1", 10);
+                  if (Number.isFinite(parsed)) {
+                    update({ starting_page: Math.max(1, parsed) });
+                  }
+                }}
               />
             </div>
           </div>
@@ -546,17 +638,30 @@ export const HeaderFooterModal: React.FC<{
 export const TemplatePickerModal: React.FC<{
   language: UiLanguage;
   initialMode?: "new" | "apply";
+  customPresets?: CustomFormatPreset[];
+  defaultTemplateId?: string;
   onPickTemplate: (templateId: string) => void;
   onApplyFormatTemplate?: (templateId: string) => void;
+  onSaveCurrentAsPreset?: (name: string, setAsDefault: boolean) => boolean | Promise<boolean>;
+  onDeleteCustomPreset?: (presetId: string) => void | Promise<void>;
+  onSetDefaultTemplate?: (templateId: string) => void | Promise<void>;
   onClose: () => void;
 }> = ({
   language,
   initialMode = "new",
+  customPresets = [],
+  defaultTemplateId = "feature",
   onPickTemplate,
   onApplyFormatTemplate,
+  onSaveCurrentAsPreset,
+  onDeleteCustomPreset,
+  onSetDefaultTemplate,
   onClose,
 }) => {
+  const isIt = language === "it";
   const [mode, setMode] = useState<"new" | "apply">(initialMode);
+  const [newPresetName, setNewPresetName] = useState("");
+  const [makeDefault, setMakeDefault] = useState(true);
 
   const templates = [
     {
@@ -617,31 +722,40 @@ export const TemplatePickerModal: React.FC<{
     },
   ];
 
+  const handleChoose = (id: string) => {
+    if (mode === "apply" && onApplyFormatTemplate) {
+      onApplyFormatTemplate(id);
+    } else {
+      onPickTemplate(id);
+    }
+    onClose();
+  };
+
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal" style={{ width: 700 }} onClick={(e) => e.stopPropagation()}>
+      <div className="modal" style={{ width: 760 }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h2>
             {mode === "apply"
-              ? language === "it"
-                ? "Cambia Modello di Formattazione (Copione Corrente)"
-                : "Switch Format Template (Current Script)"
-              : language === "it"
-              ? "Nuovo Progetto — Scegli Template"
-              : "New Project — Choose Template"}
+              ? isIt
+                ? "Modelli & Preset di Formattazione (Copione Corrente)"
+                : "Format Templates & Custom Presets (Current Script)"
+              : isIt
+              ? "Nuovo Progetto — Scegli Template o Preset"
+              : "New Project — Choose Template or Custom Preset"}
           </h2>
           <button className="btn" onClick={onClose}>
             {t(language, "cancel")}
           </button>
         </div>
-        <div className="modal-body">
+        <div className="modal-body" style={{ maxHeight: "76vh", overflowY: "auto" }}>
           {onApplyFormatTemplate && (
             <div className="tab-row" style={{ marginBottom: 6 }}>
               <button
                 className={`btn ${mode === "apply" ? "active" : ""}`}
                 onClick={() => setMode("apply")}
               >
-                {language === "it"
+                {isIt
                   ? "Applica al copione attuale (mantieni testo)"
                   : "Apply to current script (keep text)"}
               </button>
@@ -649,7 +763,7 @@ export const TemplatePickerModal: React.FC<{
                 className={`btn ${mode === "new" ? "active" : ""}`}
                 onClick={() => setMode("new")}
               >
-                {language === "it"
+                {isIt
                   ? "Crea nuovo copione da template"
                   : "Create new script from template"}
               </button>
@@ -657,56 +771,268 @@ export const TemplatePickerModal: React.FC<{
           )}
           {mode === "apply" && (
             <p style={{ margin: "0 0 8px", fontSize: 12, color: "var(--text-muted)" }}>
-              {language === "it"
+              {isIt
                 ? "Aggiorna istantaneamente margini, stili, interlinea e formato pagina sul copione aperto senza perdere testo, note o revisioni (annullabile con Ctrl+Z)."
                 : "Instantly updates margins, styles, spacing, and page layout on your open script without losing any text, notes, or revisions (undoable with Ctrl+Z)."}
             </p>
           )}
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-            {templates.map((tpl) => (
-              <button
-                key={tpl.id}
-                className="btn"
-                style={{
-                  flexDirection: "column",
-                  alignItems: "flex-start",
-                  textAlign: "left",
-                  padding: 14,
-                  gap: 6,
-                  height: "auto",
-                  whiteSpace: "normal",
-                }}
-                onClick={() => {
-                  if (mode === "apply" && onApplyFormatTemplate) {
-                    onApplyFormatTemplate(tpl.id);
-                  } else {
-                    onPickTemplate(tpl.id);
+
+          {onSaveCurrentAsPreset && (
+            <div
+              style={{
+                padding: "10px 12px",
+                marginBottom: 12,
+                borderRadius: 6,
+                border: "1px solid var(--border)",
+                background: "var(--bg-elevated)",
+                display: "flex",
+                flexDirection: "column",
+                gap: 6,
+              }}
+            >
+              <div style={{ fontSize: 12, fontWeight: 700 }}>
+                {isIt
+                  ? "Salva le impostazioni del copione aperto come Preset Personale"
+                  : "Save Current Script Settings as a Custom Preset"}
+              </div>
+              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                <input
+                  className="search-input"
+                  style={{ flex: 1, minWidth: 200 }}
+                  value={newPresetName}
+                  onChange={(e) => setNewPresetName(e.target.value)}
+                  placeholder={
+                    isIt
+                      ? "Nome preset (es. Cinema A4 Italiano, Serie RAI...)"
+                      : "Preset name (e.g. European A4, BBC Drama...)"
                   }
-                  onClose();
-                }}
-              >
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", width: "100%" }}>
-                  <strong style={{ fontSize: 13 }}>
-                    {language === "it" ? tpl.titleIt : tpl.titleEn}
-                  </strong>
-                  <span
+                />
+                <label className="checkbox-row" style={{ margin: 0 }}>
+                  <input
+                    type="checkbox"
+                    checked={makeDefault}
+                    onChange={(e) => setMakeDefault(e.target.checked)}
+                  />
+                  <span style={{ fontSize: 12 }}>
+                    {isIt ? "Predefinito all'avvio" : "Startup default"}
+                  </span>
+                </label>
+                <button
+                  type="button"
+                  className="btn primary"
+                  disabled={!newPresetName.trim()}
+                  onClick={async () => {
+                    const trimmed = newPresetName.trim();
+                    if (!trimmed) return;
+                    const ok = await onSaveCurrentAsPreset(trimmed, makeDefault);
+                    if (ok) {
+                      setNewPresetName("");
+                    }
+                  }}
+                >
+                  + {isIt ? "Salva Preset" : "Save Preset"}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {customPresets.length > 0 && (
+            <div style={{ marginBottom: 14 }}>
+              <div className="inspector-section-title" style={{ marginBottom: 6 }}>
+                {isIt
+                  ? `I Miei Preset Salvati (${customPresets.length})`
+                  : `My Saved Presets (${customPresets.length})`}
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                {customPresets.map((preset) => {
+                  const isDefault = defaultTemplateId === preset.id;
+                  const paperLabel =
+                    preset.page_layout.preset === "A4"
+                      ? "A4"
+                      : preset.page_layout.preset === "Custom"
+                      ? "CUSTOM"
+                      : "US LETTER";
+                  return (
+                    <div
+                      key={preset.id}
+                      style={{
+                        border: isDefault
+                          ? "1px solid var(--accent)"
+                          : "1px solid var(--border)",
+                        borderRadius: 8,
+                        padding: 12,
+                        background: "var(--bg-surface)",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 8,
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 6,
+                        }}
+                      >
+                        <strong style={{ fontSize: 13 }}>{preset.name}</strong>
+                        <span
+                          style={{
+                            fontSize: 10,
+                            fontWeight: 700,
+                            padding: "2px 6px",
+                            borderRadius: 4,
+                            background: "var(--accent-dim)",
+                            color: "var(--accent)",
+                          }}
+                        >
+                          {paperLabel}
+                        </span>
+                      </div>
+                      <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                        {preset.mores_and_continueds.dialogue_bottom_text} /{" "}
+                        {preset.mores_and_continueds.dialogue_top_text}
+                        {preset.page_layout.show_scene_numbers
+                          ? isIt
+                            ? " · Num. Scene"
+                            : " · Scene #"
+                          : ""}
+                      </span>
+                      <div style={{ display: "flex", gap: 6, alignItems: "center", marginTop: "auto" }}>
+                        <button
+                          type="button"
+                          className="btn primary"
+                          style={{ padding: "4px 10px", fontSize: 11 }}
+                          onClick={() => handleChoose(preset.id)}
+                        >
+                          {mode === "apply"
+                            ? isIt
+                              ? "Applica"
+                              : "Apply"
+                            : isIt
+                            ? "Usa Preset"
+                            : "Use Preset"}
+                        </button>
+                        {onSetDefaultTemplate && (
+                          <button
+                            type="button"
+                            className={`btn ${isDefault ? "active" : ""}`}
+                            style={{ padding: "4px 8px", fontSize: 11 }}
+                            onClick={() => onSetDefaultTemplate(preset.id)}
+                          >
+                            {isDefault
+                              ? isIt
+                                ? "★ Predefinito"
+                                : "★ Default"
+                              : isIt
+                              ? "☆ Predefinito"
+                              : "☆ Set Default"}
+                          </button>
+                        )}
+                        {onDeleteCustomPreset && (
+                          <button
+                            type="button"
+                            className="btn"
+                            style={{ marginLeft: "auto", padding: "4px 8px", fontSize: 11 }}
+                            title={isIt ? "Elimina preset" : "Delete preset"}
+                            onClick={() => onDeleteCustomPreset(preset.id)}
+                          >
+                            &times;
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          <div className="inspector-section-title" style={{ marginBottom: 6 }}>
+            {isIt ? "Modelli Standard Integrati" : "Built-in Industry Templates"}
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+            {templates.map((tpl) => {
+              const isDefault = defaultTemplateId === tpl.id;
+              return (
+                <div
+                  key={tpl.id}
+                  style={{
+                    border: isDefault
+                      ? "1px solid var(--accent)"
+                      : "1px solid var(--border)",
+                    borderRadius: 8,
+                    padding: 12,
+                    background: "var(--bg-surface)",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 6,
+                  }}
+                >
+                  <div
                     style={{
-                      fontSize: 10,
-                      fontWeight: 700,
-                      padding: "2px 6px",
-                      borderRadius: 4,
-                      background: "var(--accent-dim)",
-                      color: "var(--accent)",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      width: "100%",
+                      gap: 6,
                     }}
                   >
-                    {tpl.badge}
+                    <strong style={{ fontSize: 13 }}>
+                      {isIt ? tpl.titleIt : tpl.titleEn}
+                    </strong>
+                    <span
+                      style={{
+                        fontSize: 10,
+                        fontWeight: 700,
+                        padding: "2px 6px",
+                        borderRadius: 4,
+                        background: "var(--accent-dim)",
+                        color: "var(--accent)",
+                        flexShrink: 0,
+                      }}
+                    >
+                      {tpl.badge}
+                    </span>
+                  </div>
+                  <span style={{ fontSize: 11, color: "var(--text-muted)", lineHeight: 1.4 }}>
+                    {isIt ? tpl.descIt : tpl.descEn}
                   </span>
+                  <div style={{ display: "flex", gap: 6, alignItems: "center", marginTop: "auto", paddingTop: 4 }}>
+                    <button
+                      type="button"
+                      className="btn primary"
+                      style={{ padding: "4px 10px", fontSize: 11 }}
+                      onClick={() => handleChoose(tpl.id)}
+                    >
+                      {mode === "apply"
+                        ? isIt
+                          ? "Applica"
+                          : "Apply"
+                        : isIt
+                        ? "Usa Modello"
+                        : "Use Template"}
+                    </button>
+                    {onSetDefaultTemplate && (
+                      <button
+                        type="button"
+                        className={`btn ${isDefault ? "active" : ""}`}
+                        style={{ padding: "4px 8px", fontSize: 11 }}
+                        onClick={() => onSetDefaultTemplate(tpl.id)}
+                      >
+                        {isDefault
+                          ? isIt
+                            ? "★ Predefinito"
+                            : "★ Default"
+                          : isIt
+                          ? "☆ Imposta predefinito"
+                          : "☆ Set Default"}
+                      </button>
+                    )}
+                  </div>
                 </div>
-                <span style={{ fontSize: 11, color: "var(--text-muted)", lineHeight: 1.4 }}>
-                  {language === "it" ? tpl.descIt : tpl.descEn}
-                </span>
-              </button>
-            ))}
+              );
+            })}
           </div>
         </div>
       </div>
@@ -810,9 +1136,10 @@ export const ElementSettingsModal: React.FC<{
                       min={0.5}
                       max={6.5}
                       value={active.left_indent_in}
-                      onChange={(e) =>
-                        patchActive({ left_indent_in: parseFloat(e.target.value || "1.5") })
-                      }
+                      onChange={(e) => {
+                        const v = parseFloat(e.target.value);
+                        if (Number.isFinite(v)) patchActive({ left_indent_in: v });
+                      }}
                     />
                   </div>
                   <div className="field">
@@ -823,9 +1150,10 @@ export const ElementSettingsModal: React.FC<{
                       min={2.0}
                       max={8.0}
                       value={active.right_indent_in}
-                      onChange={(e) =>
-                        patchActive({ right_indent_in: parseFloat(e.target.value || "7.5") })
-                      }
+                      onChange={(e) => {
+                        const v = parseFloat(e.target.value);
+                        if (Number.isFinite(v)) patchActive({ right_indent_in: v });
+                      }}
                     />
                   </div>
                   <div className="field">
@@ -836,9 +1164,10 @@ export const ElementSettingsModal: React.FC<{
                       min={-1.0}
                       max={2.0}
                       value={active.first_indent_in}
-                      onChange={(e) =>
-                        patchActive({ first_indent_in: parseFloat(e.target.value || "0") })
-                      }
+                      onChange={(e) => {
+                        const v = parseFloat(e.target.value);
+                        if (Number.isFinite(v)) patchActive({ first_indent_in: v });
+                      }}
                     />
                   </div>
                   <div className="field">
@@ -849,20 +1178,28 @@ export const ElementSettingsModal: React.FC<{
                       min={0}
                       max={48}
                       value={active.space_before_pt}
-                      onChange={(e) =>
-                        patchActive({ space_before_pt: parseFloat(e.target.value || "0") })
-                      }
+                      onChange={(e) => {
+                        const v = parseFloat(e.target.value);
+                        if (Number.isFinite(v)) patchActive({ space_before_pt: v });
+                      }}
                     />
                   </div>
                   <div className="field">
                     <label>{language === "it" ? "Interlinea" : "Line Spacing"}</label>
                     <select
                       value={active.spacing}
-                      onChange={(e) => patchActive({ spacing: parseFloat(e.target.value) })}
+                      onChange={(e) => {
+                        const v = parseFloat(e.target.value);
+                        if (Number.isFinite(v)) patchActive({ spacing: v });
+                      }}
                     >
-                      <option value={1}>1.0 (Singola / Standard)</option>
+                      <option value={1}>
+                        {language === "it" ? "1.0 (Singola / Standard)" : "1.0 (Single / Standard)"}
+                      </option>
                       <option value={1.5}>1.5</option>
-                      <option value={2}>2.0 (Doppia / Multi-Cam)</option>
+                      <option value={2}>
+                        {language === "it" ? "2.0 (Doppia / Multi-Cam)" : "2.0 (Double / Multi-Cam)"}
+                      </option>
                     </select>
                   </div>
                   <div className="field">

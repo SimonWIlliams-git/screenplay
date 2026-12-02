@@ -28,7 +28,16 @@ export const IndexCardsView: React.FC<IndexCardsViewProps> = ({
       const cast = new Set<string>();
       for (let i = scene.block_index + 1; i < nextBlockStart; i++) {
         const blk = doc.blocks[i];
-        if (blk?.kind !== "Paragraph") continue;
+        if (!blk) continue;
+        if (blk.kind === "DualDialogue") {
+          for (const p of [...blk.data.left, ...blk.data.right]) {
+            if (p.element_type === "Character") {
+              const name = paragraphPlainText(p).split("(")[0].trim().toUpperCase();
+              if (name) cast.add(name);
+            }
+          }
+          continue;
+        }
         const p = blk.data;
         if (p.element_type === "Action" && !summary) {
           summary = paragraphPlainText(p);

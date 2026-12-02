@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { DocumentModel, LayoutDocument, paragraphPlainText } from "../types";
 import {
   buildFlatVisualLines,
   findVisualLineIndex,
   stepVisualCaretLine,
+  VisualCaretLine,
 } from "../layoutUtils";
 import { NormalizedCrossSel } from "../components/PageLinesLayer";
 
@@ -95,7 +96,22 @@ export function useCrossSelection({
   const dragAnchorRef = useRef<DragAnchorState | null>(null);
   const preferredColRef = useRef<number | null>(null);
 
-  const flatVisualLines = useMemo(() => buildFlatVisualLines(layout), [layout]);
+  // Lazy per-layout flat visual lines cache: zero allocations during typing, computed on demand
+  // only when the user actually navigates across lines with Arrow/Home/End!
+  const flatCacheRef = useRef<{ layout: LayoutDocument | null; lines: VisualCaretLine[] }>({
+    layout: null,
+    lines: [],
+  });
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
+
+  const getFlatVisualLines = useCallback((): VisualCaretLine[] => {
+    const cur = layoutRef.current;
+    if (flatCacheRef.current.layout !== cur) {
+      flatCacheRef.current = { layout: cur, lines: buildFlatVisualLines(cur) };
+    }
+    return flatCacheRef.current.lines;
+  }, []);
 
   const getCaretPointFromMouse = useCallback(
     (clientX: number, clientY: number): { blockIndex: number; offset: number } | null => {
@@ -148,16 +164,15 @@ export function useCrossSelection({
   );
 
   useEffect(() => {
-    const onMouseMove = (e: MouseEvent) => {
+    let rafId = 0;
+    let pendingX = 0;
+    let pendingY = 0;
+
+    const flushDrag = () => {
+      rafId = 0;
       const anchor = dragAnchorRef.current;
       if (!anchor) return;
-      if ((e.buttons & 1) === 0) {
-        dragAnchorRef.current = null;
-        return;
-      }
-      const moved = Math.hypot(e.clientX - anchor.startX, e.clientY - anchor.startY);
-      if (moved < 4 && !anchor.isCross) return;
-      const pt = getCaretPointFromMouse(e.clientX, e.clientY);
+      const pt = getCaretPointFromMouse(pendingX, pendingY);
       if (!pt) return;
       if (pt.blockIndex !== anchor.blockIndex || anchor.isCross) {
         if (!anchor.isCross) {
@@ -165,22 +180,60 @@ export function useCrossSelection({
           inlineRef.current?.blur();
           window.getSelection()?.removeAllRanges();
         }
-        e.preventDefault();
         setMultiSelectRange(null);
-        setCrossSelection({
-          anchorBlock: anchor.blockIndex,
-          anchorOffset: anchor.offset,
-          focusBlock: pt.blockIndex,
-          focusOffset: pt.offset,
+        setCrossSelection((prev) => {
+          if (
+            prev &&
+            prev.anchorBlock === anchor.blockIndex &&
+            prev.anchorOffset === anchor.offset &&
+            prev.focusBlock === pt.blockIndex &&
+            prev.focusOffset === pt.offset
+          ) {
+            return prev;
+          }
+          return {
+            anchorBlock: anchor.blockIndex,
+            anchorOffset: anchor.offset,
+            focusBlock: pt.blockIndex,
+            focusOffset: pt.offset,
+          };
         });
+      }
+    };
+
+    const onMouseMove = (e: MouseEvent) => {
+      const anchor = dragAnchorRef.current;
+      if (!anchor) return;
+      if ((e.buttons & 1) === 0) {
+        dragAnchorRef.current = null;
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+        return;
+      }
+      const moved = Math.hypot(e.clientX - anchor.startX, e.clientY - anchor.startY);
+      if (moved < 4 && !anchor.isCross) return;
+      if (anchor.isCross) {
+        e.preventDefault();
+      }
+      pendingX = e.clientX;
+      pendingY = e.clientY;
+      if (!rafId) {
+        rafId = requestAnimationFrame(flushDrag);
       }
     };
     const onMouseUp = () => {
       dragAnchorRef.current = null;
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
     };
     window.addEventListener("mousemove", onMouseMove);
     window.addEventListener("mouseup", onMouseUp);
     return () => {
+      if (rafId) cancelAnimationFrame(rafId);
       window.removeEventListener("mousemove", onMouseMove);
       window.removeEventListener("mouseup", onMouseUp);
     };
@@ -314,7 +367,7 @@ export function useCrossSelection({
           e.preventDefault();
           const dir: -1 | 1 = e.key === "ArrowDown" ? 1 : -1;
           const stepped = stepVisualCaretLine(
-            flatVisualLines,
+            getFlatVisualLines(),
             crossSelection.focusBlock,
             crossSelection.focusOffset,
             dir,
@@ -372,12 +425,13 @@ export function useCrossSelection({
               applyNextFocus(lastIdx, lastLen);
             }
           } else {
+            const flat = getFlatVisualLines();
             const li = findVisualLineIndex(
-              flatVisualLines,
+              flat,
               crossSelection.focusBlock,
               crossSelection.focusOffset
             );
-            const vline = flatVisualLines[li];
+            const vline = flat[li];
             if (vline) {
               applyNextFocus(
                 vline.blockIndex,
@@ -393,7 +447,7 @@ export function useCrossSelection({
   }, [
     crossSelection,
     doc,
-    flatVisualLines,
+    getFlatVisualLines,
     inlineRef,
     onDeleteTextRange,
     focusBlockAtOffset,
@@ -405,7 +459,7 @@ export function useCrossSelection({
     setCrossSelection,
     dragAnchorRef,
     preferredColRef,
-    flatVisualLines,
+    getFlatVisualLines,
     getCaretPointFromMouse,
     scrollBlockLineIntoView,
     focusBlockAtOffset,

@@ -97,7 +97,11 @@ impl PdfDecryptor {
             PdfCryptoError::UnsupportedEncryption("missing /P entry".to_string())
         })?;
 
-        let encrypt_metadata = !dict_lossy.contains("/EncryptMetadata false");
+        let encrypt_metadata = !dict_lossy
+            .find("/EncryptMetadata")
+            .and_then(|pos| dict_lossy[pos + "/EncryptMetadata".len()..].split_whitespace().next())
+            .map(|tok| tok.starts_with("false"))
+            .unwrap_or(false);
 
         // Determine key length (in bytes) and stream cipher
         let (key_len, stream_cipher) = match v {

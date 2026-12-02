@@ -1,4 +1,4 @@
-import React, { Suspense, lazy } from "react";
+import React, { Suspense, lazy, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
 import {
   BeatBoardTemplate,
@@ -34,7 +34,7 @@ interface SplitViewPaneProps {
   onJumpToBlock: (blockIndex: number) => void;
 }
 
-export const SplitViewPane: React.FC<SplitViewPaneProps> = ({
+export const SplitViewPane: React.FC<SplitViewPaneProps> = React.memo(({
   doc,
   layout,
   language,
@@ -50,6 +50,39 @@ export const SplitViewPane: React.FC<SplitViewPaneProps> = ({
   onReorderScene,
   onJumpToBlock,
 }) => {
+  const deferredLayout = useDeferredValue(layout);
+  const scriptScrollRef = useRef<HTMLDivElement | null>(null);
+  const [renderedPageCount, setRenderedPageCount] = useState(14);
+
+  const filteredPages = useMemo(
+    () =>
+      splitPageFilter
+        ? deferredLayout.pages.filter((pg) => pg.label === splitPageFilter)
+        : deferredLayout.pages,
+    [deferredLayout.pages, splitPageFilter]
+  );
+
+  useEffect(() => {
+    setRenderedPageCount(14);
+    if (scriptScrollRef.current) {
+      scriptScrollRef.current.scrollTop = 0;
+    }
+  }, [splitPageFilter, splitMode]);
+
+  const handleScriptScroll = useCallback(() => {
+    const sc = scriptScrollRef.current;
+    if (!sc) return;
+    if (sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 480) {
+      setRenderedPageCount((prev) =>
+        prev < filteredPages.length ? Math.min(filteredPages.length, prev + 12) : prev
+      );
+    }
+  }, [filteredPages.length]);
+
+  const visibleSplitPages = useMemo(
+    () => (splitPageFilter ? filteredPages : filteredPages.slice(0, renderedPageCount)),
+    [filteredPages, splitPageFilter, renderedPageCount]
+  );
   return (
     <div className="split-secondary-pane">
       <div className="split-pane-header">
@@ -121,11 +154,20 @@ export const SplitViewPane: React.FC<SplitViewPaneProps> = ({
           />
         </Suspense>
       ) : (
-        <div className="split-script-scroll">
-          {layout.pages
-            .filter((pg) => !splitPageFilter || pg.label === splitPageFilter)
-            .map((pg) => (
-              <div key={`split-${pg.index}-${pg.label}`} style={{ marginBottom: 14 }}>
+        <div
+          className="split-script-scroll"
+          ref={scriptScrollRef}
+          onScroll={handleScriptScroll}
+        >
+          {visibleSplitPages.map((pg) => (
+              <div
+                key={`split-${pg.index}-${pg.label}`}
+                style={{
+                  marginBottom: 14,
+                  contentVisibility: "auto",
+                  containIntrinsicSize: "0 460px",
+                }}
+              >
                 <div
                   style={{
                     fontSize: 10,
@@ -139,7 +181,12 @@ export const SplitViewPane: React.FC<SplitViewPaneProps> = ({
                   PAGE {pg.label}
                 </div>
                 {pg.lines
-                  .filter((ln) => ln.kind === "Content")
+                  .filter(
+                    (ln) =>
+                      ln.kind === "Content" ||
+                      ln.kind === "DualDialogueLeft" ||
+                      ln.kind === "DualDialogueRight"
+                  )
                   .map((ln, idx) => (
                     <div
                       key={`sp-${pg.index}-${idx}`}
@@ -171,8 +218,23 @@ export const SplitViewPane: React.FC<SplitViewPaneProps> = ({
                   ))}
               </div>
             ))}
+          {visibleSplitPages.length < filteredPages.length && (
+            <div style={{ textAlign: "center", padding: "8px 0 14px" }}>
+              <button
+                className="btn"
+                style={{ fontSize: 11 }}
+                onClick={() =>
+                  setRenderedPageCount((prev) => Math.min(filteredPages.length, prev + 24))
+                }
+              >
+                {language === "it"
+                  ? `Carica altre pagine (${visibleSplitPages.length}/${filteredPages.length})`
+                  : `Load more pages (${visibleSplitPages.length}/${filteredPages.length})`}
+              </button>
+            </div>
+          )}
         </div>
       )}
     </div>
   );
-};
+});

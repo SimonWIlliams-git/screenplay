@@ -1,15 +1,21 @@
 use crate::model::*;
 
-/// Import a standard Fountain (`.fountain`) screenplay into a US Letter Final Draft 13 `Document`.
+/// Import a standard Fountain (`.fountain` / `.highland`) screenplay into a US Letter `Document`.
+/// Supports multiline Title Page blocks, `/* boneyard */`, `[[notes]]` (converted to `ScriptNote`),
+/// `# Section` & `= Synopsis` filtering, `#scene_number#` tags, `^` Dual Dialogue merging,
+/// `===` page breaks, `>centered<`, and inline `**bold**`, `*italic*`, `_underline_` runs.
 pub fn import_fountain(input: &str) -> Document {
     let mut doc = Document::new_us_letter_screenplay();
     doc.blocks.clear();
 
-    let lines: Vec<&str> = input.lines().collect();
+    // Strip UTF-8 BOM and `/* ... */` boneyard comments cleanly
+    let clean_input = strip_fountain_boneyard(input.trim_start_matches('\u{FEFF}'));
+    let lines: Vec<&str> = clean_input.lines().collect();
     let mut idx = 0;
 
-    // Parse optional Fountain Title Page key:value block at start of file
+    // Parse optional Fountain Title Page key:value block (including multiline indented values!)
     let mut saw_title_meta = false;
+    let mut last_meta_key: Option<String> = None;
     while idx < lines.len() {
         let line = lines[idx];
         if line.trim().is_empty() {
@@ -18,55 +24,41 @@ pub fn import_fountain(input: &str) -> Document {
             }
             break;
         }
+        // Multiline continuation value (starts with 3+ spaces or a tab)
+        if saw_title_meta
+            && (line.starts_with("   ") || line.starts_with('\t'))
+            && last_meta_key.is_some()
+        {
+            let cont = strip_title_markdown(line.trim());
+            if let Some(ref key) = last_meta_key {
+                append_title_meta(&mut doc, key, &cont);
+            }
+            idx += 1;
+            continue;
+        }
         if let Some((k, v)) = line.split_once(':') {
             let key = k.trim().to_ascii_lowercase();
-            let val = v.trim().to_string();
-            match key.as_str() {
-                "title" => {
-                    doc.title_page.title = val;
-                    doc.title_page.enabled = true;
-                    saw_title_meta = true;
-                    idx += 1;
-                    continue;
+            let val = strip_title_markdown(v.trim());
+            if is_title_meta_key(&key) {
+                if !saw_title_meta {
+                    doc.title_page.title.clear();
+                    doc.title_page.credit.clear();
+                    doc.title_page.author.clear();
+                    doc.title_page.source.clear();
+                    doc.title_page.draft_date.clear();
+                    doc.title_page.contact.clear();
+                    doc.title_page.copyright.clear();
                 }
-                "credit" => {
-                    doc.title_page.credit = val;
-                    saw_title_meta = true;
-                    idx += 1;
-                    continue;
+                if !val.is_empty() {
+                    append_title_meta(&mut doc, &key, &val);
                 }
-                "author" | "authors" => {
-                    doc.title_page.author = val;
-                    saw_title_meta = true;
-                    idx += 1;
-                    continue;
-                }
-                "source" => {
-                    doc.title_page.source = val;
-                    saw_title_meta = true;
-                    idx += 1;
-                    continue;
-                }
-                "draft date" => {
-                    doc.title_page.draft_date = val;
-                    saw_title_meta = true;
-                    idx += 1;
-                    continue;
-                }
-                "contact" => {
-                    doc.title_page.contact = val;
-                    saw_title_meta = true;
-                    idx += 1;
-                    continue;
-                }
-                "copyright" => {
-                    doc.title_page.copyright = val;
-                    saw_title_meta = true;
-                    idx += 1;
-                    continue;
-                }
-                _ => break,
+                doc.title_page.enabled = true;
+                saw_title_meta = true;
+                last_meta_key = Some(key);
+                idx += 1;
+                continue;
             }
+            break;
         } else {
             break;
         }
@@ -74,6 +66,25 @@ pub fn import_fountain(input: &str) -> Document {
 
     let mut in_dialogue = false;
     let mut force_new_page = false;
+    let mut dual_right_buf: Option<Vec<Paragraph>> = None;
+
+    let flush_dual = |doc: &mut Document, buf: &mut Option<Vec<Paragraph>>| {
+        if let Some(right) = buf.take() {
+            if !right.is_empty() {
+                if let Some(left) = pop_trailing_dialogue_group(&mut doc.blocks) {
+                    doc.blocks.push(ContentBlock::DualDialogue(DualDialogueBlock {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        left,
+                        right,
+                    }));
+                } else {
+                    for p in right {
+                        doc.blocks.push(ContentBlock::Paragraph(p));
+                    }
+                }
+            }
+        }
+    };
 
     while idx < lines.len() {
         let raw = lines[idx];
@@ -82,25 +93,62 @@ pub fn import_fountain(input: &str) -> Document {
 
         if trimmed.is_empty() {
             in_dialogue = false;
+            flush_dual(&mut doc, &mut dual_right_buf);
             continue;
         }
 
+        // Page break `===`
         if trimmed.chars().all(|c| c == '=') && trimmed.len() >= 3 {
+            flush_dual(&mut doc, &mut dual_right_buf);
             force_new_page = true;
             in_dialogue = false;
             continue;
         }
 
-        let mut para = if let Some(forced) = trimmed.strip_prefix('.') {
+        // Skip Fountain `# Section` headers and `= Synopsis` lines
+        if trimmed.starts_with('#') || trimmed.starts_with('=') {
+            continue;
+        }
+
+        // Extract inline `[[note]]` annotations
+        let (without_notes, extracted_notes) = extract_fountain_notes(trimmed);
+        let text_clean = without_notes.trim();
+        if text_clean.is_empty() {
+            // Standalone note line attaches to the previous paragraph if one exists
+            if !extracted_notes.is_empty() {
+                if let Some(ContentBlock::Paragraph(prev)) = doc.blocks.last_mut() {
+                    for nt in extracted_notes {
+                        prev.notes.push(ScriptNote {
+                            id: uuid::Uuid::new_v4().to_string(),
+                            author: "Import".to_string(),
+                            color: "#F59E0B".to_string(),
+                            text: nt,
+                        });
+                    }
+                }
+            }
+            continue;
+        }
+
+        let mut is_dual_cue = false;
+        let mut scene_num: Option<String> = None;
+
+        let mut para = if let Some(forced) = text_clean.strip_prefix('.') {
             in_dialogue = false;
-            Paragraph::new(ElementType::SceneHeading, forced.trim())
-        } else if is_scene_heading(trimmed) {
+            flush_dual(&mut doc, &mut dual_right_buf);
+            let (body, snum) = strip_fountain_scene_number(forced.trim());
+            scene_num = snum;
+            build_styled_paragraph(ElementType::SceneHeading, body)
+        } else if is_scene_heading(text_clean) {
             in_dialogue = false;
-            Paragraph::new(ElementType::SceneHeading, trimmed)
-        } else if let Some(forced_trans) = trimmed.strip_prefix('>') {
+            flush_dual(&mut doc, &mut dual_right_buf);
+            let (body, snum) = strip_fountain_scene_number(text_clean);
+            scene_num = snum;
+            build_styled_paragraph(ElementType::SceneHeading, body)
+        } else if let Some(forced_trans) = text_clean.strip_prefix('>') {
+            flush_dual(&mut doc, &mut dual_right_buf);
             if forced_trans.ends_with('<') {
-                // Centered text -> General centered
-                let mut p = Paragraph::new(
+                let mut p = build_styled_paragraph(
                     ElementType::Action,
                     forced_trans.trim_end_matches('<').trim(),
                 );
@@ -108,34 +156,72 @@ pub fn import_fountain(input: &str) -> Document {
                 p
             } else {
                 in_dialogue = false;
-                Paragraph::new(ElementType::Transition, forced_trans.trim())
+                build_styled_paragraph(ElementType::Transition, forced_trans.trim())
             }
-        } else if is_transition(trimmed) && !in_dialogue {
+        } else if is_transition(text_clean) && !in_dialogue {
             in_dialogue = false;
-            Paragraph::new(ElementType::Transition, trimmed)
+            flush_dual(&mut doc, &mut dual_right_buf);
+            build_styled_paragraph(ElementType::Transition, text_clean)
         } else if in_dialogue {
-            if trimmed.starts_with('(') && trimmed.ends_with(')') {
-                Paragraph::new(ElementType::Parenthetical, trimmed)
+            if text_clean.starts_with('(') && text_clean.ends_with(')') {
+                build_styled_paragraph(ElementType::Parenthetical, text_clean)
             } else {
-                Paragraph::new(ElementType::Dialogue, trimmed)
+                build_styled_paragraph(ElementType::Dialogue, text_clean)
             }
-        } else if let Some(forced_char) = trimmed.strip_prefix('@') {
+        } else if let Some(forced_char) = text_clean.strip_prefix('@') {
             in_dialogue = true;
-            Paragraph::new(ElementType::Character, forced_char.trim())
-        } else if is_character_cue(trimmed, lines.get(idx).copied()) {
+            let fc = forced_char.trim();
+            if let Some(stripped) = fc.strip_suffix('^') {
+                is_dual_cue = true;
+                build_styled_paragraph(ElementType::Character, stripped.trim())
+            } else {
+                flush_dual(&mut doc, &mut dual_right_buf);
+                build_styled_paragraph(ElementType::Character, fc)
+            }
+        } else if is_character_cue(text_clean, lines.get(idx).copied()) {
             in_dialogue = true;
-            Paragraph::new(ElementType::Character, trimmed.trim_end_matches('^').trim())
+            if let Some(stripped) = text_clean.strip_suffix('^') {
+                is_dual_cue = true;
+                build_styled_paragraph(ElementType::Character, stripped.trim())
+            } else {
+                flush_dual(&mut doc, &mut dual_right_buf);
+                build_styled_paragraph(ElementType::Character, text_clean)
+            }
         } else {
-            Paragraph::new(ElementType::Action, trimmed.trim_start_matches('!'))
+            flush_dual(&mut doc, &mut dual_right_buf);
+            build_styled_paragraph(ElementType::Action, text_clean.trim_start_matches('!'))
         };
 
+        if let Some(sn) = scene_num {
+            para.scene_properties = Some(SceneProperties {
+                number: Some(sn),
+                ..Default::default()
+            });
+        }
+        for nt in extracted_notes {
+            para.notes.push(ScriptNote {
+                id: uuid::Uuid::new_v4().to_string(),
+                author: "Import".to_string(),
+                color: "#F59E0B".to_string(),
+                text: nt,
+            });
+        }
         if force_new_page {
             para.starts_new_page = true;
             force_new_page = false;
         }
 
-        doc.blocks.push(ContentBlock::Paragraph(para));
+        if is_dual_cue {
+            flush_dual(&mut doc, &mut dual_right_buf);
+            dual_right_buf = Some(vec![para]);
+        } else if let Some(ref mut buf) = dual_right_buf {
+            buf.push(para);
+        } else {
+            doc.blocks.push(ContentBlock::Paragraph(para));
+        }
     }
+
+    flush_dual(&mut doc, &mut dual_right_buf);
 
     if doc.blocks.is_empty() {
         doc.blocks
@@ -144,6 +230,214 @@ pub fn import_fountain(input: &str) -> Document {
 
     doc.refresh_smart_type();
     doc
+}
+
+fn is_title_meta_key(key: &str) -> bool {
+    matches!(
+        key,
+        "title"
+            | "credit"
+            | "author"
+            | "authors"
+            | "source"
+            | "draft date"
+            | "date"
+            | "contact"
+            | "copyright"
+            | "notes"
+    )
+}
+
+fn append_title_meta(doc: &mut Document, key: &str, val: &str) {
+    if val.is_empty() {
+        return;
+    }
+    let append = |slot: &mut String, v: &str| {
+        if !slot.is_empty() {
+            slot.push(' ');
+        }
+        slot.push_str(v);
+    };
+    match key {
+        "title" => append(&mut doc.title_page.title, val),
+        "credit" => append(&mut doc.title_page.credit, val),
+        "author" | "authors" => append(&mut doc.title_page.author, val),
+        "source" => append(&mut doc.title_page.source, val),
+        "draft date" | "date" => append(&mut doc.title_page.draft_date, val),
+        "contact" => append(&mut doc.title_page.contact, val),
+        "copyright" => append(&mut doc.title_page.copyright, val),
+        _ => {}
+    }
+}
+
+fn strip_title_markdown(s: &str) -> String {
+    s.replace(['*', '_'], "").trim().to_string()
+}
+
+fn strip_fountain_boneyard(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find("/*") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        if let Some(end) = after.find("*/") {
+            rest = &after[end + 2..];
+        } else {
+            return out;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn extract_fountain_notes(line: &str) -> (String, Vec<String>) {
+    let mut out = String::with_capacity(line.len());
+    let mut notes = Vec::new();
+    let mut rest = line;
+    while let Some(start) = rest.find("[[") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        if let Some(end) = after.find("]]") {
+            let note_txt = after[..end].trim();
+            if !note_txt.is_empty() {
+                notes.push(note_txt.to_string());
+            }
+            rest = &after[end + 2..];
+        } else {
+            out.push_str(&rest[start..]);
+            return (out, notes);
+        }
+    }
+    out.push_str(rest);
+    (out, notes)
+}
+
+fn strip_fountain_scene_number(s: &str) -> (&str, Option<String>) {
+    if let Some(without_end) = s.strip_suffix('#') {
+        if let Some(open) = without_end.rfind('#') {
+            let num = without_end[open + 1..].trim();
+            if !num.is_empty()
+                && num.len() <= 12
+                && num
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.'))
+            {
+                return (without_end[..open].trim_end(), Some(num.to_string()));
+            }
+        }
+    }
+    (s, None)
+}
+
+fn pop_trailing_dialogue_group(blocks: &mut Vec<ContentBlock>) -> Option<Vec<Paragraph>> {
+    let mut rev_group = Vec::new();
+    let mut saw_character = false;
+    while let Some(ContentBlock::Paragraph(p)) = blocks.last() {
+        match p.element_type {
+            ElementType::Dialogue | ElementType::Parenthetical => {
+                if let Some(ContentBlock::Paragraph(popped)) = blocks.pop() {
+                    rev_group.push(popped);
+                }
+            }
+            ElementType::Character => {
+                if let Some(ContentBlock::Paragraph(popped)) = blocks.pop() {
+                    rev_group.push(popped);
+                }
+                saw_character = true;
+                break;
+            }
+            _ => break,
+        }
+    }
+    if saw_character && !rev_group.is_empty() {
+        rev_group.reverse();
+        Some(rev_group)
+    } else {
+        // Restore popped blocks if no Character header was found
+        while let Some(p) = rev_group.pop() {
+            blocks.push(ContentBlock::Paragraph(p));
+        }
+        None
+    }
+}
+
+fn build_styled_paragraph(element_type: ElementType, raw: &str) -> Paragraph {
+    let runs = parse_fountain_inline_runs(raw);
+    let mut p = Paragraph::new(element_type, "");
+    p.runs = if runs.is_empty() {
+        vec![TextRun::plain(raw)]
+    } else {
+        runs
+    };
+    p
+}
+
+/// Parse Fountain inline `***bold italic***`, `**bold**`, `*italic*`, and `_underline_` into `TextRun`s.
+fn parse_fountain_inline_runs(input: &str) -> Vec<TextRun> {
+    if !input.contains('*') && !input.contains('_') {
+        return vec![TextRun::plain(input)];
+    }
+    let bytes = input.as_bytes();
+    let mut runs: Vec<TextRun> = Vec::new();
+    let mut buf = String::new();
+    let mut style = TextStyle::default();
+    let mut i = 0usize;
+
+    let flush = |buf: &mut String, style: &TextStyle, runs: &mut Vec<TextRun>| {
+        if !buf.is_empty() {
+            let mut r = TextRun::plain(std::mem::take(buf));
+            r.style = style.clone();
+            runs.push(r);
+        }
+    };
+
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() && matches!(bytes[i + 1], b'*' | b'_') {
+            buf.push(bytes[i + 1] as char);
+            i += 2;
+            continue;
+        }
+        if bytes[i..].starts_with(b"***")
+            && (style.bold && style.italic || input[i + 3..].contains("***"))
+        {
+            flush(&mut buf, &style, &mut runs);
+            let next = !(style.bold && style.italic);
+            style.bold = next;
+            style.italic = next;
+            i += 3;
+            continue;
+        }
+        if bytes[i..].starts_with(b"**") && (style.bold || input[i + 2..].contains("**")) {
+            flush(&mut buf, &style, &mut runs);
+            style.bold = !style.bold;
+            i += 2;
+            continue;
+        }
+        if bytes[i] == b'*' && (style.italic || input[i + 1..].contains('*')) {
+            flush(&mut buf, &style, &mut runs);
+            style.italic = !style.italic;
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'_'
+            && (style.underline
+                || (input[i + 1..].contains('_')
+                    && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())))
+        {
+            flush(&mut buf, &style, &mut runs);
+            style.underline = !style.underline;
+            i += 1;
+            continue;
+        }
+        if let Some(ch) = input[i..].chars().next() {
+            buf.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    flush(&mut buf, &style, &mut runs);
+    runs
 }
 
 fn is_scene_heading(s: &str) -> bool {
@@ -171,41 +465,70 @@ fn is_character_cue(s: &str, next_line: Option<&str>) -> bool {
     has_alpha && s.chars().all(|c| !c.is_lowercase()) && !s.ends_with(':')
 }
 
+fn write_fountain_title_field(out: &mut String, key: &str, value: &str) {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let mut lines = trimmed.lines();
+    if let Some(first) = lines.next() {
+        let rest: Vec<&str> = lines.collect();
+        if rest.is_empty() {
+            out.push_str(&format!("{}: {}\n", key, first));
+        } else {
+            out.push_str(&format!("{}:\n   {}\n", key, first));
+            for l in rest {
+                out.push_str(&format!("   {}\n", l));
+            }
+        }
+    }
+}
+
 /// Export a `Document` to standard `.fountain` plain text.
 pub fn export_fountain(doc: &Document) -> String {
     let mut out = String::new();
     if doc.title_page.enabled {
-        if !doc.title_page.title.is_empty() {
-            out.push_str(&format!("Title: {}\n", doc.title_page.title));
-        }
-        if !doc.title_page.credit.is_empty() {
-            out.push_str(&format!("Credit: {}\n", doc.title_page.credit));
-        }
-        if !doc.title_page.author.is_empty() {
-            out.push_str(&format!("Author: {}\n", doc.title_page.author));
-        }
-        if !doc.title_page.source.is_empty() {
-            out.push_str(&format!("Source: {}\n", doc.title_page.source));
-        }
-        if !doc.title_page.draft_date.is_empty() {
-            out.push_str(&format!("Draft date: {}\n", doc.title_page.draft_date));
-        }
-        if !doc.title_page.contact.is_empty() {
-            out.push_str(&format!("Contact: {}\n", doc.title_page.contact));
-        }
+        write_fountain_title_field(&mut out, "Title", &doc.title_page.title);
+        write_fountain_title_field(&mut out, "Credit", &doc.title_page.credit);
+        write_fountain_title_field(&mut out, "Author", &doc.title_page.author);
+        write_fountain_title_field(&mut out, "Source", &doc.title_page.source);
+        write_fountain_title_field(&mut out, "Draft date", &doc.title_page.draft_date);
+        write_fountain_title_field(&mut out, "Contact", &doc.title_page.contact);
+        write_fountain_title_field(&mut out, "Copyright", &doc.title_page.copyright);
         out.push('\n');
     }
 
+    let mut in_dialogue = false;
     for block in &doc.blocks {
         match block {
-            ContentBlock::Paragraph(p) => write_fountain_para(&mut out, p, false),
+            ContentBlock::Paragraph(p) => {
+                let stays_dialogue = matches!(
+                    p.element_type,
+                    ElementType::Parenthetical | ElementType::Dialogue
+                );
+                if in_dialogue && !stays_dialogue && !out.ends_with("\n\n") {
+                    out.push('\n');
+                }
+                write_fountain_para(&mut out, p, false);
+                in_dialogue = matches!(
+                    p.element_type,
+                    ElementType::Character | ElementType::Parenthetical | ElementType::Dialogue
+                );
+            }
             ContentBlock::DualDialogue(dd) => {
+                if in_dialogue && !out.ends_with("\n\n") {
+                    out.push('\n');
+                }
                 for p in &dd.left {
                     write_fountain_para(&mut out, p, false);
                 }
                 for (i, p) in dd.right.iter().enumerate() {
                     write_fountain_para(&mut out, p, i == 0 && p.element_type == ElementType::Character);
                 }
+                if !out.ends_with("\n\n") {
+                    out.push('\n');
+                }
+                in_dialogue = false;
             }
         }
     }

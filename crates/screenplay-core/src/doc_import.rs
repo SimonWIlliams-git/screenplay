@@ -15,8 +15,23 @@ const MAX_RTF_STACK_DEPTH: usize = 256;
 
 /// Extract a file (e.g. `word/document.xml`) from a standard ZIP archive using only `flate2`.
 fn extract_zip_entry(zip_bytes: &[u8], target_name: &str) -> Result<Vec<u8>, String> {
+    extract_zip_entry_by(zip_bytes, |name| name.eq_ignore_ascii_case(target_name))
+        .map(|(_, data)| data)
+        .map_err(|_| format!("Entry '{}' not found inside .docx archive.", target_name))
+}
+
+/// Shared pure-Rust ZIP entry extractor with 32 MB ZIP-bomb protection.
+/// Returns `(matched_entry_name, uncompressed_bytes)` for the first Central Directory entry
+/// satisfying `matcher`.
+pub(crate) fn extract_zip_entry_by<F>(
+    zip_bytes: &[u8],
+    matcher: F,
+) -> Result<(String, Vec<u8>), String>
+where
+    F: Fn(&str) -> bool,
+{
     if zip_bytes.len() < 22 {
-        return Err("Invalid .docx file (too small to be a ZIP archive).".to_string());
+        return Err("Invalid ZIP archive (file too small).".to_string());
     }
     // Locate End-of-Central-Directory signature `PK\x05\x06`
     let search_start = zip_bytes.len().saturating_sub(65557);
@@ -27,7 +42,7 @@ fn extract_zip_entry(zip_bytes: &[u8], target_name: &str) -> Result<Vec<u8>, Str
             break;
         }
     }
-    let eocd = eocd_pos.ok_or_else(|| "Invalid .docx ZIP archive (missing EOCD).".to_string())?;
+    let eocd = eocd_pos.ok_or_else(|| "Invalid ZIP archive (missing EOCD).".to_string())?;
     let total_entries = u16::from_le_bytes([zip_bytes[eocd + 10], zip_bytes[eocd + 11]]) as usize;
     let cd_offset = u32::from_le_bytes([
         zip_bytes[eocd + 16],
@@ -67,14 +82,14 @@ fn extract_zip_entry(zip_bytes: &[u8], target_name: &str) -> Result<Vec<u8>, Str
         if name_end > zip_bytes.len() {
             break;
         }
-        let name = String::from_utf8_lossy(&zip_bytes[hdr_end..name_end]);
-        if name.eq_ignore_ascii_case(target_name) {
+        let name = String::from_utf8_lossy(&zip_bytes[hdr_end..name_end]).into_owned();
+        if matcher(&name) {
             let Some(local_hdr_end) = local_off.checked_add(30) else {
-                return Err("Corrupt local file offset in .docx archive.".to_string());
+                return Err("Corrupt local file offset in ZIP archive.".to_string());
             };
             if local_hdr_end > zip_bytes.len() || &zip_bytes[local_off..local_off + 4] != b"PK\x03\x04"
             {
-                return Err("Corrupt local file header in .docx archive.".to_string());
+                return Err("Corrupt local file header in ZIP archive.".to_string());
             }
             let l_name_len =
                 u16::from_le_bytes([zip_bytes[local_off + 26], zip_bytes[local_off + 27]]) as usize;
@@ -84,23 +99,21 @@ fn extract_zip_entry(zip_bytes: &[u8], target_name: &str) -> Result<Vec<u8>, Str
                 .checked_add(l_name_len)
                 .and_then(|v| v.checked_add(l_extra_len))
             else {
-                return Err("Corrupt local entry length in .docx archive.".to_string());
+                return Err("Corrupt local entry length in ZIP archive.".to_string());
             };
             let Some(data_end) = data_start.checked_add(comp_size) else {
-                return Err("Corrupt compressed size in .docx archive.".to_string());
+                return Err("Corrupt compressed size in ZIP archive.".to_string());
             };
             if data_end > zip_bytes.len() {
-                return Err("Truncated .docx entry data.".to_string());
+                return Err("Truncated ZIP entry data.".to_string());
             }
             let compressed = &zip_bytes[data_start..data_end];
             return match method {
                 0 => {
                     if compressed.len() as u64 > MAX_DOCX_XML_BYTES {
-                        return Err(
-                            "DOCX entry exceeds maximum allowed size (32 MB).".to_string()
-                        );
+                        return Err("ZIP entry exceeds maximum allowed size (32 MB).".to_string());
                     }
-                    Ok(compressed.to_vec())
+                    Ok((name, compressed.to_vec()))
                 }
                 8 => {
                     let dec = DeflateDecoder::new(compressed);
@@ -108,16 +121,16 @@ fn extract_zip_entry(zip_bytes: &[u8], target_name: &str) -> Result<Vec<u8>, Str
                     let mut out = Vec::new();
                     limited
                         .read_to_end(&mut out)
-                        .map_err(|e| format!("Failed to deflate word/document.xml: {}", e))?;
+                        .map_err(|e| format!("Failed to deflate ZIP entry '{}': {}", name, e))?;
                     if out.len() as u64 > MAX_DOCX_XML_BYTES {
                         return Err(
-                            "Decompressed .docx XML exceeds safety limit (32 MB — possible ZIP bomb)."
+                            "Decompressed ZIP entry exceeds safety limit (32 MB — possible ZIP bomb)."
                                 .to_string(),
                         );
                     }
-                    Ok(out)
+                    Ok((name, out))
                 }
-                other => Err(format!("Unsupported ZIP compression method {} in .docx.", other)),
+                other => Err(format!("Unsupported ZIP compression method {}.", other)),
             };
         }
 
@@ -130,7 +143,7 @@ fn extract_zip_entry(zip_bytes: &[u8], target_name: &str) -> Result<Vec<u8>, Str
         pos = next_pos;
     }
 
-    Err(format!("Entry '{}' not found inside .docx archive.", target_name))
+    Err("Matching entry not found inside ZIP archive.".to_string())
 }
 
 /// Import a Word `.docx` screenplay file preserving inline Bold, Italic, and Underline runs.

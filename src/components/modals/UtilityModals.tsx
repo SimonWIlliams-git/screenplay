@@ -188,6 +188,7 @@ export const SpellcheckModal: React.FC<{
   onAddDictionaryWord: (word: string) => void;
   onRemoveDictionaryWord: (word: string) => void;
   onReplaceIssue: (blockIndex: number, start: number, length: number, replacement: string) => void;
+  onFlushPendingDelta?: () => Promise<void>;
   onJumpToBlock: (blockIndex: number) => void;
   onClose: () => void;
 }> = ({
@@ -202,6 +203,7 @@ export const SpellcheckModal: React.FC<{
   onAddDictionaryWord,
   onRemoveDictionaryWord,
   onReplaceIssue,
+  onFlushPendingDelta,
   onJumpToBlock,
   onClose,
 }) => {
@@ -229,6 +231,9 @@ export const SpellcheckModal: React.FC<{
     }
     setScanning(true);
     try {
+      if (onFlushPendingDelta) {
+        await onFlushPendingDelta();
+      }
       const res = await invoke<ScriptSpellIssue[]>("spellcheck_document_cmd", {
         doc: null,
         language: langOverride ?? spellcheckLanguage,
@@ -413,7 +418,17 @@ export const SpellcheckModal: React.FC<{
                             style={{ fontSize: 11, padding: "2px 8px", color: "var(--accent)" }}
                             onClick={() => {
                               onReplaceIssue(iss.block_index, iss.start, iss.length, sug);
-                              setIssues((prev) => prev.filter((_, idx) => idx !== i));
+                              const delta = sug.length - iss.length;
+                              setIssues((prev) =>
+                                prev
+                                  .filter((_, idx) => idx !== i)
+                                  .map((other) =>
+                                    other.block_index === iss.block_index &&
+                                    other.start > iss.start
+                                      ? { ...other, start: other.start + delta }
+                                      : other
+                                  )
+                              );
                             }}
                           >
                             {sug}
@@ -539,6 +554,256 @@ export const UnsavedChangesModal: React.FC<{
             <button className="btn primary" onClick={onSaveAndContinue}>
               {language === "it" ? "Salva e continua" : "Save & Continue"}
             </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export interface AppUpdateInfo {
+  available: boolean;
+  currentVersion: string;
+  version?: string | null;
+  date?: string | null;
+  body?: string | null;
+}
+
+export interface UpdateProgressEvent {
+  phase: "downloading" | "installing";
+  downloaded: number;
+  total?: number | null;
+}
+
+export const UpdateModal: React.FC<{
+  language: UiLanguage;
+  checking: boolean;
+  updateInfo: AppUpdateInfo | null;
+  error: string | null;
+  hasUnsavedChanges: boolean;
+  installing: boolean;
+  progress: UpdateProgressEvent | null;
+  onCheckAgain: () => void;
+  onInstall: () => void;
+  onClose: () => void;
+}> = ({
+  language,
+  checking,
+  updateInfo,
+  error,
+  hasUnsavedChanges,
+  installing,
+  progress,
+  onCheckAgain,
+  onInstall,
+  onClose,
+}) => {
+  const isIt = language === "it";
+  const formatMb = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  const pct =
+    progress && progress.total && progress.total > 0
+      ? Math.min(100, Math.round((progress.downloaded / progress.total) * 100))
+      : null;
+  const formattedDate = updateInfo?.date ? updateInfo.date.slice(0, 10) : null;
+
+  return (
+    <div
+      className="modal-backdrop"
+      onClick={() => {
+        if (!installing) onClose();
+      }}
+    >
+      <div className="modal" style={{ width: 520 }} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header">
+          <h2>{isIt ? "Aggiornamenti di Screenplay" : "Screenplay Updates"}</h2>
+          {!installing && (
+            <button className="btn" onClick={onClose}>
+              {t(language, "close")}
+            </button>
+          )}
+        </div>
+
+        <div className="modal-body" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          {checking && (
+            <div style={{ color: "var(--text-muted)", fontSize: 13 }}>
+              {isIt
+                ? "Controllo aggiornamenti su GitHub Releases..."
+                : "Checking GitHub Releases for updates..."}
+            </div>
+          )}
+
+          {!checking && error && (
+            <div
+              style={{
+                padding: "10px 12px",
+                borderRadius: 6,
+                border: "1px solid var(--danger)",
+                background: "rgba(239, 68, 68, 0.08)",
+                color: "var(--text-main)",
+                fontSize: 12,
+                lineHeight: 1.5,
+              }}
+            >
+              <div style={{ fontWeight: 600, marginBottom: 4 }}>
+                {isIt
+                  ? "Impossibile verificare gli aggiornamenti"
+                  : "Unable to check for updates"}
+              </div>
+              <div style={{ color: "var(--text-muted)", wordBreak: "break-word" }}>{error}</div>
+            </div>
+          )}
+
+          {!checking && !error && updateInfo && !updateInfo.available && (
+            <div style={{ fontSize: 13, lineHeight: 1.6, color: "var(--text-main)" }}>
+              {isIt
+                ? `Screenplay v${updateInfo.currentVersion} è già aggiornato all'ultima versione disponibile.`
+                : `Screenplay v${updateInfo.currentVersion} is up to date.`}
+            </div>
+          )}
+
+          {!checking && updateInfo && updateInfo.available && (
+            <>
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  padding: "10px 12px",
+                  borderRadius: 6,
+                  border: "1px solid var(--border)",
+                  background: "var(--bg-elevated)",
+                }}
+              >
+                <div>
+                  <div style={{ fontWeight: 700, fontSize: 14, color: "var(--text-main)" }}>
+                    {isIt
+                      ? `Nuova versione disponibile: v${updateInfo.version}`
+                      : `New version available: v${updateInfo.version}`}
+                  </div>
+                  <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}>
+                    {isIt
+                      ? `Versione installata: v${updateInfo.currentVersion}`
+                      : `Installed version: v${updateInfo.currentVersion}`}
+                    {formattedDate ? ` · ${formattedDate}` : ""}
+                  </div>
+                </div>
+              </div>
+
+              {updateInfo.body && updateInfo.body.trim().length > 0 && (
+                <div
+                  style={{
+                    maxHeight: 200,
+                    overflowY: "auto",
+                    padding: "10px 12px",
+                    borderRadius: 6,
+                    border: "1px solid var(--border)",
+                    background: "var(--bg-surface)",
+                    fontSize: 12,
+                    lineHeight: 1.55,
+                    whiteSpace: "pre-wrap",
+                    color: "var(--text-main)",
+                  }}
+                >
+                  {updateInfo.body}
+                </div>
+              )}
+
+              {hasUnsavedChanges && !installing && (
+                <div
+                  style={{
+                    padding: "8px 10px",
+                    borderRadius: 6,
+                    border: "1px solid var(--accent)",
+                    background: "rgba(212, 148, 40, 0.12)",
+                    fontSize: 12,
+                    lineHeight: 1.45,
+                    color: "var(--text-main)",
+                  }}
+                >
+                  {isIt
+                    ? "Attenzione: hai modifiche non salvate in una o più schede. Salva prima di avviare l'aggiornamento perché l'app verrà riavviata."
+                    : "Heads up: you have unsaved changes in one or more tabs. Save before installing because Screenplay will restart."}
+                </div>
+              )}
+
+              {installing && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      fontSize: 12,
+                      color: "var(--text-muted)",
+                    }}
+                  >
+                    <span>
+                      {progress?.phase === "installing"
+                        ? isIt
+                          ? "Installazione e riavvio in corso..."
+                          : "Installing & restarting..."
+                        : isIt
+                        ? "Download aggiornamento in corso..."
+                        : "Downloading update..."}
+                    </span>
+                    <span>
+                      {progress?.phase === "downloading"
+                        ? progress.total
+                          ? `${formatMb(progress.downloaded)} / ${formatMb(progress.total)} (${pct}%)`
+                          : formatMb(progress.downloaded)
+                        : ""}
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      height: 7,
+                      borderRadius: 99,
+                      background: "var(--border)",
+                      overflow: "hidden",
+                    }}
+                  >
+                    <div
+                      style={{
+                        height: "100%",
+                        width:
+                          progress?.phase === "installing"
+                            ? "100%"
+                            : `${pct ?? 35}%`,
+                        background: "var(--accent)",
+                        transition: "width 140ms ease",
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+
+        <div className="modal-footer" style={{ justifyContent: "space-between" }}>
+          <button className="btn" disabled={checking || installing} onClick={onCheckAgain}>
+            {isIt ? "Ricontrolla" : "Check Again"}
+          </button>
+          <div style={{ display: "flex", gap: 8 }}>
+            {!installing && (
+              <button className="btn" onClick={onClose}>
+                {updateInfo?.available
+                  ? isIt
+                    ? "Più tardi"
+                    : "Later"
+                  : t(language, "close")}
+              </button>
+            )}
+            {updateInfo?.available && (
+              <button className="btn primary" disabled={installing} onClick={onInstall}>
+                {installing
+                  ? isIt
+                    ? "Aggiornamento..."
+                    : "Updating..."
+                  : isIt
+                  ? "Scarica e riavvia"
+                  : "Download & Restart"}
+              </button>
+            )}
           </div>
         </div>
       </div>

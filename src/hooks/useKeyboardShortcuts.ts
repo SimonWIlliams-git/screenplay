@@ -45,6 +45,17 @@ export function useKeyboardShortcuts({
       }
       if ((e.ctrlKey || e.metaKey) && !e.altKey) {
         const k = e.key.toLowerCase();
+        const target = e.target as HTMLElement | null;
+        const isModalOpen = Boolean(document.querySelector(".modal-backdrop"));
+        const isAuxiliaryInput =
+          Boolean(target) &&
+          (target!.tagName === "INPUT" ||
+            target!.tagName === "TEXTAREA" ||
+            target!.tagName === "SELECT" ||
+            target!.isContentEditable) &&
+          !target!.classList.contains("inline-page-textarea") &&
+          !target!.closest(".dual-inline-overlay");
+
         if (k === "s") {
           e.preventDefault();
           onSave(e.shiftKey);
@@ -58,9 +69,11 @@ export function useKeyboardShortcuts({
           e.preventDefault();
           onToggleCommandPalette();
         } else if (k === "z" && !e.shiftKey) {
+          if (isAuxiliaryInput || isModalOpen) return;
           e.preventDefault();
           onUndo();
         } else if (k === "y" || (k === "z" && e.shiftKey)) {
+          if (isAuxiliaryInput || isModalOpen) return;
           e.preventDefault();
           onRedo();
         } else if (k === "f") {
@@ -75,12 +88,15 @@ export function useKeyboardShortcuts({
           e.preventDefault();
           onResetZoom();
         } else if (k === "t") {
+          if (isModalOpen) return;
           e.preventDefault();
           onNewTab();
         } else if (k === "w" && tabs.length > 1) {
+          if (isModalOpen) return;
           e.preventDefault();
           onCloseTab(activeTabId);
         } else if (e.key === "Tab" && tabs.length > 1) {
+          if (isModalOpen) return;
           e.preventDefault();
           const idx = tabs.findIndex((t) => t.id === activeTabId);
           if (idx !== -1) {

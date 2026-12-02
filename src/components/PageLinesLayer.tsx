@@ -23,6 +23,19 @@ export interface NormalizedCrossSel {
   eo: number;
 }
 
+export function revisionColorForPaper(hex: string, paperTheme: PaperTheme): string {
+  if (paperTheme !== "night") return hex;
+  const clean = hex.trim().replace(/^#/, "");
+  if (clean.length !== 6) return hex;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return hex;
+  // Blend dark print ink 54% toward white so it stays vivid and readable on dark night paper
+  const lift = (v: number) => Math.min(255, Math.round(v + (255 - v) * 0.54));
+  return `rgb(${lift(r)}, ${lift(g)}, ${lift(b)})`;
+}
+
 interface PageLinesLayerProps {
   page: LayoutPage;
   scale: number;
@@ -38,6 +51,7 @@ interface PageLinesLayerProps {
   sceneNumbersLeft: boolean;
   sceneNumbersRight: boolean;
   characterHighlights: Record<string, string> | undefined;
+  revisionTextColors: Record<number, string> | null;
   selectedBlockOnThisPage: number | null;
   isInlineHostedOnThisPage: boolean;
   multiSelectOnThisPage: [number, number] | null;
@@ -153,6 +167,7 @@ export const PageLinesLayer: React.FC<PageLinesLayerProps> = React.memo(
     sceneNumbersLeft,
     sceneNumbersRight,
     characterHighlights,
+    revisionTextColors,
     selectedBlockOnThisPage,
     isInlineHostedOnThisPage,
     multiSelectOnThisPage,
@@ -167,6 +182,9 @@ export const PageLinesLayer: React.FC<PageLinesLayerProps> = React.memo(
     onOpenNotesForBlock,
   }) => {
     let activeSpeaker = "";
+    let activeDualLeft = "";
+    let activeDualRight = "";
+    let activeDualBlock: number | null = null;
     const multiLo = multiSelectOnThisPage
       ? Math.min(multiSelectOnThisPage[0], multiSelectOnThisPage[1])
       : -1;
@@ -243,26 +261,53 @@ export const PageLinesLayer: React.FC<PageLinesLayerProps> = React.memo(
             line.kind === "DialogueContdHeader" ||
             line.kind === "SceneContinuedBottom" ||
             line.kind === "SceneContinuedTop";
-          if (
-            line.kind === "DialogueContdHeader" ||
-            (line.kind === "Content" && line.element_type === "Character")
-          ) {
-            activeSpeaker = line.text.split("(")[0].trim().toUpperCase();
-          } else if (
-            line.kind === "Content" &&
-            line.element_type !== "Character" &&
-            line.element_type !== "Parenthetical" &&
-            line.element_type !== "Dialogue"
-          ) {
-            activeSpeaker = "";
+          let lineSpeaker = "";
+          if (line.kind === "DualDialogueLeft") {
+            if (activeDualBlock !== line.block_index) {
+              activeDualBlock = line.block_index;
+              activeDualLeft = "";
+              activeDualRight = "";
+              activeSpeaker = "";
+            }
+            if (line.element_type === "Character") {
+              activeDualLeft = line.text.split("(")[0].trim().toUpperCase();
+            }
+            lineSpeaker = activeDualLeft;
+          } else if (line.kind === "DualDialogueRight") {
+            if (activeDualBlock !== line.block_index) {
+              activeDualBlock = line.block_index;
+              activeDualLeft = "";
+              activeDualRight = "";
+              activeSpeaker = "";
+            }
+            if (line.element_type === "Character") {
+              activeDualRight = line.text.split("(")[0].trim().toUpperCase();
+            }
+            lineSpeaker = activeDualRight;
+          } else {
+            activeDualBlock = null;
+            if (
+              line.kind === "DialogueContdHeader" ||
+              (line.kind === "Content" && line.element_type === "Character")
+            ) {
+              activeSpeaker = line.text.split("(")[0].trim().toUpperCase();
+            } else if (
+              line.kind === "Content" &&
+              line.element_type !== "Character" &&
+              line.element_type !== "Parenthetical" &&
+              line.element_type !== "Dialogue"
+            ) {
+              activeSpeaker = "";
+            }
+            lineSpeaker = activeSpeaker;
           }
           const charHighlightColor =
-            activeSpeaker &&
+            lineSpeaker &&
             line.kind !== "DialogueMore" &&
             (line.element_type === "Character" ||
               line.element_type === "Parenthetical" ||
               line.element_type === "Dialogue")
-              ? characterHighlights?.[activeSpeaker] ?? null
+              ? characterHighlights?.[lineSpeaker] ?? null
               : null;
           const isSelected =
             !isSynthetic &&
@@ -316,6 +361,17 @@ export const PageLinesLayer: React.FC<PageLinesLayerProps> = React.memo(
             }
           }
 
+          const revInkRaw =
+            revisionTextColors && line.revision_id != null
+              ? revisionTextColors[line.revision_id]
+              : undefined;
+          const lineInkColor = revInkRaw
+            ? revisionColorForPaper(revInkRaw, charHighlightColor && paperTheme === "night" ? "white" : paperTheme)
+            : charHighlightColor && paperTheme === "night"
+            ? "#111111"
+            : paperTextColor;
+          const revMarkColor = revInkRaw ? revisionColorForPaper(revInkRaw, paperTheme) : undefined;
+
           return (
             <React.Fragment key={`${page.index}-${li}`}>
               {line.scene_number && sceneNumbersLeft && (
@@ -365,8 +421,7 @@ export const PageLinesLayer: React.FC<PageLinesLayerProps> = React.memo(
                   lineHeight: `${lineHeightPx}px`,
                   height: lineHeightPx,
                   textAlign,
-                  color:
-                    charHighlightColor && paperTheme === "night" ? "#111111" : paperTextColor,
+                  color: lineInkColor,
                   backgroundColor: charHighlightColor ?? undefined,
                   opacity: isInlineHosted ? 0.01 : 1,
                 }}
@@ -380,31 +435,62 @@ export const PageLinesLayer: React.FC<PageLinesLayerProps> = React.memo(
                     style={{ left: crossBg.leftPx, width: crossBg.widthPx }}
                   />
                 )}
-                {line.spans.length > 0
-                  ? line.spans.map((sp, si) => (
-                      <span
-                        key={si}
-                        style={{
-                          position: "relative",
-                          zIndex: 1,
-                          fontWeight: sp.style.bold ? 700 : 400,
-                          fontStyle: sp.style.italic ? "italic" : "normal",
-                          textDecoration: [
-                            sp.style.underline ? "underline" : "",
-                            sp.style.strikethrough ? "line-through" : "",
-                          ]
-                            .filter(Boolean)
-                            .join(" "),
-                        }}
-                      >
-                        {renderHighlightedTextPure(
-                          sp.text,
-                          line.block_index,
-                          queryLower,
-                          tagsByBlock
-                        )}
-                      </span>
-                    ))
+                {line.spans.length === 1 &&
+                !crossBg &&
+                !line.spans[0].style.bold &&
+                !line.spans[0].style.italic &&
+                !line.spans[0].style.underline &&
+                !line.spans[0].style.strikethrough &&
+                (!revisionTextColors ||
+                  (line.spans[0].revision_id ?? line.revision_id) === line.revision_id)
+                  ? renderHighlightedTextPure(
+                      line.spans[0].text,
+                      line.block_index,
+                      queryLower,
+                      tagsByBlock
+                    )
+                  : line.spans.length > 0
+                  ? line.spans.map((sp, si) => {
+                      const spRevId = sp.revision_id ?? line.revision_id;
+                      const spRevRaw =
+                        revisionTextColors && spRevId != null
+                          ? revisionTextColors[spRevId]
+                          : undefined;
+                      const spanInk = spRevRaw
+                        ? revisionColorForPaper(
+                            spRevRaw,
+                            charHighlightColor && paperTheme === "night" ? "white" : paperTheme
+                          )
+                        : undefined;
+                      const textDeco =
+                        sp.style.underline && sp.style.strikethrough
+                          ? "underline line-through"
+                          : sp.style.underline
+                          ? "underline"
+                          : sp.style.strikethrough
+                          ? "line-through"
+                          : undefined;
+                      return (
+                        <span
+                          key={si}
+                          style={{
+                            position: crossBg ? "relative" : undefined,
+                            zIndex: crossBg ? 1 : undefined,
+                            color: spanInk,
+                            fontWeight: sp.style.bold ? 700 : undefined,
+                            fontStyle: sp.style.italic ? "italic" : undefined,
+                            textDecoration: textDeco,
+                          }}
+                        >
+                          {renderHighlightedTextPure(
+                            sp.text,
+                            line.block_index,
+                            queryLower,
+                            tagsByBlock
+                          )}
+                        </span>
+                      );
+                    })
                   : renderHighlightedTextPure(
                       line.text,
                       line.block_index,
@@ -421,6 +507,7 @@ export const PageLinesLayer: React.FC<PageLinesLayerProps> = React.memo(
                     top: line.y_pt * scale,
                     fontSize: fontSizePx,
                     lineHeight: `${lineHeightPx}px`,
+                    color: revMarkColor,
                   }}
                 >
                   {line.revision_mark}

@@ -621,10 +621,13 @@ impl EmbeddedCourierFamily {
         out.push('<');
         for ch in text.chars() {
             let mut gid = self.faces[idx].glyph_id(ch);
-            if gid == 0 && ch != ' ' {
+            let mapped_ch = if gid == 0 && ch != ' ' {
                 gid = self.faces[idx].glyph_id('?');
-            }
-            self.used_gids[idx].entry(gid).or_insert(ch);
+                '?'
+            } else {
+                ch
+            };
+            self.used_gids[idx].entry(gid).or_insert(mapped_ch);
             use std::fmt::Write;
             let _ = write!(&mut out, "{:04X}", gid);
         }

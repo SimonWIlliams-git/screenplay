@@ -15,6 +15,7 @@ use crate::pdf_crypto::{parse_trailer_id0, PdfDecryptor};
 use flate2::read::{DeflateDecoder, ZlibDecoder};
 use std::collections::HashMap;
 use std::io::Read;
+use std::sync::Arc;
 
 /// Defensive parser limits against maliciously crafted PDFs (zlib bombs, deep recursion, OOM).
 const MAX_PDF_STREAM_BYTES: u64 = 32 * 1024 * 1024;
@@ -234,8 +235,8 @@ pub fn extract_universal_pdf_pages_checked(
     decrypt_encrypted_streams(pdf_bytes, &mut objects)?;
     expand_object_streams(&mut objects);
 
-    // Pre-cache parsed font objects
-    let mut font_cache: HashMap<usize, PdfFontInfo> = HashMap::new();
+    // Pre-cache parsed font objects behind Arc so multi-page PDFs never deep-clone ToUnicode maps
+    let mut font_cache: HashMap<usize, Arc<PdfFontInfo>> = HashMap::new();
 
     // Collect ordered page object IDs from /Root -> /Pages tree
     let mut page_ids: Vec<(usize, [f64; 4], String)> = Vec::new(); // (page_obj_id, mediabox, inherited_res)
@@ -957,8 +958,8 @@ fn resolve_resources_text(objects: &HashMap<usize, PdfObject>, dict: &str) -> St
 fn build_resource_font_map(
     objects: &HashMap<usize, PdfObject>,
     res_text: &str,
-    font_cache: &mut HashMap<usize, PdfFontInfo>,
-) -> HashMap<String, PdfFontInfo> {
+    font_cache: &mut HashMap<usize, Arc<PdfFontInfo>>,
+) -> HashMap<String, Arc<PdfFontInfo>> {
     let mut out = HashMap::new();
     // Handle `/Font N 0 R` indirect font dictionary as well as inline `/Font << ... >>`
     let font_dict_str = if let Some(fid) = parse_ref_value(res_text, "/Font") {
@@ -974,7 +975,7 @@ fn build_resource_font_map(
     for (tag, obj_id) in pairs {
         let info = font_cache
             .entry(obj_id)
-            .or_insert_with(|| parse_font_object(objects, obj_id))
+            .or_insert_with(|| Arc::new(parse_font_object(objects, obj_id)))
             .clone();
         out.insert(tag, info);
     }
@@ -990,11 +991,14 @@ fn parse_font_object(objects: &HashMap<usize, PdfObject>, obj_id: usize) -> PdfF
 
     if let Some(bf) = parse_name_value(d, "/BaseFont") {
         let lower = bf.to_ascii_lowercase();
-        info.bold = lower.contains("bold") || lower.contains("-bd") || lower.contains("courbd");
+        let stripped = lower.split('+').next_back().unwrap_or(&lower);
+        info.bold = lower.contains("bold") || lower.contains("-bd") || lower.contains("courbd") || stripped == "courb";
         info.italic = lower.contains("italic")
             || lower.contains("oblique")
             || lower.contains("-it")
-            || lower.contains("couri");
+            || stripped == "couri"
+            || stripped.starts_with("couri-")
+            || stripped.contains("courbi");
     }
 
     let is_type0 = d.contains("/Type0") || d.contains("/Identity-H") || d.contains("/Identity-V");
@@ -1378,9 +1382,9 @@ fn mul_matrix(a: [f64; 6], b: [f64; 6]) -> [f64; 6] {
 fn interpret_content_stream(
     stream: &[u8],
     objects: &HashMap<usize, PdfObject>,
-    fonts: &HashMap<String, PdfFontInfo>,
+    fonts: &HashMap<String, Arc<PdfFontInfo>>,
     xobjects: &HashMap<String, usize>,
-    font_cache: &mut HashMap<usize, PdfFontInfo>,
+    font_cache: &mut HashMap<usize, Arc<PdfFontInfo>>,
     st: &mut TextGraphicsState,
     frags: &mut Vec<PdfStyledFragment>,
     depth: usize,
@@ -1464,7 +1468,10 @@ fn interpret_content_stream(
                     }
                     "Tj" => {
                         if let Some(PdfTok::Str(bytes)) = operands.last() {
-                            let font = fonts.get(&st.cur_font_tag).unwrap_or(&default_font);
+                            let font = fonts
+                                .get(&st.cur_font_tag)
+                                .map(Arc::as_ref)
+                                .unwrap_or(&default_font);
                             let text = font.decode_bytes(bytes);
                             emit_fragment(st, font, text, frags);
                         }
@@ -1474,14 +1481,20 @@ fn interpret_content_stream(
                         st.tlm = mul_matrix(tr, st.tlm);
                         st.tm = st.tlm;
                         if let Some(PdfTok::Str(bytes)) = operands.last() {
-                            let font = fonts.get(&st.cur_font_tag).unwrap_or(&default_font);
+                            let font = fonts
+                                .get(&st.cur_font_tag)
+                                .map(Arc::as_ref)
+                                .unwrap_or(&default_font);
                             let text = font.decode_bytes(bytes);
                             emit_fragment(st, font, text, frags);
                         }
                     }
                     "TJ" => {
                         if let Some(PdfTok::Array(items)) = operands.last() {
-                            let font = fonts.get(&st.cur_font_tag).unwrap_or(&default_font);
+                            let font = fonts
+                                .get(&st.cur_font_tag)
+                                .map(Arc::as_ref)
+                                .unwrap_or(&default_font);
                             let (x_in, y_in) = st.current_xy_in();
                             let mut combined = String::new();
                             let mut extra_adv = 0.0f64;
@@ -2037,7 +2050,11 @@ fn extract_subdict(dict: &str, key: &str) -> Option<String> {
             i += 1;
         }
     }
-    Some(rest[..i].to_string())
+    if depth == 0 && rest.is_char_boundary(i) {
+        Some(rest[..i].to_string())
+    } else {
+        Some(rest.to_string())
+    }
 }
 
 fn parse_name_ref_subdict(dict: &str, key: &str) -> HashMap<String, usize> {

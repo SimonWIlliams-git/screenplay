@@ -11,7 +11,11 @@ interface UseAutoSaveOptions {
   language: UiLanguage;
   flushPendingDelta: () => Promise<void>;
   onBackupSaved: (label: string) => void;
-  onRequestClosePrompt: (prompt: { label: string; run: () => void }) => void;
+  onRequestClosePrompt: (prompt: {
+    label: string;
+    isAppClose?: boolean;
+    run: () => void;
+  }) => void;
 }
 
 export function useAutoSave({
@@ -34,22 +38,29 @@ export function useAutoSave({
   const onRequestClosePromptRef = useRef(onRequestClosePrompt);
   onRequestClosePromptRef.current = onRequestClosePrompt;
 
-  // Listen for native Tauri window close requests when unsaved changes exist
+  // Listen for native Tauri window close requests when unsaved changes exist (StrictMode-safe!)
   useEffect(() => {
+    let disposed = false;
     let unlisten: (() => void) | undefined;
     listen("app-close-requested", () => {
       onRequestClosePromptRef.current({
         label: languageRef.current === "it" ? "chiudere Screenplay" : "closing Screenplay",
+        isAppClose: true,
         run: () => {
           invoke("confirm_close_window").catch(() => {});
         },
       });
     })
       .then((fn) => {
-        unlisten = fn;
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
       })
       .catch(() => {});
     return () => {
+      disposed = true;
       if (unlisten) unlisten();
     };
   }, []);
@@ -58,6 +69,8 @@ export function useAutoSave({
   docRef.current = doc;
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
+  const anyTabDirtyRef = useRef(anyTabDirty);
+  anyTabDirtyRef.current = anyTabDirty;
   const filePathRef = useRef(filePath);
   filePathRef.current = filePath;
   const flushPendingDeltaRef = useRef(flushPendingDelta);
@@ -77,7 +90,8 @@ export function useAutoSave({
             currentPath: filePathRef.current,
           })
         )
-        .then(() => {
+        .then((res) => {
+          if (res === "skipped") return;
           const stamp = new Date().toLocaleTimeString([], {
             hour: "2-digit",
             minute: "2-digit",
@@ -89,10 +103,10 @@ export function useAutoSave({
     return () => window.clearInterval(timer);
   }, []);
 
-  // Warn on window close if unsaved changes exist
+  // Warn on window close if unsaved changes exist in ANY open tab
   useEffect(() => {
     const handler = (e: BeforeUnloadEvent) => {
-      if (dirtyRef.current) {
+      if (anyTabDirtyRef.current) {
         e.preventDefault();
         e.returnValue = "";
       }

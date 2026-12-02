@@ -317,9 +317,42 @@ pub fn reports_to_csv(reports: &ProductionReports, section: &str) -> String {
     out
 }
 
+/// Pre-bucket `doc.tags` by scene ordinal in O(B + T log S) instead of O(S × T × B).
+fn bucket_tags_by_scene<'a>(
+    doc: &'a Document,
+    layout: &LayoutDocument,
+) -> Vec<Vec<&'a ScriptTag>> {
+    let mut buckets: Vec<Vec<&'a ScriptTag>> = vec![Vec::new(); layout.scenes.len()];
+    if layout.scenes.is_empty() || doc.tags.is_empty() {
+        return buckets;
+    }
+    let id_to_idx: std::collections::HashMap<&str, usize> = doc
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (b.id(), i))
+        .collect();
+
+    for tg in &doc.tags {
+        let bi = tg
+            .paragraph_id
+            .as_deref()
+            .filter(|id| !id.is_empty())
+            .and_then(|id| id_to_idx.get(id).copied())
+            .unwrap_or_else(|| tg.block_index.min(doc.blocks.len().saturating_sub(1)));
+        // Find the last scene whose `block_index <= bi`
+        let pos = layout.scenes.partition_point(|sc| sc.block_index <= bi);
+        if pos > 0 {
+            buckets[pos - 1].push(tg);
+        }
+    }
+    buckets
+}
+
 /// Export Production Script Breakdown (Spoglio di Produzione) as CSV ready for StudioBinder / Excel.
 pub fn breakdown_to_csv(doc: &Document, layout: &LayoutDocument) -> String {
     let mut out = String::from("SceneNumber,Page,LengthEighths,Heading,Category,Element\n");
+    let tags_by_scene = bucket_tags_by_scene(doc, layout);
     for (si, sc) in layout.scenes.iter().enumerate() {
         let next_blk = layout
             .scenes
@@ -327,20 +360,17 @@ pub fn breakdown_to_csv(doc: &Document, layout: &LayoutDocument) -> String {
             .map(|n| n.block_index)
             .unwrap_or(usize::MAX);
 
-        // Emit explicit Breakdown tags inside this scene (resolved via immutable paragraph_id!)
-        for tg in &doc.tags {
-            let bi = doc.resolve_block_index(tg.paragraph_id.as_deref(), tg.block_index);
-            if bi >= sc.block_index && bi < next_blk {
-                out.push_str(&format!(
-                    "{},{},{},{},{},{}\n",
-                    csv_escape(&sc.number),
-                    csv_escape(&sc.start_page),
-                    csv_escape(&sc.length_eighths),
-                    csv_escape(&sc.heading),
-                    csv_escape(&tg.category),
-                    csv_escape(&tg.text)
-                ));
-            }
+        // Emit explicit Breakdown tags inside this scene
+        for tg in &tags_by_scene[si] {
+            out.push_str(&format!(
+                "{},{},{},{},{},{}\n",
+                csv_escape(&sc.number),
+                csv_escape(&sc.start_page),
+                csv_escape(&sc.length_eighths),
+                csv_escape(&sc.heading),
+                csv_escape(&tg.category),
+                csv_escape(&tg.text)
+            ));
         }
 
         // Also auto-include speaking Cast from this scene
@@ -407,6 +437,7 @@ pub fn breakdown_to_movie_magic_sex(doc: &Document, layout: &LayoutDocument) -> 
         "  <Title>{}</Title>\n  <Scenes>\n",
         xml_esc(&doc.title_page.title)
     ));
+    let tags_by_scene = bucket_tags_by_scene(doc, layout);
     for (si, sc) in layout.scenes.iter().enumerate() {
         let next_blk = layout
             .scenes
@@ -425,27 +456,42 @@ pub fn breakdown_to_movie_magic_sex(doc: &Document, layout: &LayoutDocument) -> 
         ));
         let mut by_cat: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
             std::collections::BTreeMap::new();
-        for tg in &doc.tags {
-            let bi = doc.resolve_block_index(tg.paragraph_id.as_deref(), tg.block_index);
-            if bi >= sc.block_index && bi < next_blk {
-                by_cat
-                    .entry(tg.category.clone())
-                    .or_default()
-                    .insert(tg.text.clone());
-            }
+        for tg in &tags_by_scene[si] {
+            by_cat
+                .entry(tg.category.clone())
+                .or_default()
+                .insert(tg.text.clone());
         }
         for blk in doc.blocks.iter().take(next_blk.min(doc.blocks.len())).skip(sc.block_index) {
-            if let ContentBlock::Paragraph(p) = blk {
-                if p.element_type == ElementType::Character {
-                    let name = p
-                        .plain_text()
-                        .split('(')
-                        .next()
-                        .unwrap_or("")
-                        .trim()
-                        .to_ascii_uppercase();
-                    if !name.is_empty() {
-                        by_cat.entry("Cast".to_string()).or_default().insert(name);
+            match blk {
+                ContentBlock::Paragraph(p) => {
+                    if p.element_type == ElementType::Character {
+                        let name = p
+                            .plain_text()
+                            .split('(')
+                            .next()
+                            .unwrap_or("")
+                            .trim()
+                            .to_ascii_uppercase();
+                        if !name.is_empty() {
+                            by_cat.entry("Cast".to_string()).or_default().insert(name);
+                        }
+                    }
+                }
+                ContentBlock::DualDialogue(dd) => {
+                    for p in dd.left.iter().chain(dd.right.iter()) {
+                        if p.element_type == ElementType::Character {
+                            let name = p
+                                .plain_text()
+                                .split('(')
+                                .next()
+                                .unwrap_or("")
+                                .trim()
+                                .to_ascii_uppercase();
+                            if !name.is_empty() {
+                                by_cat.entry("Cast".to_string()).or_default().insert(name);
+                            }
+                        }
                     }
                 }
             }

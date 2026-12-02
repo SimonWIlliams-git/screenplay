@@ -98,6 +98,7 @@ pub fn wrap_runs(
 ) -> Vec<WrappedLine> {
     let mut chars: Vec<StyledChar> = Vec::new();
     let mut utf16_pos = 0usize;
+    let eff_para_rev = paragraph_revision_id.filter(|&id| id > 0);
     for run in runs {
         let mut st = default_style.clone();
         st.bold |= run.style.bold;
@@ -105,7 +106,7 @@ pub fn wrap_runs(
         st.underline |= run.style.underline;
         st.all_caps |= run.style.all_caps;
         st.strikethrough |= run.style.strikethrough;
-        let rev = run.revision_id.or(paragraph_revision_id);
+        let rev = run.revision_id.filter(|&id| id > 0).or(eff_para_rev);
 
         if st.all_caps {
             for ch in run.text.chars() {
@@ -146,8 +147,8 @@ pub fn wrap_runs(
             spans: Vec::new(),
             left_in: left_in + first_indent_in,
             right_in,
-            has_revision: paragraph_revision_id.is_some(),
-            revision_id: paragraph_revision_id,
+            has_revision: eff_para_rev.is_some(),
+            revision_id: eff_para_rev,
             char_start: 0,
             char_end: 0,
         }];
@@ -171,8 +172,8 @@ pub fn wrap_runs(
                 spans: Vec::new(),
                 left_in: l_in,
                 right_in,
-                has_revision: paragraph_revision_id.is_some(),
-                revision_id: paragraph_revision_id,
+                has_revision: eff_para_rev.is_some(),
+                revision_id: eff_para_rev,
                 char_start: prev_end,
                 char_end: prev_end,
             });
@@ -267,8 +268,8 @@ fn build_wrapped_line(slice: &[StyledChar], left_in: f64, right_in: f64) -> Wrap
 
     for sc in slice {
         text.push(sc.ch);
-        if sc.revision_id.is_some() {
-            line_rev = sc.revision_id;
+        if let Some(id) = sc.revision_id.filter(|&id| id > 0) {
+            line_rev = Some(line_rev.map_or(id, |prev| prev.max(id)));
         }
         if let Some(last) = spans.last_mut() {
             if last.style == sc.style && last.revision_id == sc.revision_id {

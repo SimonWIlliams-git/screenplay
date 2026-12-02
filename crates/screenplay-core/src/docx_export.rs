@@ -209,28 +209,51 @@ fn build_word_document_xml(doc: &Document) -> String {
                 ));
             }
         }
-        // Page break after Title Page
-        xml.push_str("    <w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>\n");
+        // Section break after Title Page so Script Page 1 starts cleanly at page number 1
+        xml.push_str(&format!(
+            r#"    <w:p>
+      <w:pPr>
+        <w:sectPr>
+          <w:pgSz w:w="{page_w_tw}" w:h="{page_h_tw}"/>
+          <w:pgMar w:top="{margin_top_tw}" w:right="{margin_right_tw}" w:bottom="{margin_bot_tw}" w:left="{margin_left_tw}" w:header="{header_tw}" w:footer="{footer_tw}" w:gutter="0"/>
+        </w:sectPr>
+      </w:pPr>
+    </w:p>
+"#
+        ));
     }
 
-    // Main screenplay blocks
-    for (idx, block) in doc.blocks.iter().enumerate() {
+    // Main screenplay blocks (skipping omitted scenes and all blocks inside them!)
+    let mut in_omitted_scene = false;
+    let mut wrote_any_block = false;
+    for block in &doc.blocks {
         match block {
             ContentBlock::Paragraph(p) => {
-                // Skip omitted scenes cleanly
-                if p.scene_properties.as_ref().map(|sp| sp.omitted).unwrap_or(false) {
+                if p.element_type == ElementType::SceneHeading {
+                    in_omitted_scene = p
+                        .scene_properties
+                        .as_ref()
+                        .map(|sp| sp.omitted)
+                        .unwrap_or(false);
+                }
+                if in_omitted_scene {
                     continue;
                 }
                 write_word_paragraph(
                     &mut xml,
                     doc,
                     p,
-                    idx == 0,
+                    !wrote_any_block,
                     margin_left_in,
                     pl.page_width_in - margin_right_in,
                 );
+                wrote_any_block = true;
             }
             ContentBlock::DualDialogue(dd) => {
+                if in_omitted_scene {
+                    continue;
+                }
+                wrote_any_block = true;
                 // Render Dual Dialogue as a borderless 2-column table (3.0 in + 3.0 in, 0.5 in left indent)
                 xml.push_str(
                     r#"    <w:tbl>
@@ -274,16 +297,18 @@ fn build_word_document_xml(doc: &Document) -> String {
     }
 
     // Section properties (page size, margins, header reference, suppress page 1 number if configured)
-    let title_pg = if doc.title_page.enabled || !doc.header_and_footer.header_first_page {
+    let title_pg = if !doc.header_and_footer.header_first_page {
         "<w:titlePg/>"
     } else {
         ""
     };
+    let pg_num_start = doc.header_and_footer.starting_page.max(1);
 
     xml.push_str(&format!(
         r#"    <w:sectPr>
       <w:headerReference w:type="default" r:id="rId2"/>
       {title_pg}
+      <w:pgNumType w:start="{pg_num_start}"/>
       <w:pgSz w:w="{page_w_tw}" w:h="{page_h_tw}"/>
       <w:pgMar w:top="{margin_top_tw}" w:right="{margin_right_tw}" w:bottom="{margin_bot_tw}" w:left="{margin_left_tw}" w:header="{header_tw}" w:footer="{footer_tw}" w:gutter="0"/>
     </w:sectPr>

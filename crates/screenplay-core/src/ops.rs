@@ -91,6 +91,20 @@ pub fn reorder_scene(
     for mut c in chunks {
         doc.blocks.append(&mut c);
     }
+
+    // Remap BeatCard linked_scene_index (0-based scene ordinal) to track the moved scene
+    for beat in &mut doc.beats {
+        if let Some(si) = beat.linked_scene_index {
+            if si == from_scene_ord {
+                beat.linked_scene_index = Some(to_scene_ord);
+            } else if from_scene_ord < to_scene_ord && si > from_scene_ord && si <= to_scene_ord {
+                beat.linked_scene_index = Some(si - 1);
+            } else if from_scene_ord > to_scene_ord && si >= to_scene_ord && si < from_scene_ord {
+                beat.linked_scene_index = Some(si + 1);
+            }
+        }
+    }
+
     doc.refresh_smart_type();
     Some(new_start_idx)
 }
@@ -195,7 +209,29 @@ fn replace_in_str(
     replacement: &str,
     case_sensitive: bool,
 ) -> (String, usize) {
-    if case_sensitive {
+    replace_in_str_opts(haystack, needle, replacement, case_sensitive, false)
+}
+
+fn replace_word_in_str(
+    haystack: &str,
+    needle: &str,
+    replacement: &str,
+    case_sensitive: bool,
+) -> (String, usize) {
+    replace_in_str_opts(haystack, needle, replacement, case_sensitive, true)
+}
+
+fn replace_in_str_opts(
+    haystack: &str,
+    needle: &str,
+    replacement: &str,
+    case_sensitive: bool,
+    whole_word: bool,
+) -> (String, usize) {
+    if needle.is_empty() {
+        return (haystack.to_string(), 0);
+    }
+    if case_sensitive && !whole_word {
         let n = haystack.matches(needle).count();
         if n == 0 {
             return (haystack.to_string(), 0);
@@ -203,29 +239,75 @@ fn replace_in_str(
         return (haystack.replace(needle, replacement), n);
     }
 
-    let lower_h = haystack.to_lowercase();
-    let lower_n = needle.to_lowercase();
-    if lower_n.is_empty() || !lower_h.contains(&lower_n) {
+    let is_word_char = |c: char| c.is_alphanumeric() || c == '_';
+    let h_chars: Vec<char> = haystack.chars().collect();
+    let lower_n: Vec<char> = if case_sensitive {
+        needle.chars().collect()
+    } else {
+        needle.to_lowercase().chars().collect()
+    };
+    if lower_n.is_empty() {
         return (haystack.to_string(), 0);
     }
 
-    let mut out = String::with_capacity(haystack.len());
-    let mut count = 0;
-    let mut i = 0;
-    let h_chars: Vec<char> = haystack.chars().collect();
-    let n_len = lower_n.chars().count();
-    let lh_chars: Vec<char> = lower_h.chars().collect();
-    let ln_chars: Vec<char> = lower_n.chars().collect();
-
-    while i < h_chars.len() {
-        if i + n_len <= lh_chars.len() && lh_chars[i..i + n_len] == ln_chars[..] {
-            out.push_str(replacement);
-            i += n_len;
-            count += 1;
+    // Build lowered char stream alongside the original char index each lowered char came from,
+    // so Unicode 1-to-N case expansions (e.g. 'İ' -> "i\u{307}") never desynchronize indices!
+    let mut flat_lower: Vec<char> = Vec::with_capacity(h_chars.len());
+    let mut orig_start_for_lower: Vec<usize> = Vec::with_capacity(h_chars.len());
+    let mut orig_end_for_lower: Vec<usize> = Vec::with_capacity(h_chars.len());
+    for (idx, &ch) in h_chars.iter().enumerate() {
+        if case_sensitive {
+            flat_lower.push(ch);
+            orig_start_for_lower.push(idx);
+            orig_end_for_lower.push(idx + 1);
         } else {
-            out.push(h_chars[i]);
-            i += 1;
+            for lc in ch.to_lowercase() {
+                flat_lower.push(lc);
+                orig_start_for_lower.push(idx);
+                orig_end_for_lower.push(idx + 1);
+            }
         }
+    }
+
+    let n_len = lower_n.len();
+    let mut out = String::with_capacity(haystack.len());
+    let mut count = 0usize;
+    let mut li = 0usize;
+    let mut last_orig_copied = 0usize;
+
+    while li + n_len <= flat_lower.len() {
+        let orig_s = orig_start_for_lower[li];
+        let orig_e = orig_end_for_lower[li + n_len - 1];
+        let aligned = orig_s >= last_orig_copied
+            && (li == 0 || orig_start_for_lower[li - 1] != orig_s)
+            && (li + n_len == flat_lower.len() || orig_start_for_lower[li + n_len] != orig_e - 1);
+        if aligned && flat_lower[li..li + n_len] == lower_n[..] {
+            let boundary_ok = if whole_word {
+                let left_ok = orig_s == 0 || !is_word_char(h_chars[orig_s - 1]);
+                let right_ok = orig_e >= h_chars.len() || !is_word_char(h_chars[orig_e]);
+                left_ok && right_ok
+            } else {
+                true
+            };
+            if boundary_ok {
+                for &ch in &h_chars[last_orig_copied..orig_s] {
+                    out.push(ch);
+                }
+                out.push_str(replacement);
+                last_orig_copied = orig_e;
+                count += 1;
+                li += n_len;
+                continue;
+            }
+        }
+        li += 1;
+    }
+
+    if count == 0 {
+        return (haystack.to_string(), 0);
+    }
+    for &ch in &h_chars[last_orig_copied..] {
+        out.push(ch);
     }
     (out, count)
 }
@@ -474,7 +556,7 @@ pub fn rename_character(
         {
             let mut changed = false;
             for r in &mut p.runs {
-                let (next_txt, n) = replace_in_str(&r.text, &old_base, &new_base, false);
+                let (next_txt, n) = replace_word_in_str(&r.text, &old_base, &new_base, false);
                 if n > 0 {
                     r.text = next_txt;
                     if let Some(rev) = active_rev {
@@ -612,7 +694,12 @@ pub fn delete_text_range(
     };
 
     if sb == eb {
+        let mut needs_smart_type = false;
         if let ContentBlock::Paragraph(p) = &mut doc.blocks[sb] {
+            needs_smart_type = matches!(
+                p.element_type,
+                ElementType::Character | ElementType::SceneHeading
+            );
             let total_u16: usize = p.runs.iter().map(|r| r.text.encode_utf16().count()).sum();
             let mut merged = slice_runs_utf16(&p.runs, 0, so.min(total_u16));
             let suffix = slice_runs_utf16(&p.runs, eo.min(total_u16), total_u16);
@@ -625,7 +712,9 @@ pub fn delete_text_range(
                 p.revision_id = Some(rev);
             }
         }
-        doc.refresh_smart_type();
+        if needs_smart_type {
+            doc.refresh_smart_type();
+        }
         return sb;
     }
 
@@ -659,9 +748,16 @@ pub fn delete_text_range(
         }
         doc.blocks.drain((sb + 1)..=eb);
     } else {
-        // Start block is DualDialogue: delete inclusive range and ensure at least 1 paragraph remains
+        // Start block is DualDialogue: delete inclusive range and preserve surviving suffix_runs if any!
         doc.blocks.drain(sb..=eb);
-        if doc.blocks.is_empty() {
+        if !suffix_runs.is_empty() {
+            let mut p = Paragraph::new(ElementType::Action, "");
+            p.runs = suffix_runs;
+            if let Some(rev) = active_rev {
+                p.revision_id = Some(rev);
+            }
+            doc.blocks.insert(sb.min(doc.blocks.len()), ContentBlock::Paragraph(p));
+        } else if doc.blocks.is_empty() {
             doc.blocks
                 .push(ContentBlock::Paragraph(Paragraph::new(ElementType::Action, "")));
         }
@@ -827,14 +923,29 @@ pub fn toggle_run_style_utf16(
     end_utf16: usize,
     active_rev_id: Option<u32>,
 ) -> Vec<TextRun> {
-    let mut cells: Vec<(char, TextStyle, Option<u32>)> = Vec::new();
+    struct StyleCell {
+        ch: char,
+        style: TextStyle,
+        font: Option<String>,
+        size: Option<f64>,
+        color: Option<String>,
+        rev: Option<u32>,
+    }
+    let mut cells: Vec<StyleCell> = Vec::new();
     let mut u16_offsets: Vec<usize> = Vec::new();
     let mut pos = 0usize;
     for r in runs {
         for ch in r.text.chars() {
             u16_offsets.push(pos);
             pos += ch.len_utf16();
-            cells.push((ch, r.style.clone(), r.revision_id));
+            cells.push(StyleCell {
+                ch,
+                style: r.style.clone(),
+                font: r.font.clone(),
+                size: r.size,
+                color: r.color.clone(),
+                rev: r.revision_id,
+            });
         }
     }
     if cells.is_empty() {
@@ -868,43 +979,48 @@ pub fn toggle_run_style_utf16(
 
     let mut any_in_range = false;
     let mut all_already_set = true;
-    for (i, (_, style, _)) in cells.iter().enumerate() {
+    for (i, cell) in cells.iter().enumerate() {
         let u = u16_offsets[i];
         if u >= lo_u16 && u < hi_u16 {
             any_in_range = true;
-            if !get_prop(style) {
+            if !get_prop(&cell.style) {
                 all_already_set = false;
             }
         }
     }
     let next_val = if any_in_range { !all_already_set } else { true };
 
-    for (i, (_, style, rev)) in cells.iter_mut().enumerate() {
+    for (i, cell) in cells.iter_mut().enumerate() {
         let u = u16_offsets[i];
         if u >= lo_u16 && u < hi_u16 {
-            set_prop(style, next_val);
+            set_prop(&mut cell.style, next_val);
             if let Some(rid) = active_rev_id {
-                *rev = Some(rid);
+                cell.rev = Some(rid);
             }
         }
     }
 
-    // Coalesce adjacent runs sharing identical style & revision_id
+    // Coalesce adjacent runs sharing identical style, font, size, color & revision_id
     let mut out: Vec<TextRun> = Vec::new();
-    for (ch, style, rev) in cells {
+    for cell in cells {
         if let Some(last) = out.last_mut() {
-            if last.style == style && last.revision_id == rev {
-                last.text.push(ch);
+            if last.style == cell.style
+                && last.revision_id == cell.rev
+                && last.font == cell.font
+                && last.size == cell.size
+                && last.color == cell.color
+            {
+                last.text.push(cell.ch);
                 continue;
             }
         }
         out.push(TextRun {
-            text: ch.to_string(),
-            style,
-            font: None,
-            size: None,
-            color: None,
-            revision_id: rev,
+            text: cell.ch.to_string(),
+            style: cell.style,
+            font: cell.font,
+            size: cell.size,
+            color: cell.color,
+            revision_id: cell.rev,
         });
     }
     if out.is_empty() {

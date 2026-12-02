@@ -55,7 +55,7 @@ jobs:
         run: npm run build
 
       - name: Run Rust unit tests
-        run: cargo test -p screenplay-core
+        run: cargo test --workspace
 
       - name: Run Rust Clippy (zero warnings)
-        run: cargo clippy --workspace -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings

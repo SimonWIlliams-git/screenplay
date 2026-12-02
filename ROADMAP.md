@@ -17,20 +17,22 @@ This roadmap tracks completed foundations and upcoming priorities for **Screenpl
 
 ---
 
-## v0.2.0 — Deeper Rust Core & Cross-Platform Parity (Completed)
+## v0.2.0 — Production Workflows, Importers, Localization & Engine Optimization (Completed)
 
-- [x] **Move Undo/Redo Stack into Rust (`TabCache`)**: delta, metadata & `Arc<Document>` structural history live inside `src-tauri` `TabCache` with 650ms typing coalescing and zero full-document JS snapshots
-- [x] **Native Spellcheck for macOS & Linux**: integrated native AppKit `NSSpellChecker` on macOS and persistent pipe-mode `hunspell` / `aspell` worker on Linux alongside the Windows STA COM backend in `spellcheck.rs`
+- [x] **Move Undo/Redo Stack into Rust (`TabCache`)**: delta, splice-block, metadata & `Arc<Document>` structural history live inside `src-tauri` `TabCache` with 650ms typing coalescing and 200-level delta undo/redo (`undo_delta_cmd` / `redo_delta_cmd`)
+- [x] **Native Spellcheck for macOS & Linux**: integrated native AppKit `NSSpellChecker` on macOS and persistent pipe-mode `hunspell` / `aspell` worker on Linux alongside the Windows STA COM backend in `spellcheck.rs` with cached Rust whitelists
 - [x] **Move Beat Board SVG Exporter into `screenplay-core`**: pure-Rust `beat_svg.rs` with full XML escaping, template lanes, Bézier arrows, and unit tests
 - [x] **Rust Full-Text Search & Multi-Line Paste Engine**: `search_blocks`, `parse_multiline_paste`, `paste_screenplay_text`, and UTF-16-safe `toggle_run_style_utf16` implemented in `screenplay-core::ops`
 - [x] **Modularize `PageEditor.tsx`**: decomposed into focused hooks (`useCrossSelection.ts`, `useSmartType.ts`) and `EditorFormatStrip.tsx`
-- [x] **Incremental Checkpoint Pagination**: scene-boundary `PaginationCheckpoint` snapshots inside `PaginationWrapCache` skip untouched leading pages with guaranteed bit-for-bit parity
+- [x] **Incremental Checkpoint & Tail-Convergence Pagination**: `Arc<LayoutPage>` + scene-boundary checkpoints (including `scenes_locked`) + suffix/tail convergence achieve ~1.0 ms keystroke latency across 115+ page screenplays with guaranteed bit-for-bit parity
+- [x] **Direct `.fadein` / `.osf` & `.highland` Importers**: pure-Rust Fade In Pro and Highland 2/Pro import with upgraded Fountain parsing
+- [x] **Additional UI Translations**: Spanish (`es`), French (`fr`), German (`de`), and Portuguese (`pt`) localization in `src/i18n.ts` alongside English & Italian with automatic OS locale detection
+- [x] **Custom Format Presets & Persistence**: user-saved format presets (A4, BBC TV, Stageplay, Graphic Novel, Multi-Cam Sitcom) with 1-click startup default & full preference persistence
+- [x] **Production Shooting-Script Upgrades**: shared-stream Batch Anti-Leak Watermarked PDFs for Cast/Crew (~23 ms for 100 TTF copies), Colored Revision Text (screen + PDF + `.fdx`), Encrypted PDF import (R2/R3/R4 AES-128), and built-in signed Tauri v2 Auto-Updater
 
 ---
 
 ## v0.3.0 & Future Ideas
 
 - [ ] **CLI Companion (`screenplay-cli`)**: headless `.fdx` → `.pdf` / `.docx` / `.fountain` / breakdown export and pagination verification for production pipelines
-- [ ] **Additional UI Translations**: French, Spanish, German, and Portuguese localization in `src/i18n.ts`
 - [ ] **Optional Code Signing**: signed macOS notarization and Windows Authenticode builds if sponsored by the community
-- [ ] **Export Presets & Custom Templates**: user-saved format presets (BBC TV, Stageplay, Graphic Novel, Multi-Cam Sitcom)

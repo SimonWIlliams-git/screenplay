@@ -12,7 +12,6 @@ import {
   UiLanguage,
   elementLabel,
   elementTypeKey,
-  getElementSetting,
   nextElementOnEnter,
   nextElementOnTab,
   paragraphPlainText,
@@ -23,6 +22,7 @@ import {
   NormalizedCrossSel,
   PageLinesLayer,
   PageNotePin,
+  revisionColorForPaper,
 } from "./PageLinesLayer";
 import { EditorFormatStrip } from "./EditorFormatStrip";
 import { useSmartType } from "../hooks/useSmartType";
@@ -46,7 +46,11 @@ interface PageEditorProps {
   searchQuery: string;
   activeSearchBlockIndex: number | null;
   onSelectBlock: (index: number) => void;
-  onUpdateParagraphText: (blockIndex: number, newText: string) => void;
+  onUpdateParagraphText: (
+    blockIndex: number,
+    newText: string,
+    overrideElementType?: ElementType
+  ) => void;
   onToggleStyle: (
     blockIndex: number,
     prop: "bold" | "italic" | "underline",
@@ -136,6 +140,10 @@ function autoDetectElement(current: ElementType, text: string): ElementType | nu
 }
 
 const EMPTY_NOTE_PINS: PageNotePin[] = [];
+const EMPTY_TAGS_BY_BLOCK = new Map<
+  number,
+  { text: string; lower: string; color: string; category: string }[]
+>();
 
 export const PageEditor: React.FC<PageEditorProps> = ({
   doc,
@@ -181,8 +189,8 @@ export const PageEditor: React.FC<PageEditorProps> = ({
   focusCaretSignal,
 }) => {
   const inlineRef = useRef<HTMLTextAreaElement | null>(null);
-  const pageRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const scrollRafRef = useRef<number>(0);
   const [multiSelectRange, setMultiSelectRange] = useState<[number, number] | null>(null);
   const [activeSpellIssues, setActiveSpellIssues] = useState<SpellIssue[]>([]);
   const [visiblePageRange, setVisiblePageRange] = useState<[number, number]>([0, 8]);
@@ -228,7 +236,7 @@ export const PageEditor: React.FC<PageEditorProps> = ({
     setCrossSelection,
     dragAnchorRef,
     preferredColRef,
-    flatVisualLines,
+    getFlatVisualLines,
     getCaretPointFromMouse,
     scrollBlockLineIntoView,
     focusBlockAtOffset,
@@ -243,7 +251,7 @@ export const PageEditor: React.FC<PageEditorProps> = ({
     setMultiSelectRange,
   });
 
-  // Viewport virtualization tracker: renders full DOM lines ONLY for visible pages (±3 buffer)
+  // Viewport virtualization tracker: renders full DOM lines ONLY for visible pages (±2 buffer)
   // so 150-page screenplays scroll & edit at 60fps with minimal DOM nodes!
   const updateVisibleRange = useCallback(() => {
     const sc = scrollContainerRef.current;
@@ -251,18 +259,37 @@ export const PageEditor: React.FC<PageEditorProps> = ({
     const stride = pageHeightPx + 28;
     if (stride <= 0) return;
     const top = Math.max(0, sc.scrollTop - 26);
-    const first = Math.max(0, Math.floor(top / stride) - 3);
+    const first = Math.max(0, Math.floor(top / stride) - 2);
     const last = Math.min(
       Math.max(layout.pages.length - 1, 0),
-      Math.ceil((top + sc.clientHeight) / stride) + 3
+      Math.ceil((top + sc.clientHeight) / stride) + 2
     );
     setVisiblePageRange((prev) =>
       prev[0] === first && prev[1] === last ? prev : [first, last]
     );
   }, [pageHeightPx, layout.pages.length]);
 
+  const handlePagesScroll = useCallback(() => {
+    if (scrollRafRef.current) return;
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = 0;
+      updateVisibleRange();
+    });
+  }, [updateVisibleRange]);
+
   useEffect(() => {
     updateVisibleRange();
+    const sc = scrollContainerRef.current;
+    if (!sc || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => updateVisibleRange());
+    ro.observe(sc);
+    return () => {
+      ro.disconnect();
+      if (scrollRafRef.current) {
+        cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = 0;
+      }
+    };
   }, [updateVisibleRange, layout.pages.length, zoom]);
 
   // Smooth Ctrl + Mouse Wheel zoom directly on the script canvas
@@ -283,6 +310,18 @@ export const PageEditor: React.FC<PageEditorProps> = ({
   useEffect(() => {
     if (!multiSelectRange) return;
     const onKey = (e: KeyboardEvent) => {
+      if (document.querySelector(".modal-backdrop")) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable) &&
+        !target.classList.contains("inline-page-textarea")
+      ) {
+        return;
+      }
       const [s, en] = multiSelectRange;
       const lo = Math.min(s, en);
       const hi = Math.max(s, en);
@@ -313,8 +352,15 @@ export const PageEditor: React.FC<PageEditorProps> = ({
   }, [multiSelectRange, doc.blocks, onDeleteBlockRange]);
 
   useEffect(() => {
-    if (scrollToPageSignal) {
-      const el = pageRefs.current[scrollToPageSignal.pageLabel];
+    if (scrollToPageSignal && scrollContainerRef.current) {
+      const targetLabel = scrollToPageSignal.pageLabel;
+      const escaped =
+        typeof CSS !== "undefined" && typeof CSS.escape === "function"
+          ? CSS.escape(targetLabel)
+          : targetLabel.replace(/["\\]/g, "\\$&");
+      const el = scrollContainerRef.current.querySelector<HTMLDivElement>(
+        `.page-sheet[data-page-label="${escaped}"]`
+      );
       if (el) {
         el.scrollIntoView({ behavior: "smooth", block: "start" });
       }
@@ -349,10 +395,13 @@ export const PageEditor: React.FC<PageEditorProps> = ({
   const activeParagraph: Paragraph | null =
     activeBlock?.kind === "Paragraph" ? activeBlock.data : null;
   const activeText = activeParagraph ? paragraphPlainText(activeParagraph) : "";
-  const activeElementSetting = useMemo(
-    () => (activeParagraph ? getElementSetting(doc, activeParagraph.element_type) : undefined),
-    [doc, activeParagraph]
-  );
+  const activeElementTypeKey = activeParagraph
+    ? elementTypeKey(activeParagraph.element_type)
+    : null;
+  const activeElementSetting = useMemo(() => {
+    if (!activeElementTypeKey) return undefined;
+    return doc.element_settings.find((s) => elementTypeKey(s.element_type) === activeElementTypeKey);
+  }, [doc.element_settings, activeElementTypeKey]);
   const activeSpacing = Math.max(1, Math.min(3, activeElementSetting?.spacing ?? 1));
   const activeIsAllCaps = activeParagraph
     ? Boolean(activeElementSetting?.style.all_caps) ||
@@ -371,17 +420,17 @@ export const PageEditor: React.FC<PageEditorProps> = ({
         opts.push({ value: k, label: `${elementLabel(es.element_type)} (Custom)` });
       }
     }
-    if (activeParagraph) {
-      const ak = elementTypeKey(activeParagraph.element_type);
-      if (!seen.has(ak)) {
-        opts.push({
-          value: ak,
-          label: `${elementLabel(activeParagraph.element_type)} (Custom)`,
-        });
-      }
+    if (activeElementTypeKey && !seen.has(activeElementTypeKey)) {
+      const label = activeElementTypeKey.startsWith("Custom:")
+        ? activeElementTypeKey.slice(7)
+        : activeElementTypeKey;
+      opts.push({
+        value: activeElementTypeKey,
+        label: `${label} (Custom)`,
+      });
     }
     return opts;
-  }, [doc.element_settings, activeParagraph]);
+  }, [doc.element_settings, activeElementTypeKey]);
 
   const { smartIndex, setSmartIndex, setSmartDismissed, smartSuggestions } = useSmartType(
     activeParagraph,
@@ -390,7 +439,7 @@ export const PageEditor: React.FC<PageEditorProps> = ({
     doc.smart_type
   );
 
-  // Live debounced native Windows Spellcheck on the active paragraph
+  // Live debounced native Spellcheck on the active paragraph (Rust merges SmartType + custom dictionary via cached HashSet)
   useEffect(() => {
     if (!spellcheckEnabled || !activeParagraph || activeText.trim().length < 2) {
       setActiveSpellIssues([]);
@@ -398,15 +447,10 @@ export const PageEditor: React.FC<PageEditorProps> = ({
     }
     let cancelled = false;
     const timer = window.setTimeout(() => {
-      const extraIgnore = [
-        ...doc.smart_type.characters,
-        ...doc.smart_type.locations,
-        ...customDictionary,
-      ];
       invoke<SpellIssue[]>("spellcheck_text_cmd", {
         text: activeText,
         language: spellcheckLanguage,
-        extraIgnore,
+        extraIgnore: null,
       })
         .then((issues) => {
           if (!cancelled) setActiveSpellIssues(issues);
@@ -423,14 +467,70 @@ export const PageEditor: React.FC<PageEditorProps> = ({
     spellcheckEnabled,
     spellcheckLanguage,
     customDictionary,
-    activeParagraph,
+    activeParagraph?.id,
     activeText,
     doc.smart_type.characters,
     doc.smart_type.locations,
   ]);
 
-  // Render active paragraph runs with exact inline bold/italic/underline/strikethrough
-  // AND live spellcheck red wavy underlines synchronized 1:1 beneath the transparent textarea!
+  const paperTextColor = paperTheme === "night" ? "#E6EAF3" : "#111111";
+
+  const revisionTextColors = useMemo<Record<number, string> | null>(() => {
+    if (!doc.revisions.show_text_colors) return null;
+    const map: Record<number, string> = {};
+    for (const s of doc.revisions.sets) {
+      map[s.id] = s.color_hex;
+    }
+    return map;
+  }, [doc.revisions.show_text_colors, doc.revisions.sets]);
+
+  const activeCharHighlightColor = useMemo<string | null>(() => {
+    if (!activeParagraph || !doc.character_highlights) return null;
+    if (
+      activeParagraph.element_type !== "Character" &&
+      activeParagraph.element_type !== "Parenthetical" &&
+      activeParagraph.element_type !== "Dialogue"
+    ) {
+      return null;
+    }
+    let speaker = "";
+    for (let i = selectedBlockIndex; i >= 0; i--) {
+      const b = doc.blocks[i];
+      if (!b || b.kind !== "Paragraph") break;
+      if (b.data.element_type === "Character") {
+        speaker = paragraphPlainText(b.data).split("(")[0].trim().toUpperCase();
+        break;
+      }
+      if (
+        b.data.element_type !== "Parenthetical" &&
+        b.data.element_type !== "Dialogue"
+      ) {
+        break;
+      }
+    }
+    return speaker ? doc.character_highlights[speaker] ?? null : null;
+  }, [activeParagraph, doc.blocks, doc.character_highlights, selectedBlockIndex]);
+
+  const activeInlinePaperForContrast: PaperTheme =
+    activeCharHighlightColor && paperTheme === "night" ? "white" : paperTheme;
+
+  const activeInlineInkColor = useMemo(() => {
+    const baseInk =
+      activeCharHighlightColor && paperTheme === "night" ? "#111111" : paperTextColor;
+    if (!revisionTextColors || activeParagraph?.revision_id == null) return baseInk;
+    const hex = revisionTextColors[activeParagraph.revision_id];
+    return hex ? revisionColorForPaper(hex, activeInlinePaperForContrast) : baseInk;
+  }, [
+    revisionTextColors,
+    activeParagraph?.revision_id,
+    activeCharHighlightColor,
+    paperTheme,
+    paperTextColor,
+    activeInlinePaperForContrast,
+  ]);
+
+  // Render active paragraph runs with exact inline bold/italic/underline/strikethrough,
+  // per-run revision colors, AND live spellcheck red wavy underlines synchronized 1:1 beneath the transparent textarea!
   const renderLiveRichBackdrop = useMemo(() => {
     if (!activeParagraph) return null;
     if (activeText.length === 0) {
@@ -455,7 +555,14 @@ export const PageEditor: React.FC<PageEditorProps> = ({
       const isItalic = Boolean(run.style.italic || elStyle?.italic);
       const isUnderline = Boolean(run.style.underline || elStyle?.underline);
       const isStrike = Boolean(run.style.strikethrough || elStyle?.strikethrough);
+      const runRevId = run.revision_id ?? activeParagraph.revision_id;
+      const runRevHex =
+        revisionTextColors && runRevId != null ? revisionTextColors[runRevId] : undefined;
+      const runColor = runRevHex
+        ? revisionColorForPaper(runRevHex, activeInlinePaperForContrast)
+        : undefined;
       const baseStyle: React.CSSProperties = {
+        color: runColor,
         fontWeight: isBold ? 700 : 400,
         fontStyle: isItalic ? "italic" : "normal",
         textDecoration: [
@@ -502,15 +609,19 @@ export const PageEditor: React.FC<PageEditorProps> = ({
       pieces.push("\u200b");
     }
     return pieces;
-  }, [activeParagraph, activeText, activeSpellIssues, activeElementSetting]);
+  }, [
+    activeParagraph,
+    activeText,
+    activeSpellIssues,
+    activeElementSetting,
+    revisionTextColors,
+    activeInlinePaperForContrast,
+  ]);
 
   const handleInlineChange = (val: string) => {
     if (!activeParagraph) return;
     const detected = autoDetectElement(activeParagraph.element_type, val);
-    if (detected) {
-      onChangeParagraphType(selectedBlockIndex, detected);
-    }
-    onUpdateParagraphText(selectedBlockIndex, val);
+    onUpdateParagraphText(selectedBlockIndex, val, detected ?? undefined);
   };
 
   const handleInlineKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -569,10 +680,11 @@ export const PageEditor: React.FC<PageEditorProps> = ({
       if (idx >= 0 && idx < STANDARD_ELEMENTS.length) {
         e.preventDefault();
         const nextType = STANDARD_ELEMENTS[idx].key;
-        onChangeParagraphType(selectedBlockIndex, nextType);
         if (nextType === "Parenthetical" && activeText.trim() === "") {
-          onUpdateParagraphText(selectedBlockIndex, "()");
+          onUpdateParagraphText(selectedBlockIndex, "()", nextType);
           requestAnimationFrame(() => ta.setSelectionRange(1, 1));
+        } else {
+          onChangeParagraphType(selectedBlockIndex, nextType);
         }
         return;
       }
@@ -587,10 +699,11 @@ export const PageEditor: React.FC<PageEditorProps> = ({
         requestAnimationFrame(() => ta.setSelectionRange(chosen.length, chosen.length));
       } else {
         const nextType = nextElementOnTab(activeParagraph.element_type);
-        onChangeParagraphType(selectedBlockIndex, nextType);
         if (nextType === "Parenthetical" && activeText.trim() === "") {
-          onUpdateParagraphText(selectedBlockIndex, "()");
+          onUpdateParagraphText(selectedBlockIndex, "()", nextType);
           requestAnimationFrame(() => ta.setSelectionRange(1, 1));
+        } else {
+          onChangeParagraphType(selectedBlockIndex, nextType);
         }
       }
       return;
@@ -693,9 +806,10 @@ export const PageEditor: React.FC<PageEditorProps> = ({
 
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         const dir: -1 | 1 = e.key === "ArrowDown" ? 1 : -1;
-        const curLineIdx = findVisualLineIndex(flatVisualLines, selectedBlockIndex, focusOffset);
-        const curLine = flatVisualLines[curLineIdx];
-        const nextLine = flatVisualLines[curLineIdx + dir];
+        const flat = getFlatVisualLines();
+        const curLineIdx = findVisualLineIndex(flat, selectedBlockIndex, focusOffset);
+        const curLine = flat[curLineIdx];
+        const nextLine = flat[curLineIdx + dir];
         // Only cross out of the native textarea when the next visual line belongs to a DIFFERENT paragraph!
         if (curLine && nextLine && nextLine.blockIndex !== selectedBlockIndex) {
           const col = Math.max(0, focusOffset - curLine.charStart);
@@ -727,9 +841,10 @@ export const PageEditor: React.FC<PageEditorProps> = ({
     // Smooth Up/Down arrow navigation across paragraphs (works from ANY column on first/last visual line!)
     if (!e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
       if (e.key === "ArrowUp" && selStart === selEnd && selectedBlockIndex > 0) {
-        const curLineIdx = findVisualLineIndex(flatVisualLines, selectedBlockIndex, selStart);
-        const curLine = flatVisualLines[curLineIdx];
-        const prevLine = flatVisualLines[curLineIdx - 1];
+        const flat = getFlatVisualLines();
+        const curLineIdx = findVisualLineIndex(flat, selectedBlockIndex, selStart);
+        const curLine = flat[curLineIdx];
+        const prevLine = flat[curLineIdx - 1];
         if ((curLine && prevLine && prevLine.blockIndex !== selectedBlockIndex) || selStart === 0) {
           e.preventDefault();
           const col = curLine ? Math.max(0, selStart - curLine.charStart) : 0;
@@ -746,9 +861,10 @@ export const PageEditor: React.FC<PageEditorProps> = ({
         selStart === selEnd &&
         selectedBlockIndex + 1 < doc.blocks.length
       ) {
-        const curLineIdx = findVisualLineIndex(flatVisualLines, selectedBlockIndex, selStart);
-        const curLine = flatVisualLines[curLineIdx];
-        const nextLine = flatVisualLines[curLineIdx + 1];
+        const flat = getFlatVisualLines();
+        const curLineIdx = findVisualLineIndex(flat, selectedBlockIndex, selStart);
+        const curLine = flat[curLineIdx];
+        const nextLine = flat[curLineIdx + 1];
         if (
           (curLine && nextLine && nextLine.blockIndex !== selectedBlockIndex) ||
           selStart === activeText.length
@@ -781,30 +897,64 @@ export const PageEditor: React.FC<PageEditorProps> = ({
     }
   };
 
-  // Map selected block to its first positioned anchor AND total line count across ALL pages
-  // (so paragraphs split across a page break expand cleanly without clipping trailing lines!)
+  // Map selected block to its first positioned anchor AND total line count in O(log P) via binary search
   const activeAnchor = useMemo(() => {
+    const pages = layout.pages;
+    if (pages.length === 0) return null;
+
+    // Helper: max content block_index on a page
+    const pageMaxBlock = (p: LayoutDocument["pages"][0]): number => {
+      for (let i = p.lines.length - 1; i >= 0; i--) {
+        const l = p.lines[i];
+        if (l.kind === "Content" && l.paragraph_id !== "") return l.block_index;
+      }
+      return -1;
+    };
+
+    // Binary search for the first page whose max content block_index >= selectedBlockIndex
+    let lo = 0;
+    let hi = pages.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (pageMaxBlock(pages[mid]) < selectedBlockIndex) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+
     let firstPageIndex: number | null = null;
     let firstLine: LayoutDocument["pages"][0]["lines"][0] | null = null;
     let totalLines = 0;
     let pagesMatched = 0;
 
-    for (const page of layout.pages) {
-      const matching = page.lines.filter(
-        (l) =>
-          l.block_index === selectedBlockIndex &&
-          l.kind === "Content" &&
-          l.paragraph_id !== ""
-      );
-      if (matching.length > 0) {
-        if (firstPageIndex === null) {
-          firstPageIndex = page.index;
-          firstLine = matching[0];
+    for (let pi = lo; pi < pages.length; pi++) {
+      const page = pages[pi];
+      let matchedOnPage = 0;
+      let passedBlock = false;
+      for (let li = 0; li < page.lines.length; li++) {
+        const l = page.lines[li];
+        if (l.kind !== "Content" || l.paragraph_id === "") continue;
+        if (l.block_index === selectedBlockIndex) {
+          if (firstPageIndex === null) {
+            firstPageIndex = page.index;
+            firstLine = l;
+          }
+          matchedOnPage++;
+        } else if (l.block_index > selectedBlockIndex) {
+          passedBlock = true;
+          break;
         }
-        totalLines += matching.length;
+      }
+      if (matchedOnPage > 0) {
+        totalLines += matchedOnPage;
         pagesMatched += 1;
       }
+      if (passedBlock || (pagesMatched > 0 && matchedOnPage === 0)) {
+        break;
+      }
     }
+
     if (firstPageIndex === null || !firstLine) return null;
     return {
       pageIndex: firstPageIndex,
@@ -818,16 +968,16 @@ export const PageEditor: React.FC<PageEditorProps> = ({
   const activeDualAnchor = useMemo(() => {
     if (activeBlock?.kind !== "DualDialogue") return null;
     for (const page of layout.pages) {
-      const leftLines = page.lines.filter(
-        (l) => l.block_index === selectedBlockIndex && l.kind === "DualDialogueLeft"
-      );
-      const rightLines = page.lines.filter(
-        (l) => l.block_index === selectedBlockIndex && l.kind === "DualDialogueRight"
-      );
-      if (leftLines.length > 0 || rightLines.length > 0) {
-        const minY = Math.min(
-          ...[...leftLines, ...rightLines].map((l) => l.y_pt)
-        );
+      let minY = Infinity;
+      for (const l of page.lines) {
+        if (
+          l.block_index === selectedBlockIndex &&
+          (l.kind === "DualDialogueLeft" || l.kind === "DualDialogueRight")
+        ) {
+          if (l.y_pt < minY) minY = l.y_pt;
+        }
+      }
+      if (minY !== Infinity) {
         return { pageIndex: page.index, topPt: minY };
       }
     }
@@ -836,14 +986,20 @@ export const PageEditor: React.FC<PageEditorProps> = ({
 
   const queryLower = searchQuery.trim().toLowerCase();
 
-  // Map resolved block_index -> breakdown tags for live inline category highlighting on page
+  const docRef = useRef(doc);
+  docRef.current = doc;
+
+  // Map resolved block_index -> breakdown tags for live inline category highlighting on page.
+  // Keyed on [doc.tags, doc.blocks.length, showTagHighlights] so ordinary typing keeps a stable
+  // Map reference and memoized <PageLinesLayer> skips untouched pages!
   const tagsByBlock = useMemo(() => {
+    if (!showTagHighlights || !doc.tags?.length) return EMPTY_TAGS_BY_BLOCK;
+    const d = docRef.current;
     const map = new Map<number, { text: string; lower: string; color: string; category: string }[]>();
-    if (!showTagHighlights || !doc.tags?.length) return map;
     for (const tg of doc.tags) {
       const clean = tg.text.trim();
       if (!clean) continue;
-      const bi = resolveBlockIndex(doc, tg.paragraph_id, tg.block_index);
+      const bi = resolveBlockIndex(d, tg.paragraph_id, tg.block_index);
       const color =
         BREAKDOWN_CATEGORIES.find((c) => c.key === tg.category)?.color ?? "#8E24AA";
       const arr = map.get(bi) ?? [];
@@ -851,7 +1007,65 @@ export const PageEditor: React.FC<PageEditorProps> = ({
       map.set(bi, arr);
     }
     return map;
-  }, [doc, showTagHighlights]);
+  }, [doc.tags, doc.blocks.length, showTagHighlights]);
+
+  // Pre-compute per-page ScriptNote pin arrays so unchanged pages receive a stable array reference!
+  const notePinsCacheRef = useRef<Map<number, { page: LayoutDocument["pages"][0]; pins: PageNotePin[] }>>(
+    new Map()
+  );
+  const noteMetaByBlock = useMemo(() => {
+    const m = new Map<number, { count: number; color: string }>();
+    for (let i = 0; i < doc.blocks.length; i++) {
+      const blk = doc.blocks[i];
+      if (blk.kind === "Paragraph" && blk.data.notes.length > 0) {
+        m.set(i, {
+          count: blk.data.notes.length,
+          color: blk.data.notes[0].color || "#FFE680",
+        });
+      }
+    }
+    return m;
+  }, [doc.blocks]);
+  const noteMetaSignature = useMemo(() => {
+    if (noteMetaByBlock.size === 0) return "";
+    let sig = "";
+    noteMetaByBlock.forEach((v, k) => {
+      sig += `${k}:${v.count}:${v.color}|`;
+    });
+    return sig;
+  }, [noteMetaByBlock]);
+  const prevNoteSigRef = useRef("");
+  if (prevNoteSigRef.current !== noteMetaSignature) {
+    prevNoteSigRef.current = noteMetaSignature;
+    notePinsCacheRef.current.clear();
+  }
+
+  const getStableNotePinsForPage = (page: LayoutDocument["pages"][0]): PageNotePin[] => {
+    if (noteMetaByBlock.size === 0) return EMPTY_NOTE_PINS;
+    const cached = notePinsCacheRef.current.get(page.index);
+    if (cached && cached.page === page) return cached.pins;
+    let pins: PageNotePin[] = EMPTY_NOTE_PINS;
+    let seen: Set<number> | null = null;
+    for (const line of page.lines) {
+      if (line.kind !== "Content") continue;
+      const info = noteMetaByBlock.get(line.block_index);
+      if (info) {
+        if (!seen) seen = new Set<number>();
+        if (!seen.has(line.block_index)) {
+          seen.add(line.block_index);
+          if (pins === EMPTY_NOTE_PINS) pins = [];
+          pins.push({
+            blockIndex: line.block_index,
+            yPt: line.y_pt,
+            count: info.count,
+            color: info.color,
+          });
+        }
+      }
+    }
+    notePinsCacheRef.current.set(page.index, { page, pins });
+    return pins;
+  };
 
   // Compute paper surface colors for White / Warm / Night paper themes
   const paperBgFor = (pageColorHex: string): string => {
@@ -860,7 +1074,6 @@ export const PageEditor: React.FC<PageEditorProps> = ({
     if (paperTheme === "night") return "#1D202A";
     return "#FFFFFF";
   };
-  const paperTextColor = paperTheme === "night" ? "#E6EAF3" : "#111111";
 
   // Stable refs + callbacks so memoized <PageLinesLayer> skips reconciliation for untouched pages!
   const selectedBlockRef = useRef(selectedBlockIndex);
@@ -966,7 +1179,7 @@ export const PageEditor: React.FC<PageEditorProps> = ({
       <div
         className="pages-scroll"
         ref={scrollContainerRef}
-        onScroll={updateVisibleRange}
+        onScroll={handlePagesScroll}
       >
         {layout.pages.map((page, pagePosIdx) => {
           const isPage42 = page.label === "42";
@@ -977,15 +1190,14 @@ export const PageEditor: React.FC<PageEditorProps> = ({
             layout.pages.length <= 16 ||
             (pagePosIdx >= visiblePageRange[0] && pagePosIdx <= visiblePageRange[1]) ||
             activeAnchor?.pageIndex === page.index ||
+            activeDualAnchor?.pageIndex === page.index ||
             scrollToPageSignal?.pageLabel === page.label;
 
           if (!isVirtualizedIn) {
             return (
               <div
                 key={`${page.index}-${page.label}`}
-                ref={(el) => {
-                  pageRefs.current[page.label] = el;
-                }}
+                data-page-label={page.label}
                 className="page-sheet"
                 style={{
                   width: pageWidthPx,
@@ -1001,31 +1213,13 @@ export const PageEditor: React.FC<PageEditorProps> = ({
             );
           }
 
-          // Collect unique paragraphs on this page that carry ScriptNotes so we show margin note pins
-          let notePinsOnPage: PageNotePin[] = EMPTY_NOTE_PINS;
-          let seenNoteBlocks: Set<number> | null = null;
           let pageMinBlk = Number.MAX_SAFE_INTEGER;
           let pageMaxBlk = -1;
           for (const line of page.lines) {
             if (line.block_index < pageMinBlk) pageMinBlk = line.block_index;
             if (line.block_index > pageMaxBlk) pageMaxBlk = line.block_index;
-            if (line.kind === "Content") {
-              const blk = doc.blocks[line.block_index];
-              if (blk?.kind === "Paragraph" && blk.data.notes.length > 0) {
-                if (!seenNoteBlocks) seenNoteBlocks = new Set<number>();
-                if (!seenNoteBlocks.has(line.block_index)) {
-                  seenNoteBlocks.add(line.block_index);
-                  if (notePinsOnPage === EMPTY_NOTE_PINS) notePinsOnPage = [];
-                  notePinsOnPage.push({
-                    blockIndex: line.block_index,
-                    yPt: line.y_pt,
-                    count: blk.data.notes.length,
-                    color: blk.data.notes[0].color || "#FFE680",
-                  });
-                }
-              }
-            }
           }
+          const notePinsOnPage = getStableNotePinsForPage(page);
 
           const selectedBlockOnThisPage =
             selectedBlockIndex >= pageMinBlk && selectedBlockIndex <= pageMaxBlk
@@ -1034,7 +1228,8 @@ export const PageEditor: React.FC<PageEditorProps> = ({
           const isInlineHostedOnThisPage =
             selectedBlockOnThisPage !== null &&
             activeParagraph !== null &&
-            activeAnchor?.pageIndex === page.index;
+            !crossSelection &&
+            activeAnchor !== null;
           const multiSelectOnThisPage =
             multiSelectRange &&
             Math.max(multiSelectRange[0], multiSelectRange[1]) >= pageMinBlk &&
@@ -1057,9 +1252,7 @@ export const PageEditor: React.FC<PageEditorProps> = ({
           return (
             <div
               key={`${page.index}-${page.label}`}
-              ref={(el) => {
-                pageRefs.current[page.label] = el;
-              }}
+              data-page-label={page.label}
               className="page-sheet"
               style={{
                 width: pageWidthPx,
@@ -1087,6 +1280,7 @@ export const PageEditor: React.FC<PageEditorProps> = ({
                 sceneNumbersLeft={doc.page_layout.scene_numbers_left}
                 sceneNumbersRight={doc.page_layout.scene_numbers_right}
                 characterHighlights={doc.character_highlights}
+                revisionTextColors={revisionTextColors}
                 selectedBlockOnThisPage={selectedBlockOnThisPage}
                 isInlineHostedOnThisPage={isInlineHostedOnThisPage}
                 multiSelectOnThisPage={multiSelectOnThisPage}
@@ -1136,7 +1330,7 @@ export const PageEditor: React.FC<PageEditorProps> = ({
                             : activeAnchor.firstLine.alignment === "Center"
                             ? "center"
                             : "left",
-                        color: paperTextColor,
+                        color: activeInlineInkColor,
                       }}
                     >
                       {renderLiveRichBackdrop}
@@ -1181,6 +1375,7 @@ export const PageEditor: React.FC<PageEditorProps> = ({
                         lineHeight: `${lineHeightPx * activeSpacing}px`,
                         height: `${Math.max(activeAnchor.lineCount, 1) * lineHeightPx * activeSpacing + 2}px`,
                         fontWeight: activeElementSetting?.style.bold ? 700 : 400,
+                        fontStyle: activeElementSetting?.style.italic ? "italic" : "normal",
                         textTransform: activeIsAllCaps ? "uppercase" : "none",
                         textAlign:
                           activeAnchor.firstLine.alignment === "Right"
@@ -1196,7 +1391,9 @@ export const PageEditor: React.FC<PageEditorProps> = ({
                     {smartSuggestions.length > 0 && (
                       <div className="floating-smarttype">
                         <div className="floating-smarttype-title">
-                          SmartType &middot; Tab to accept &middot; Esc to hide
+                          {activeText.trim().length > 0
+                            ? "SmartType · Tab to accept · Esc to hide"
+                            : "SmartType · Click to insert · Tab to switch element"}
                         </div>
                         {smartSuggestions.map((sug, idx) => (
                           <button
@@ -1329,7 +1526,9 @@ export const PageEditor: React.FC<PageEditorProps> = ({
                 if (nonEmptyLines.length > 1) {
                   onPasteRawText(blockIdx, txt);
                 } else {
-                  onUpdateParagraphText(blockIdx, paragraphPlainText(para) + txt);
+                  const cur = paragraphPlainText(para);
+                  const pos = Math.max(0, Math.min(contextMenu.caretOffset, cur.length));
+                  onUpdateParagraphText(blockIdx, cur.slice(0, pos) + txt + cur.slice(pos));
                 }
               }
             } catch {

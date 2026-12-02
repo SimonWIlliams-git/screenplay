@@ -8,7 +8,7 @@ repository.workspace = true
 
 [dependencies]
 quick-xml = "0.37"
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 thiserror = "2"
 uuid = { version = "1", features = ["v4"] }
 flate2 = "1"

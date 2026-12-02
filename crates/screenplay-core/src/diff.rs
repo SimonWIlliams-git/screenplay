@@ -519,7 +519,18 @@ pub fn export_diff_pdf(
     let char_w = 6.0; // Courier 10pt = 6pt per glyph
     let line_h = 13.5;
 
-    let mut ttf_family = EmbeddedCourierFamily::load_system_courier();
+    let diff_chars = doc
+        .title_page
+        .title
+        .chars()
+        .chain(report.baseline_label.chars())
+        .chain(
+            report
+                .entries
+                .iter()
+                .flat_map(|e| e.tokens.iter().flat_map(|t| t.text.chars())),
+        );
+    let mut ttf_family = EmbeddedCourierFamily::load_for_chars(diff_chars);
 
     let mut page_streams: Vec<String> = Vec::new();
     let mut cur_stream = String::new();
@@ -594,60 +605,54 @@ pub fn export_diff_pdf(
         let mut cur_len = 0usize;
 
         for tok in &entry.tokens {
-            for piece in tokenize_words_and_spaces(&tok.text) {
-                let piece_len = piece.chars().count();
-                if cur_len > 0 && cur_len + piece_len > max_chars && !piece.trim().is_empty() {
+            for (nl_idx, raw_part) in tok.text.split('\n').enumerate() {
+                if nl_idx > 0 {
                     lines.push(Vec::new());
                     cur_len = 0;
                 }
-                let trimmed_piece = if cur_len == 0 {
-                    piece.trim_start()
-                } else {
-                    piece
-                };
-                if trimmed_piece.is_empty() {
-                    continue;
-                }
-                if let Some(line) = lines.last_mut() {
-                    if let Some(last_seg) = line.last_mut() {
-                        if last_seg.0 == tok.kind {
-                            last_seg.1.push_str(trimmed_piece);
+                for piece in tokenize_words_and_spaces(raw_part) {
+                    let piece_len = piece.chars().count();
+                    if cur_len > 0 && cur_len + piece_len > max_chars && !piece.trim().is_empty() {
+                        lines.push(Vec::new());
+                        cur_len = 0;
+                    }
+                    let trimmed_piece = if cur_len == 0 {
+                        piece.trim_start()
+                    } else {
+                        piece
+                    };
+                    if trimmed_piece.is_empty() {
+                        continue;
+                    }
+                    if let Some(line) = lines.last_mut() {
+                        if let Some(last_seg) = line.last_mut() {
+                            if last_seg.0 == tok.kind {
+                                last_seg.1.push_str(trimmed_piece);
+                            } else {
+                                line.push((tok.kind.clone(), trimmed_piece.to_string()));
+                            }
                         } else {
                             line.push((tok.kind.clone(), trimmed_piece.to_string()));
                         }
-                    } else {
-                        line.push((tok.kind.clone(), trimmed_piece.to_string()));
+                        cur_len += trimmed_piece.chars().count();
                     }
-                    cur_len += trimmed_piece.chars().count();
                 }
             }
         }
 
-        let need_h = (lines.len() as f64) * line_h + 6.0;
-        if cur_y - need_h < bottom_margin {
-            page_streams.push(cur_stream.clone());
-            page_num += 1;
-            start_page(&mut cur_stream, page_num, &mut cur_y, &mut ttf_family);
-        }
-
-        // Draw left change bar for changed entries
         let bar_color = match entry.kind {
             DiffEntryKind::Inserted => Some("0.10 0.45 0.85"),
             DiffEntryKind::Deleted => Some("0.82 0.16 0.18"),
             DiffEntryKind::Modified => Some("0.85 0.52 0.08"),
             DiffEntryKind::Equal => None,
         };
-        if let Some(col) = bar_color {
-            let y_top = cur_y + 9.0;
-            let y_bot = cur_y - ((lines.len().saturating_sub(1)) as f64) * line_h - 3.0;
-            cur_stream.push_str(&format!(
-                "{} RG 2.0 w {:.2} {:.2} m {:.2} {:.2} l S\n",
-                col,
-                left_margin - 12.0,
-                y_top,
-                left_margin - 12.0,
-                y_bot
-            ));
+
+        let page_usable_h = (page_h - top_margin - bottom_margin).max(line_h * 2.0);
+        let need_h = (lines.len() as f64) * line_h + 6.0;
+        if need_h <= page_usable_h && cur_y - need_h < bottom_margin {
+            page_streams.push(cur_stream.clone());
+            page_num += 1;
+            start_page(&mut cur_stream, page_num, &mut cur_y, &mut ttf_family);
         }
 
         let is_bold_el = entry.element_type == "Scene Heading";
@@ -655,6 +660,21 @@ pub fn export_diff_pdf(
         let font_name = if is_bold_el { "/F2" } else { "/F1" };
 
         for segs in &lines {
+            if cur_y - line_h < bottom_margin {
+                page_streams.push(cur_stream.clone());
+                page_num += 1;
+                start_page(&mut cur_stream, page_num, &mut cur_y, &mut ttf_family);
+            }
+            if let Some(col) = bar_color {
+                cur_stream.push_str(&format!(
+                    "{} RG 2.0 w {:.2} {:.2} m {:.2} {:.2} l S\n",
+                    col,
+                    left_margin - 12.0,
+                    cur_y + 9.0,
+                    left_margin - 12.0,
+                    cur_y - 3.5
+                ));
+            }
             let mut x = x_start;
             for (kind, txt) in segs {
                 let w = (txt.chars().count() as f64) * char_w;

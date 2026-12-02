@@ -25,4 +25,8 @@ desktop.ini
 /calibration/*.fountain
 /calibration/*.docx
 /calibration/*.rtf
+/calibration/*.fdr
+/calibration/*.fadein
+/calibration/*.osf
+/calibration/*.highland
 !/samples/*.fdx

@@ -44,7 +44,7 @@ fn base_whitelist() -> &'static HashSet<String> {
     })
 }
 
-fn build_extra_whitelist(
+pub fn build_extra_whitelist(
     custom_words: &[String],
     extra_ignore: &[String],
     doc: Option<&Document>,
@@ -116,6 +116,8 @@ fn resolve_lang_tag(langs: &[String], requested: &str) -> Option<String> {
         "fr" | "fr-fr" => "fr-FR",
         "es" | "es-es" => "es-ES",
         "de" | "de-de" => "de-DE",
+        "pt" | "pt-pt" => "pt-PT",
+        "pt-br" => "pt-BR",
         _ => requested.trim(),
     };
     if let Some(exact) = langs
@@ -125,10 +127,12 @@ fn resolve_lang_tag(langs: &[String], requested: &str) -> Option<String> {
         return Some(exact.clone());
     }
     let prefix = req.split(['-', '_']).next().unwrap_or(req).to_lowercase();
-    if let Some(pref) = langs
-        .iter()
-        .find(|l| l.to_lowercase().starts_with(&prefix))
-    {
+    if let Some(pref) = langs.iter().find(|l| {
+        let lower = l.to_lowercase();
+        lower == prefix
+            || lower.starts_with(&format!("{}-", prefix))
+            || lower.starts_with(&format!("{}_", prefix))
+    }) {
         return Some(pref.clone());
     }
     langs.first().cloned()
@@ -228,8 +232,8 @@ mod platform_impl {
         if text.trim().is_empty() {
             return Vec::new();
         }
-        let utf16: Vec<u16> = text.encode_utf16().collect();
         let htext = HSTRING::from(text);
+        let utf16: &[u16] = &htext;
         let Ok(errors) = (unsafe { checker.Check(PCWSTR(htext.as_ptr())) }) else {
             return Vec::new();
         };
@@ -294,8 +298,7 @@ mod platform_impl {
         CheckText {
             text: String,
             lang: String,
-            custom_words: Vec<String>,
-            extra_ignore: Vec<String>,
+            extra_wl: Arc<HashSet<String>>,
             max_suggestions: usize,
             reply: mpsc::SyncSender<Vec<SpellIssue>>,
         },
@@ -357,16 +360,13 @@ mod platform_impl {
                             WorkerReq::CheckText {
                                 text,
                                 lang,
-                                custom_words,
-                                extra_ignore,
+                                extra_wl,
                                 max_suggestions,
                                 reply,
                             } => {
                                 let out = if let Some(checker) =
                                     get_checker(&factory, &langs, &mut checker_cache, &lang)
                                 {
-                                    let extra_wl =
-                                        build_extra_whitelist(&custom_words, &extra_ignore, None);
                                     check_with_checker(&checker, &text, &extra_wl, max_suggestions)
                                 } else {
                                     Vec::new()
@@ -446,8 +446,7 @@ mod platform_impl {
     pub fn check_text(
         text: &str,
         lang: &str,
-        custom_words: &[String],
-        extra_ignore: &[String],
+        extra_wl: Arc<HashSet<String>>,
         max_suggestions: usize,
     ) -> Vec<SpellIssue> {
         if text.trim().is_empty() {
@@ -458,8 +457,7 @@ mod platform_impl {
             .send(WorkerReq::CheckText {
                 text: text.to_string(),
                 lang: lang.to_string(),
-                custom_words: custom_words.to_vec(),
-                extra_ignore: extra_ignore.to_vec(),
+                extra_wl,
                 max_suggestions,
                 reply,
             })
@@ -610,21 +608,33 @@ mod platform_impl {
         unsafe { send(cls, sel) }
     }
 
+    fn macos_checker_lock() -> &'static std::sync::Mutex<()> {
+        static LOCK: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
+        LOCK.get_or_init(|| std::sync::Mutex::new(()))
+    }
+
     fn raw_macos_languages() -> Vec<String> {
-        type SendFn = unsafe extern "C" fn(ObjcId, ObjcSel) -> ObjcId;
-        let _pool = AutoreleasePool::new();
-        unsafe {
-            let checker = shared_spell_checker();
-            if checker.is_null() {
-                return Vec::new();
-            }
-            let sel = get_sel(c"availableLanguages");
-            let send = std::mem::transmute::<*const (), SendFn>(objc_msgSend as *const ());
-            let arr = send(checker, sel);
-            let mut langs = nsarray_to_strings(arr, 64);
-            sort_languages(&mut langs);
-            langs
-        }
+        static CACHED_LANGS: OnceLock<Vec<String>> = OnceLock::new();
+        CACHED_LANGS
+            .get_or_init(|| {
+                type SendFn = unsafe extern "C" fn(ObjcId, ObjcSel) -> ObjcId;
+                let _guard = macos_checker_lock().lock().ok();
+                let _pool = AutoreleasePool::new();
+                unsafe {
+                    let checker = shared_spell_checker();
+                    if checker.is_null() {
+                        return Vec::new();
+                    }
+                    let sel = get_sel(c"availableLanguages");
+                    let send =
+                        std::mem::transmute::<*const (), SendFn>(objc_msgSend as *const ());
+                    let arr = send(checker, sel);
+                    let mut langs = nsarray_to_strings(arr, 64);
+                    sort_languages(&mut langs);
+                    langs
+                }
+            })
+            .clone()
     }
 
     fn check_with_macos(
@@ -648,10 +658,11 @@ mod platform_impl {
         if text.trim().is_empty() {
             return Vec::new();
         }
-        let _pool = AutoreleasePool::new();
         let utf16: Vec<u16> = text.encode_utf16().collect();
         let available = raw_macos_languages();
         let chosen_lang = resolve_lang_tag(&available, lang);
+        let _guard = macos_checker_lock().lock().ok();
+        let _pool = AutoreleasePool::new();
 
         unsafe {
             let checker = shared_spell_checker();
@@ -688,7 +699,9 @@ mod platform_impl {
                     0,
                     &mut word_count,
                 );
-                if range.location == usize::MAX
+                // NSNotFound on 64-bit macOS is NSIntegerMax (isize::MAX as usize), not usize::MAX
+                if range.location == isize::MAX as usize
+                    || range.location == usize::MAX
                     || range.length == 0
                     || range.location < cursor
                     || range
@@ -743,11 +756,9 @@ mod platform_impl {
     pub fn check_text(
         text: &str,
         lang: &str,
-        custom_words: &[String],
-        extra_ignore: &[String],
+        extra_wl: Arc<HashSet<String>>,
         max_suggestions: usize,
     ) -> Vec<SpellIssue> {
-        let extra_wl = build_extra_whitelist(custom_words, extra_ignore, None);
         check_with_macos(text, lang, &extra_wl, max_suggestions)
     }
 
@@ -804,8 +815,9 @@ mod platform_impl {
         Aspell,
     }
 
-    fn detect_backend() -> Option<(BackendKind, Vec<String>)> {
-        static DETECTED: OnceLock<Option<(BackendKind, Vec<String>)>> = OnceLock::new();
+    fn detect_backend() -> Option<(BackendKind, Vec<String>, HashMap<String, String>)> {
+        static DETECTED: OnceLock<Option<(BackendKind, Vec<String>, HashMap<String, String>)>> =
+            OnceLock::new();
         DETECTED
             .get_or_init(|| {
                 if let Ok(out) = Command::new("hunspell").arg("-D").output() {
@@ -815,6 +827,7 @@ mod platform_impl {
                         String::from_utf8_lossy(&out.stderr)
                     );
                     let mut langs = Vec::new();
+                    let mut raw_map = HashMap::new();
                     let mut in_available = false;
                     for line in combined.lines() {
                         let trimmed = line.trim();
@@ -822,39 +835,55 @@ mod platform_impl {
                             in_available = true;
                             continue;
                         }
-                        if trimmed.starts_with("LOADED DICTIONARY") {
+                        if trimmed.starts_with("LOADED DICTIONARY")
+                            || trimmed.starts_with("Can't ")
+                            || trimmed.starts_with("error:")
+                        {
                             in_available = false;
                             continue;
                         }
-                        if in_available && !trimmed.is_empty() {
+                        if in_available && !trimmed.is_empty() && !trimmed.contains(' ') {
                             if let Some(stem) = std::path::Path::new(trimmed)
                                 .file_name()
                                 .and_then(|s| s.to_str())
                             {
-                                let tag = stem.replace('_', "-");
-                                if !tag.is_empty() && !langs.contains(&tag) {
-                                    langs.push(tag);
+                                if stem
+                                    .chars()
+                                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+                                {
+                                    let tag = stem.replace('_', "-");
+                                    if !tag.is_empty() && !langs.contains(&tag) {
+                                        langs.push(tag.clone());
+                                        raw_map.insert(tag, stem.to_string());
+                                    }
                                 }
                             }
                         }
                     }
-                    sort_languages(&mut langs);
-                    return Some((BackendKind::Hunspell, langs));
+                    if !langs.is_empty() {
+                        sort_languages(&mut langs);
+                        return Some((BackendKind::Hunspell, langs, raw_map));
+                    }
                 }
                 if let Ok(out) = Command::new("aspell").args(["dump", "dicts"]).output() {
                     if out.status.success() {
                         let mut langs = Vec::new();
+                        let mut raw_map = HashMap::new();
                         for line in String::from_utf8_lossy(&out.stdout).lines() {
-                            let tag = line.trim().replace('_', "-");
+                            let raw = line.trim();
+                            let tag = raw.replace('_', "-");
                             if !tag.is_empty()
                                 && (!tag.contains('-') || tag.len() == 5)
                                 && !langs.contains(&tag)
                             {
-                                langs.push(tag);
+                                langs.push(tag.clone());
+                                raw_map.insert(tag, raw.to_string());
                             }
                         }
-                        sort_languages(&mut langs);
-                        return Some((BackendKind::Aspell, langs));
+                        if !langs.is_empty() {
+                            sort_languages(&mut langs);
+                            return Some((BackendKind::Aspell, langs, raw_map));
+                        }
                     }
                 }
                 None
@@ -876,23 +905,24 @@ mod platform_impl {
     }
 
     impl PipeSession {
-        fn spawn(kind: BackendKind, lang: &str) -> Option<Self> {
-            let dict = lang.replace('-', "_");
-            if dict.is_empty()
-                || dict.len() > 32
-                || !dict.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        fn spawn(kind: BackendKind, raw_dict: &str) -> Option<Self> {
+            if raw_dict.is_empty()
+                || raw_dict.len() > 48
+                || !raw_dict
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
             {
                 return None;
             }
             let mut cmd = match kind {
                 BackendKind::Hunspell => {
                     let mut c = Command::new("hunspell");
-                    c.args(["-a", "-i", "UTF-8", "-d", &dict]);
+                    c.args(["-a", "-i", "UTF-8", "-d", raw_dict]);
                     c
                 }
                 BackendKind::Aspell => {
                     let mut c = Command::new("aspell");
-                    c.args(["-a", "--encoding=utf-8", "-l", &dict]);
+                    c.args(["-a", "--encoding=utf-8", "--dont-byte-offsets", "-l", raw_dict]);
                     c
                 }
             };
@@ -924,7 +954,7 @@ mod platform_impl {
             extra_wl: &HashSet<String>,
             max_suggestions: usize,
         ) -> Result<Vec<SpellIssue>, ()> {
-            let single_line = text.replace(['\r', '\n'], " ");
+            let single_line = text.replace(['\r', '\n', '\0'], " ");
             if writeln!(self.stdin, "^{}", single_line).is_err() || self.stdin.flush().is_err() {
                 return Err(());
             }
@@ -946,9 +976,22 @@ mod platform_impl {
                     if is_whitelisted_word(&word, extra_wl) {
                         continue;
                     }
-                    // Leading `^` adds 1 character to Ispell's reported offset
-                    let char_start = raw_offset.saturating_sub(1);
-                    let start = char_offset_to_utf16(&single_line, char_start);
+                    // Leading `^` adds 1 to Ispell's reported offset; verify whether backend reported char or byte offset
+                    let raw_idx = raw_offset.saturating_sub(1);
+                    let start = if single_line
+                        .char_indices()
+                        .nth(raw_idx)
+                        .map(|(b, _)| single_line[b..].starts_with(&word))
+                        .unwrap_or(false)
+                    {
+                        char_offset_to_utf16(&single_line, raw_idx)
+                    } else if single_line.is_char_boundary(raw_idx)
+                        && single_line[raw_idx..].starts_with(&word)
+                    {
+                        single_line[..raw_idx].encode_utf16().count()
+                    } else {
+                        char_offset_to_utf16(&single_line, raw_idx)
+                    };
                     let length = word.encode_utf16().count();
                     if length > 1 {
                         issues.push(SpellIssue {
@@ -968,8 +1011,7 @@ mod platform_impl {
         CheckText {
             text: String,
             lang: String,
-            custom_words: Vec<String>,
-            extra_ignore: Vec<String>,
+            extra_wl: Arc<HashSet<String>>,
             max_suggestions: usize,
             reply: mpsc::SyncSender<Vec<SpellIssue>>,
         },
@@ -990,7 +1032,7 @@ mod platform_impl {
                 .spawn(move || {
                     let mut sessions: HashMap<String, PipeSession> = HashMap::new();
                     while let Ok(req) = rx.recv() {
-                        let Some((kind, langs)) = detect_backend() else {
+                        let Some((kind, langs, raw_map)) = detect_backend() else {
                             match req {
                                 WorkerReq::CheckText { reply, .. } => {
                                     let _ = reply.send(Vec::new());
@@ -1005,18 +1047,19 @@ mod platform_impl {
                             WorkerReq::CheckText {
                                 text,
                                 lang,
-                                custom_words,
-                                extra_ignore,
+                                extra_wl,
                                 max_suggestions,
                                 reply,
                             } => {
                                 let chosen = resolve_lang_tag(&langs, &lang)
                                     .unwrap_or_else(|| "en-US".to_string());
-                                let extra_wl =
-                                    build_extra_whitelist(&custom_words, &extra_ignore, None);
+                                let raw_dict = raw_map
+                                    .get(&chosen)
+                                    .cloned()
+                                    .unwrap_or_else(|| chosen.replace('-', "_"));
                                 let mut out = Vec::new();
                                 if !sessions.contains_key(&chosen) {
-                                    if let Some(s) = PipeSession::spawn(kind, &chosen) {
+                                    if let Some(s) = PipeSession::spawn(kind, &raw_dict) {
                                         sessions.insert(chosen.clone(), s);
                                     }
                                 }
@@ -1038,11 +1081,15 @@ mod platform_impl {
                             } => {
                                 let chosen = resolve_lang_tag(&langs, &lang)
                                     .unwrap_or_else(|| "en-US".to_string());
+                                let raw_dict = raw_map
+                                    .get(&chosen)
+                                    .cloned()
+                                    .unwrap_or_else(|| chosen.replace('-', "_"));
                                 let extra_wl =
                                     build_extra_whitelist(&custom_words, &[], Some(&doc));
                                 let mut results = Vec::new();
                                 if !sessions.contains_key(&chosen) {
-                                    if let Some(s) = PipeSession::spawn(kind, &chosen) {
+                                    if let Some(s) = PipeSession::spawn(kind, &raw_dict) {
                                         sessions.insert(chosen.clone(), s);
                                     }
                                 }
@@ -1096,14 +1143,13 @@ mod platform_impl {
     }
 
     pub fn supported_languages() -> Vec<String> {
-        detect_backend().map(|(_, l)| l).unwrap_or_default()
+        detect_backend().map(|(_, l, _)| l).unwrap_or_default()
     }
 
     pub fn check_text(
         text: &str,
         lang: &str,
-        custom_words: &[String],
-        extra_ignore: &[String],
+        extra_wl: Arc<HashSet<String>>,
         max_suggestions: usize,
     ) -> Vec<SpellIssue> {
         if !is_available() || text.trim().is_empty() {
@@ -1114,8 +1160,7 @@ mod platform_impl {
             .send(WorkerReq::CheckText {
                 text: text.to_string(),
                 lang: lang.to_string(),
-                custom_words: custom_words.to_vec(),
-                extra_ignore: extra_ignore.to_vec(),
+                extra_wl,
                 max_suggestions,
                 reply,
             })

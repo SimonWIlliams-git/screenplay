@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Screenplay",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "identifier": "com.screenplay.app",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -28,6 +28,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "createUpdaterArtifacts": false,
     "fileAssociations": [
       {
         "ext": ["fdx"],
@@ -46,6 +47,18 @@
         "name": "Fountain Screenplay",
         "description": "Fountain Plain-Text Screenplay (.fountain)",
         "mimeType": "text/plain"
+      },
+      {
+        "ext": ["fadein", "osf"],
+        "name": "Fade In Screenplay",
+        "description": "Fade In / Open Screenplay Format (.fadein, .osf)",
+        "mimeType": "application/zip"
+      },
+      {
+        "ext": ["highland"],
+        "name": "Highland Screenplay",
+        "description": "Highland TextBundle Screenplay (.highland)",
+        "mimeType": "application/zip"
       }
     ],
     "icon": [
@@ -55,5 +68,16 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "windows": {
+        "installMode": "passive"
+      },
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDc4RERDNzU4MkY5RkU1MUMKUldRYzVaOHZXTWZkZUl1Mm9lMTNEbEFpcVM5RTA2M0lqbDFBUjRnSHR1U25lSjYrazRFczFBeVIK",
+      "endpoints": [
+        "https://github.com/SimonWIlliams-git/screenplay/releases/latest/download/latest.json"
+      ]
+    }
   }
 }

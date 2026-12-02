@@ -9,6 +9,7 @@ pub mod fountain;
 pub mod metrics;
 pub mod model;
 pub mod ops;
+pub mod osf_highland_import;
 pub mod paginator;
 pub mod pdf;
 pub(crate) mod pdf_crypto;
@@ -318,6 +319,7 @@ mod tests {
             sides_character: None,
             embed_unicode_font: false,
             revision_set_id: None,
+            color_revision_text: false,
         };
         let bytes = crate::pdf::export_pdf_with_options(&doc, &layout, &opts);
         assert!(bytes.starts_with(b"%PDF-1.4"));
@@ -1568,5 +1570,688 @@ ET\n",
         let cached_4 = paginate_with_cache(&doc, &mut cache);
         let fresh_4 = paginate(&doc);
         assert_eq!(format!("{:?}", cached_4), format!("{:?}", fresh_4));
+    }
+
+    #[test]
+    fn colored_revision_text_and_batch_watermarked_pdfs_work() {
+        let mut doc = Document::new_us_letter_screenplay();
+        doc.title_page.title = "NIGHT SHIFT".into();
+        doc.revisions.active = true;
+        doc.revisions.active_set_id = 2;
+        doc.revisions.show_page_colors = true;
+        doc.revisions.show_text_colors = true;
+        doc.blocks.clear();
+
+        let mut p_blue = Paragraph::new(ElementType::SceneHeading, "INT. STUDIO - NIGHT");
+        p_blue.revision_id = Some(1); // Blue Rev (#0055AA -> 0.000 0.333 0.667)
+        let mut p_pink = Paragraph::new(ElementType::Action, "A red warning lamp flickers.");
+        p_pink.revision_id = Some(2); // Pink Rev (#AA1155 -> 0.667 0.067 0.333)
+        let p_plain = Paragraph::new(ElementType::Action, "Unrevised line stays black.");
+        doc.blocks.push(ContentBlock::Paragraph(p_blue));
+        doc.blocks.push(ContentBlock::Paragraph(p_pink));
+        doc.blocks.push(ContentBlock::Paragraph(p_plain));
+
+        // 1. FDX round-trip preserves RevisionMode + ShowAllColors + ShowAllPages
+        let xml = serialize_fdx(&doc).expect("serialize fdx");
+        assert!(xml.contains("RevisionMode=\"Yes\""));
+        assert!(xml.contains("ShowAllColors=\"Yes\""));
+        let reparsed = parse_fdx(&xml).expect("reparse fdx");
+        assert!(reparsed.revisions.active);
+        assert_eq!(reparsed.revisions.active_set_id, 2);
+        assert!(reparsed.revisions.show_text_colors);
+
+        // 2. Colored revision text in PDF emits exact RGB ink operators and resets to black
+        let layout = paginate(&doc);
+        let colored_pdf = export_pdf_with_options(
+            &doc,
+            &layout,
+            &PdfExportOptions {
+                include_title_page: false,
+                color_revision_text: true,
+                ..PdfExportOptions::default()
+            },
+        );
+        let colored_streams = decompress_all_pdf_streams_for_test(&colored_pdf);
+        assert!(
+            colored_streams.contains("0.000 0.333 0.667 rg 0.000 0.333 0.667 RG"),
+            "expected Blue Rev ink RGB in PDF stream"
+        );
+        assert!(
+            colored_streams.contains("0.667 0.067 0.333 rg 0.667 0.067 0.333 RG"),
+            "expected Pink Rev ink RGB in PDF stream"
+        );
+        assert!(colored_streams.contains("0 0 0 rg 0 0 0 RG"));
+
+        // When disabled, revision ink RGB operators must NOT appear
+        let bw_pdf = export_pdf_with_options(
+            &doc,
+            &layout,
+            &PdfExportOptions {
+                include_title_page: false,
+                color_revision_text: false,
+                ..PdfExportOptions::default()
+            },
+        );
+        let bw_streams = decompress_all_pdf_streams_for_test(&bw_pdf);
+        assert!(!bw_streams.contains("0.000 0.333 0.667 rg"));
+        assert!(!bw_streams.contains("0.667 0.067 0.333 rg"));
+
+        // 3. Filename sanitization & watermark formatting safety
+        assert_eq!(sanitize_pdf_filename_stem("../../evil:name*?.pdf"), "evil name .pdf");
+        assert_eq!(sanitize_pdf_filename_stem("CON"), "CON_copy");
+        assert_eq!(
+            format_batch_watermark("CONFIDENTIAL - {NAME}", "Alice", Some("2026-12-01")),
+            "CONFIDENTIAL - Alice (2026-12-01)"
+        );
+
+        // 4. Batch Anti-Leak PDF export generates deduplicated individualized PDFs
+        let recipients = vec![
+            "Alice Director".to_string(),
+            "Alice Director".to_string(),
+            "Bob Producer".to_string(),
+            "   ".to_string(),
+        ];
+        let batch = build_batch_watermarked_pdfs(
+            &doc,
+            &layout,
+            &recipients,
+            "CONFIDENTIAL - {NAME}",
+            Some("2026-12-01"),
+            &PdfExportOptions {
+                include_title_page: false,
+                color_revision_text: true,
+                ..PdfExportOptions::default()
+            },
+        );
+        assert_eq!(batch.len(), 3);
+        assert_eq!(batch[0].0, "NIGHT SHIFT - Alice Director.pdf");
+        assert_eq!(batch[1].0, "NIGHT SHIFT - Alice Director (2).pdf");
+        assert_eq!(batch[2].0, "NIGHT SHIFT - Bob Producer.pdf");
+
+        let alice_streams = decompress_all_pdf_streams_for_test(&batch[0].1);
+        let bob_streams = decompress_all_pdf_streams_for_test(&batch[2].1);
+        assert!(alice_streams.contains(r"CONFIDENTIAL - ALICE DIRECTOR \(2026-12-01\)"));
+        assert!(!alice_streams.contains("BOB PRODUCER"));
+        assert!(bob_streams.contains(r"CONFIDENTIAL - BOB PRODUCER \(2026-12-01\)"));
+        assert!(!bob_streams.contains("ALICE DIRECTOR"));
+    }
+
+    #[test]
+    fn custom_format_preset_roundtrips_and_applies_in_place() {
+        let mut src = Document::new_us_letter_screenplay();
+        src.page_layout = PageLayout::a4_european();
+        src.page_layout.show_scene_numbers = true;
+        src.mores_and_continueds.dialogue_bottom_text = "(CONTINUA)".into();
+        src.mores_and_continueds.dialogue_top_text = "(SEGUE)".into();
+        src.header_and_footer.header_left_text = "BOZZA A4".into();
+        src.revisions.show_text_colors = false;
+        if let Some(sh) = src
+            .element_settings
+            .iter_mut()
+            .find(|s| s.element_type == ElementType::SceneHeading)
+        {
+            sh.style.bold = true;
+        }
+
+        let preset = src.extract_custom_preset("custom:eu-a4".into(), "Cinema Europeo A4".into());
+        assert_eq!(preset.name, "Cinema Europeo A4");
+
+        // 1. Fresh document from custom preset starts directly in A4 + Italian continueds
+        let fresh = Document::new_from_custom_preset(&preset);
+        assert_eq!(fresh.page_layout.preset, PaperSizePreset::A4);
+        assert!(fresh.page_layout.show_scene_numbers);
+        assert_eq!(fresh.mores_and_continueds.dialogue_bottom_text, "(CONTINUA)");
+        assert_eq!(fresh.header_and_footer.header_left_text, "BOZZA A4");
+        assert!(!fresh.revisions.show_text_colors);
+
+        // 2. Apply in-place preserves all existing script content while switching layout to A4
+        let mut existing = Document::new_us_letter_screenplay();
+        existing.blocks.clear();
+        existing.blocks.push(ContentBlock::Paragraph(Paragraph::new(
+            ElementType::SceneHeading,
+            "INT. PIAZZA - GIORNO",
+        )));
+        existing.apply_custom_preset(&preset);
+        assert_eq!(existing.page_layout.preset, PaperSizePreset::A4);
+        assert_eq!(existing.blocks.len(), 1);
+        assert_eq!(
+            match &existing.blocks[0] {
+                ContentBlock::Paragraph(p) => p.plain_text(),
+                _ => String::new(),
+            },
+            "INT. PIAZZA - GIORNO"
+        );
+    }
+
+    fn build_minimal_zip_for_test(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        use flate2::write::DeflateEncoder;
+        use flate2::Compression;
+        use std::io::Write;
+
+        let mut out = Vec::new();
+        let mut central = Vec::new();
+
+        for (name, data) in entries {
+            let local_off = out.len() as u32;
+            let mut enc = DeflateEncoder::new(Vec::new(), Compression::default());
+            enc.write_all(data).expect("deflate zip entry");
+            let comp = enc.finish().expect("finish deflate");
+            let name_bytes = name.as_bytes();
+
+            // Local file header
+            out.extend_from_slice(b"PK\x03\x04");
+            out.extend_from_slice(&20u16.to_le_bytes()); // version
+            out.extend_from_slice(&0u16.to_le_bytes()); // flags
+            out.extend_from_slice(&8u16.to_le_bytes()); // deflate
+            out.extend_from_slice(&0u32.to_le_bytes()); // mod time/date
+            out.extend_from_slice(&0u32.to_le_bytes()); // crc32 (unused by reader)
+            out.extend_from_slice(&(comp.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes()); // extra len
+            out.extend_from_slice(name_bytes);
+            out.extend_from_slice(&comp);
+
+            // Central directory header
+            central.extend_from_slice(b"PK\x01\x02");
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&8u16.to_le_bytes());
+            central.extend_from_slice(&0u32.to_le_bytes());
+            central.extend_from_slice(&0u32.to_le_bytes());
+            central.extend_from_slice(&(comp.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes()); // extra
+            central.extend_from_slice(&0u16.to_le_bytes()); // comment
+            central.extend_from_slice(&0u16.to_le_bytes()); // disk
+            central.extend_from_slice(&0u16.to_le_bytes()); // internal attr
+            central.extend_from_slice(&0u32.to_le_bytes()); // external attr
+            central.extend_from_slice(&local_off.to_le_bytes());
+            central.extend_from_slice(name_bytes);
+        }
+
+        let cd_offset = out.len() as u32;
+        let cd_size = central.len() as u32;
+        out.extend_from_slice(&central);
+
+        // End of Central Directory
+        out.extend_from_slice(b"PK\x05\x06");
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn fadein_and_highland_importers_parse_full_screenplay_features() {
+        // 1. Fade In (.fadein ZIP containing document.xml in OSF format)
+        let osf_xml = r##"<?xml version="1.0" encoding="UTF-8"?>
+<document type="Open Screenplay Format document" version="40">
+  <settings>
+    <page size="A4" width="827" height="1169"/>
+  </settings>
+  <titlepage>
+    <para><style basestyle="Title"/><text>MIDNIGHT EXPRESS</text></para>
+    <para><style basestyle="Credit"/><text>Written by</text></para>
+    <para><style basestyle="Author"/><text>Elena Rossi</text></para>
+  </titlepage>
+  <paragraphs>
+    <para scenenumber="1A" revision="1">
+      <style basestyle="Scene Heading"/>
+      <text>INT. TRAIN COMPARTMENT - NIGHT</text>
+    </para>
+    <para>
+      <style basestyle="Action"/>
+      <text>Rain lashes the glass. </text>
+      <text bold="1" italic="1">A briefcase</text>
+      <text> slides across the floor.</text>
+      <note author="Director" color="#10B981">Use low-angle lens here.</note>
+    </para>
+    <para><style basestyle="Character"/><text>MARCO</text></para>
+    <para><style basestyle="Dialogue"/><text>Don't touch it!</text></para>
+    <para dual="1"><style basestyle="Character"/><text>SARA</text></para>
+    <para dual="1"><style basestyle="Dialogue"/><text>Too late!</text></para>
+    <para omitted="1"><style basestyle="Scene Heading"/><text>EXT. STATION - DAY</text></para>
+  </paragraphs>
+</document>"##;
+
+        let fadein_zip = build_minimal_zip_for_test(&[("document.xml", osf_xml.as_bytes())]);
+        let fdoc = crate::osf_highland_import::import_fadein(&fadein_zip).expect("import .fadein");
+        assert_eq!(fdoc.page_layout.preset, PaperSizePreset::A4);
+        assert_eq!(fdoc.title_page.title, "MIDNIGHT EXPRESS");
+        assert_eq!(fdoc.title_page.author, "Elena Rossi");
+        assert!(matches!(
+            &fdoc.blocks[0],
+            ContentBlock::Paragraph(p)
+                if p.element_type == ElementType::SceneHeading
+                    && p.scene_properties.as_ref().and_then(|sp| sp.number.as_deref()) == Some("1A")
+                    && p.revision_id == Some(1)
+        ));
+        assert!(matches!(
+            &fdoc.blocks[1],
+            ContentBlock::Paragraph(p)
+                if p.notes.len() == 1
+                    && p.notes[0].text.contains("low-angle")
+                    && p.runs.iter().any(|r| r.style.bold && r.style.italic && r.text == "A briefcase")
+        ));
+        assert!(matches!(
+            &fdoc.blocks[2],
+            ContentBlock::DualDialogue(dd)
+                if dd.left.len() == 2 && dd.right.len() == 2
+        ));
+        assert!(matches!(
+            &fdoc.blocks[3],
+            ContentBlock::Paragraph(p) if p.scene_properties.as_ref().map(|sp| sp.omitted).unwrap_or(false)
+        ));
+
+        // Raw .osf XML also imports directly
+        let osf_direct = crate::osf_highland_import::import_fadein(osf_xml.as_bytes())
+            .expect("import raw .osf");
+        assert_eq!(osf_direct.blocks.len(), fdoc.blocks.len());
+
+        // 2. Highland (.highland ZIP TextBundle with __MACOSX junk, info.json A4, text.md Fountain)
+        let highland_text = concat!(
+            "Title:\n",
+            "    _**SOLAR DRIFT**_\n",
+            "Author:\n",
+            "    Alex Rivera\n",
+            "\n",
+            "# ACT ONE\n",
+            "= Opening sequence synopsis\n",
+            "/* Boneyard draft note that must not appear in script */\n",
+            "INT. COCKPIT - NIGHT #12A#\n",
+            "\n",
+            "Warning lights flash **crimson** while *static* fills the cabin. [[Add alarm SFX]]\n",
+            "\n",
+            "PILOT\n",
+            "Hold the thruster!\n",
+            "\n",
+            "COPILOT ^\n",
+            "Already on it!\n"
+        );
+        let highland_zip = build_minimal_zip_for_test(&[
+            ("__MACOSX/Script.textbundle/._text.md", b"junk"),
+            ("Script.textbundle/info.json", br#"{"paperSize":"A4","version":2}"#),
+            ("Script.textbundle/text.md", highland_text.as_bytes()),
+        ]);
+
+        let hdoc =
+            crate::osf_highland_import::import_highland(&highland_zip).expect("import .highland");
+        assert_eq!(hdoc.page_layout.preset, PaperSizePreset::A4);
+        assert_eq!(hdoc.title_page.title, "SOLAR DRIFT");
+        assert_eq!(hdoc.title_page.author, "Alex Rivera");
+        assert!(matches!(
+            &hdoc.blocks[0],
+            ContentBlock::Paragraph(p)
+                if p.element_type == ElementType::SceneHeading
+                    && p.plain_text() == "INT. COCKPIT - NIGHT"
+                    && p.scene_properties.as_ref().and_then(|sp| sp.number.as_deref()) == Some("12A")
+        ));
+        assert!(matches!(
+            &hdoc.blocks[1],
+            ContentBlock::Paragraph(p)
+                if p.notes.len() == 1
+                    && p.notes[0].text == "Add alarm SFX"
+                    && p.runs.iter().any(|r| r.style.bold && r.text == "crimson")
+                    && p.runs.iter().any(|r| r.style.italic && r.text == "static")
+        ));
+        assert!(matches!(
+            &hdoc.blocks[2],
+            ContentBlock::DualDialogue(dd)
+                if dd.left.len() == 2 && dd.right.len() == 2
+        ));
+        // Ensure boneyard & synopsis were excluded
+        let all_text: String = hdoc
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                ContentBlock::Paragraph(p) => Some(p.plain_text()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(!all_text.contains("Boneyard"));
+        assert!(!all_text.contains("Opening sequence synopsis"));
+    }
+
+    #[test]
+    fn audit_regression_tests_cover_critical_fixes() {
+        // 1. FDX ScriptNote round-trip (including multi-paragraph ScriptNote & RevisionID="0")
+        let mut doc = Document::new_us_letter_screenplay();
+        doc.blocks.clear();
+        let mut p1 = Paragraph::new(ElementType::Action, "A tense silence fills the room.");
+        p1.runs[0].style.bold = true; // serializes with RevisionID="0"
+        p1.notes.push(ScriptNote {
+            id: "n1".into(),
+            author: "Director".into(),
+            text: "Hold camera 3 seconds.".into(),
+            color: "#FFE680".into(),
+        });
+        doc.blocks.push(ContentBlock::Paragraph(p1));
+        let xml = serialize_fdx(&doc).expect("serialize FDX with ScriptNote");
+        let parsed = parse_fdx(&xml).expect("parse FDX with ScriptNote");
+        assert_eq!(parsed.blocks.len(), 1, "ScriptNote must not leak orphan paragraphs");
+        if let ContentBlock::Paragraph(rp) = &parsed.blocks[0] {
+            assert_eq!(rp.plain_text(), "A tense silence fills the room.");
+            assert_eq!(rp.notes.len(), 1, "ScriptNote must survive FDX round-trip");
+            assert_eq!(rp.notes[0].text, "Hold camera 3 seconds.");
+            assert_eq!(rp.revision_id, None, "RevisionID=0 must not mark unrevised paragraph");
+            assert!(
+                rp.runs.iter().all(|r| r.revision_id.is_none()),
+                "RevisionID=0 must not mark unrevised styled runs"
+            );
+        } else {
+            panic!("expected paragraph");
+        }
+        let layout_unrev = paginate(&parsed);
+        assert!(
+            !layout_unrev.pages[0].has_revisions,
+            "Unrevised styled FDX paragraph must not mark page revised"
+        );
+
+        // 2. Paginator must never infinite-loop when scene_breaks_top == true and a 54-line no-sentence Dialogue exists
+        let mut long_doc = Document::new_us_letter_screenplay();
+        long_doc.mores_and_continueds.scene_breaks_top = true;
+        long_doc.mores_and_continueds.scene_breaks_bottom = true;
+        long_doc.blocks.clear();
+        long_doc
+            .blocks
+            .push(ContentBlock::Paragraph(Paragraph::new(
+                ElementType::SceneHeading,
+                "INT. HALLWAY - NIGHT",
+            )));
+        long_doc
+            .blocks
+            .push(ContentBlock::Paragraph(Paragraph::new(
+                ElementType::Character,
+                "MONOLOGUER",
+            )));
+        // 54 lines of Dialogue with zero sentence punctuation
+        let no_sentence_dialogue = (0..380).map(|_| "word").collect::<Vec<_>>().join(" ");
+        long_doc
+            .blocks
+            .push(ContentBlock::Paragraph(Paragraph::new(
+                ElementType::Dialogue,
+                no_sentence_dialogue,
+            )));
+        let long_layout = paginate(&long_doc);
+        assert!(
+            long_layout.total_pages >= 2 && long_layout.total_pages <= 10,
+            "54-line dialogue with scene_breaks_top must terminate cleanly (got {} pages)",
+            long_layout.total_pages
+        );
+
+        // 3. Regular Courier PDF export -> PDF import must NOT mark paragraphs italic!
+        let mut plain_doc = Document::new_us_letter_screenplay();
+        plain_doc.blocks.clear();
+        plain_doc
+            .blocks
+            .push(ContentBlock::Paragraph(Paragraph::new(
+                ElementType::SceneHeading,
+                "INT. STUDIO - DAY",
+            )));
+        plain_doc
+            .blocks
+            .push(ContentBlock::Paragraph(Paragraph::new(
+                ElementType::Action,
+                "Regular upright action line in Courier.",
+            )));
+        let pdf_bytes = export_pdf(&plain_doc);
+        let imported_pdf = crate::pdf_import::import_pdf(&pdf_bytes).expect("import plain Courier PDF");
+        for blk in &imported_pdf.blocks {
+            if let ContentBlock::Paragraph(p) = blk {
+                assert!(
+                    p.runs.iter().all(|r| !r.style.italic),
+                    "Regular Courier PDF must not falsely mark runs italic: {:?}",
+                    p.runs
+                );
+            }
+        }
+
+        // 4. Fountain export -> import keeps Action after Dialogue separated & preserves multiline contact
+        let mut f_doc = Document::new_us_letter_screenplay();
+        f_doc.title_page.enabled = true;
+        f_doc.title_page.title = "TEST SCRIPT".into();
+        f_doc.title_page.contact = "Agency Name\n123 Sunset Blvd".into();
+        f_doc.blocks.clear();
+        f_doc.blocks.push(ContentBlock::Paragraph(Paragraph::new(
+            ElementType::SceneHeading,
+            "INT. ROOM - DAY",
+        )));
+        f_doc.blocks.push(ContentBlock::Paragraph(Paragraph::new(
+            ElementType::Character,
+            "AL",
+        )));
+        f_doc.blocks.push(ContentBlock::Paragraph(Paragraph::new(
+            ElementType::Dialogue,
+            "Hello there.",
+        )));
+        f_doc.blocks.push(ContentBlock::Paragraph(Paragraph::new(
+            ElementType::Action,
+            "Al walks across the hallway.",
+        )));
+        let f_txt = export_fountain(&f_doc);
+        let f_rt = import_fountain(&f_txt);
+        assert!(f_rt.title_page.contact.contains("123 Sunset Blvd"));
+        assert!(
+            matches!(
+                f_rt.blocks.last(),
+                Some(ContentBlock::Paragraph(p)) if p.element_type == ElementType::Action
+            ),
+            "Action after Dialogue must stay Action after Fountain round-trip"
+        );
+
+        // 5. rename_character respects word boundaries ("AL" -> "ALBERT" must NOT corrupt "walks")
+        let mut rn_doc = f_doc.clone();
+        let renamed = crate::ops::rename_character(&mut rn_doc, "AL", "ALBERT", true);
+        assert!(renamed >= 2);
+        if let ContentBlock::Paragraph(ap) = &rn_doc.blocks[3] {
+            assert!(
+                ap.plain_text().contains("ALBERT walks"),
+                "Expected 'ALBERT walks', got: {}",
+                ap.plain_text()
+            );
+        }
+
+        // 6. LockedPages round-trips and unlock_pages clears it from serialized FDX
+        let mut lp_doc = f_doc.clone();
+        lock_pages(&mut lp_doc);
+        let locked_xml = serialize_fdx(&lp_doc).expect("serialize locked FDX");
+        assert!(locked_xml.contains("<LockedPages"));
+        unlock_pages(&mut lp_doc);
+        let unlocked_xml = serialize_fdx(&lp_doc).expect("serialize unlocked FDX");
+        assert!(!unlocked_xml.contains("<LockedPages"));
+
+        // 7. toggle_run_style_utf16 preserves font/size/color
+        let styled_runs = vec![TextRun {
+            text: "Hello world".into(),
+            style: TextStyle::default(),
+            font: Some("Courier Prime".into()),
+            size: Some(12.0),
+            color: Some("#112233".into()),
+            revision_id: None,
+        }];
+        let toggled = crate::ops::toggle_run_style_utf16(&styled_runs, "bold", 0, 5, None);
+        assert_eq!(toggled[0].font.as_deref(), Some("Courier Prime"));
+        assert_eq!(toggled[0].size, Some(12.0));
+        assert_eq!(toggled[0].color.as_deref(), Some("#112233"));
+    }
+
+    #[test]
+    fn optimization_block_a_tail_convergence_locked_scenes_and_shared_batch_pdf() {
+        // 1. Build a multi-page script (12 scenes, ~8+ pages)
+        let mut doc = Document::new_us_letter_screenplay();
+        doc.title_page.title = "TAIL CONVERGENCE TEST".into();
+        doc.blocks.clear();
+        for s in 1..=12 {
+            doc.blocks.push(ContentBlock::Paragraph(Paragraph::new(
+                ElementType::SceneHeading,
+                format!("INT. LOCATION {} - NIGHT", s),
+            )));
+            for a in 0..8 {
+                doc.blocks.push(ContentBlock::Paragraph(Paragraph::new(
+                    ElementType::Action,
+                    format!(
+                        "Scene {} action beat {}: Detective Elena scans the dimly lit corridor with deliberate focus.",
+                        s, a
+                    ),
+                )));
+            }
+            doc.blocks.push(ContentBlock::Paragraph(Paragraph::new(
+                ElementType::Character,
+                "ELENA",
+            )));
+            doc.blocks.push(ContentBlock::Paragraph(Paragraph::new(
+                ElementType::Dialogue,
+                format!("We check sector {} before dawn.", s),
+            )));
+        }
+
+        let mut cache = PaginationWrapCache::new();
+        let initial = paginate_with_cache(&doc, &mut cache);
+        assert!(initial.pages.len() >= 6, "Expected multi-page layout");
+
+        // O(1) unchanged fast path must be bit-for-bit identical and share Arc<LayoutPage>
+        let same_again = paginate_with_cache(&doc, &mut cache);
+        assert_eq!(initial, same_again);
+        assert!(std::sync::Arc::ptr_eq(&initial.pages[0], &same_again.pages[0]));
+
+        // Edit page 1 WITHOUT changing line count -> tail convergence must splice later pages
+        // AND remain bit-for-bit identical to a cold `paginate(&doc)`!
+        if let ContentBlock::Paragraph(p) = &mut doc.blocks[1] {
+            p.runs[0].text = "Scene 1 action beat 0: Detective Elena scans the warmly lit corridor with deliberate focus.".into();
+        }
+        let inc_edit1 = paginate_with_cache(&doc, &mut cache);
+        let cold_edit1 = paginate(&doc);
+        assert_eq!(
+            inc_edit1, cold_edit1,
+            "Tail-converged incremental layout after page-1 edit must equal cold paginate()"
+        );
+        // Unchanged tail pages should reuse the exact Arc<LayoutPage> pointer!
+        let last_idx = inc_edit1.pages.len() - 1;
+        assert!(
+            std::sync::Arc::ptr_eq(&initial.pages[last_idx], &inc_edit1.pages[last_idx]),
+            "Tail page Arc should be shared across page-1 same-line-count edit"
+        );
+        let delta = diff_layout(Some(&initial), &inc_edit1);
+        assert_eq!(delta.changed_pages.len(), 1, "Only page 1 should appear in LayoutDelta");
+
+        // 2. scenes_locked == true with checkpoints & A-scene insertion
+        let mut snum = 0usize;
+        for blk in &mut doc.blocks {
+            if let ContentBlock::Paragraph(p) = blk {
+                if p.element_type == ElementType::SceneHeading {
+                    snum += 1;
+                    p.scene_properties = Some(SceneProperties {
+                        number: Some(snum.to_string()),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+        doc.locked_pages.scenes_locked = true;
+        let locked_initial = paginate_with_cache(&doc, &mut cache);
+        assert_eq!(locked_initial, paginate(&doc));
+
+        // Insert a brand-new unlocked scene between scene 1 and scene 2 -> becomes "1A"
+        doc.blocks.insert(
+            11,
+            ContentBlock::Paragraph(Paragraph::new(
+                ElementType::SceneHeading,
+                "EXT. ALLEYWAY - CONTINUOUS",
+            )),
+        );
+        let locked_after_insert = paginate_with_cache(&doc, &mut cache);
+        let locked_cold = paginate(&doc);
+        assert_eq!(
+            locked_after_insert, locked_cold,
+            "Locked-scenes incremental pagination must equal cold paginate()"
+        );
+        assert_eq!(locked_after_insert.scenes[1].number, "1A");
+
+        // Now edit inside scene 1 again with scenes_locked == true (exercises tail convergence with locked scenes!)
+        if let ContentBlock::Paragraph(p) = &mut doc.blocks[1] {
+            p.runs[0].text = "Scene 1 action beat 0: Detective Elena scans the bright corridor with deliberate focus.".into();
+        }
+        assert_eq!(paginate_with_cache(&doc, &mut cache), paginate(&doc));
+
+        // 3. Shared-stream batch watermarked PDF streaming API
+        let mut streamed_names: Vec<String> = Vec::new();
+        let mut streamed_pdfs: Vec<Vec<u8>> = Vec::new();
+        let recipients = vec!["Alice Producer".to_string(), "Bob Director".to_string()];
+        let count = crate::pdf::export_batch_watermarked_pdfs_with::<std::convert::Infallible, _>(
+            &doc,
+            &locked_after_insert,
+            &recipients,
+            "CONFIDENTIAL - {NAME}",
+            Some("2026-12-02"),
+            &PdfExportOptions {
+                include_title_page: true,
+                ..Default::default()
+            },
+            |name, bytes| {
+                streamed_names.push(name);
+                streamed_pdfs.push(bytes);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(streamed_names[0], "TAIL CONVERGENCE TEST - Alice Producer.pdf");
+        assert_eq!(streamed_names[1], "TAIL CONVERGENCE TEST - Bob Director.pdf");
+
+        let s0 = decompress_all_pdf_streams_for_test(&streamed_pdfs[0]);
+        let s1 = decompress_all_pdf_streams_for_test(&streamed_pdfs[1]);
+        assert!(s0.contains("CONFIDENTIAL - ALICE PRODUCER"));
+        assert!(!s0.contains("BOB DIRECTOR"));
+        assert!(s1.contains("CONFIDENTIAL - BOB DIRECTOR"));
+        assert!(!s1.contains("ALICE PRODUCER"));
+        assert!(s0.contains("INT. LOCATION 1 - NIGHT"));
+        assert!(s1.contains("INT. LOCATION 1 - NIGHT"));
+
+        // Verify pdf_parser reads /Contents [...] array pages cleanly
+        let parsed = crate::pdf_parser::extract_universal_pdf_pages_checked(&streamed_pdfs[0])
+            .expect("parse batch PDF");
+        assert!(parsed.len() >= 6);
+    }
+
+    fn decompress_all_pdf_streams_for_test(pdf_bytes: &[u8]) -> String {
+        use flate2::read::ZlibDecoder;
+        use std::io::Read;
+        let mut out = String::new();
+        let mut pos = 0usize;
+        while let Some(rel) = pdf_bytes[pos..]
+            .windows(6)
+            .position(|w| w == b"stream")
+        {
+            let mut start = pos + rel + 6;
+            if pdf_bytes.get(start) == Some(&b'\r') && pdf_bytes.get(start + 1) == Some(&b'\n') {
+                start += 2;
+            } else if matches!(pdf_bytes.get(start), Some(b'\n' | b'\r')) {
+                start += 1;
+            }
+            if let Some(end_rel) = pdf_bytes[start..]
+                .windows(9)
+                .position(|w| w == b"endstream")
+            {
+                let raw = &pdf_bytes[start..start + end_rel];
+                let mut dec = ZlibDecoder::new(raw);
+                let mut buf = Vec::new();
+                if dec.read_to_end(&mut buf).is_ok() {
+                    out.push_str(&String::from_utf8_lossy(&buf));
+                    out.push('\n');
+                }
+                pos = start + end_rel + 9;
+            } else {
+                break;
+            }
+        }
+        out
     }
 }

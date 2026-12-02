@@ -1,5 +1,6 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { Minimize2, Search, X } from "lucide-react";
 import { Navigator } from "./components/Navigator";
@@ -10,7 +11,11 @@ import { SplitViewPane } from "./components/SplitViewPane";
 import { RightToolRail } from "./components/RightToolRail";
 import { StatusBar } from "./components/StatusBar";
 import { TabBar, TabBarItem } from "./components/TabBar";
-import type { PaletteCommand } from "./components/modals/UtilityModals";
+import type {
+  AppUpdateInfo,
+  PaletteCommand,
+  UpdateProgressEvent,
+} from "./components/modals/UtilityModals";
 import {
   applyLayoutDelta,
   countDocWords,
@@ -76,6 +81,9 @@ const SpellcheckModal = lazy(() =>
 const UnsavedChangesModal = lazy(() =>
   import("./components/modals/UtilityModals").then((m) => ({ default: m.UnsavedChangesModal }))
 );
+const UpdateModal = lazy(() =>
+  import("./components/modals/UtilityModals").then((m) => ({ default: m.UpdateModal }))
+);
 import {
   applyTextEditPreservingStyles,
   concatRuns,
@@ -84,6 +92,8 @@ import {
 } from "./richRuns";
 import {
   BackupEntry,
+  BatchPdfExportRequest,
+  BatchPdfExportResult,
   BeatBoardTemplate,
   BeatCard,
   BeatConnection,
@@ -94,6 +104,7 @@ import {
   DocumentBundle,
   DocumentModel,
   ElementType,
+  HistoryState,
   LayoutDelta,
   LayoutDocument,
   OutlineGroup,
@@ -106,11 +117,37 @@ import {
   ScriptDiffReport,
   ScriptNote,
   ScriptTag,
+  SpliceDeltaResult,
   TextRun,
+  UI_LANGUAGES,
+  UndoRedoDeltaResult,
+  UserSettings,
   blockIdAt,
   paragraphPlainText,
 } from "./types";
 import { t } from "./i18n";
+
+function countBlockWords(blk: ContentBlock): number {
+  if (blk.kind === "Paragraph") {
+    return countTextWords(paragraphPlainText(blk.data));
+  }
+  let total = 0;
+  for (const p of blk.data.left) total += countTextWords(paragraphPlainText(p));
+  for (const p of blk.data.right) total += countTextWords(paragraphPlainText(p));
+  return total;
+}
+
+function resolveImportCommand(filePath: string): string {
+  const lower = filePath.toLowerCase();
+  if (lower.endsWith(".pdf")) return "import_pdf_file";
+  if (lower.endsWith(".fdr") || lower.endsWith(".fdt")) return "import_fdr_file";
+  if (lower.endsWith(".fadein") || lower.endsWith(".osf")) return "import_fadein_file";
+  if (lower.endsWith(".highland")) return "import_highland_file";
+  if (lower.endsWith(".fountain")) return "import_fountain_file";
+  if (lower.endsWith(".docx")) return "import_docx_file";
+  if (lower.endsWith(".rtf")) return "import_rtf_file";
+  return "open_fdx";
+}
 
 export const App: React.FC = () => {
   const [tabs, setTabs] = useState<ScriptTab[]>([]);
@@ -143,18 +180,28 @@ export const App: React.FC = () => {
     setSpellcheckLanguage,
     customDictionary,
     setCustomDictionary,
+    defaultTemplateId,
+    setDefaultTemplateId,
+    customPresets,
+    setCustomPresets,
+    showNavigator,
+    setShowNavigator,
+    showTagHighlights,
+    setShowTagHighlights,
+    inspectorTab,
+    setInspectorTab,
+    defaultEmbedUnicodePdf,
+    setDefaultEmbedUnicodePdf,
+    defaultBatchWatermarkTemplate,
+    setDefaultBatchWatermarkTemplate,
   } = useUserSettings();
 
   // Professional Studio UX states
-  const [showNavigator, setShowNavigator] = useState(true);
   const [openMenu, setOpenMenu] = useState<"file" | "edit" | "format" | "production" | null>(null);
   const [viewMode, setViewMode] = useState<"script" | "cards" | "beats">("script");
   const [splitMode, setSplitMode] = useState<"none" | "script" | "beats" | "cards">("none");
   const [splitPageFilter, setSplitPageFilter] = useState<string>("");
   const [focusMode, setFocusMode] = useState(false);
-  const [inspectorTab, setInspectorTab] = useState<
-    "notes" | "tuner" | "highlight" | "breakdown" | null
-  >(null);
   const [prefillTagText, setPrefillTagText] = useState("");
   const paginationSeqRef = useRef(0);
 
@@ -189,9 +236,9 @@ export const App: React.FC = () => {
     report: ScriptDiffReport;
     baselinePath: string;
   } | null>(null);
-  const [showTagHighlights, setShowTagHighlights] = useState(true);
   const [pendingUnsavedAction, setPendingUnsavedAction] = useState<{
     label: string;
+    isAppClose?: boolean;
     run: () => void | Promise<void>;
   } | null>(null);
   const [showSmartTypeModal, setShowSmartTypeModal] = useState(false);
@@ -202,6 +249,12 @@ export const App: React.FC = () => {
   const [showBackupsModal, setShowBackupsModal] = useState(false);
   const [recentFiles, setRecentFiles] = useState<string[]>([]);
   const [backups, setBackups] = useState<BackupEntry[]>([]);
+  const [showUpdateModal, setShowUpdateModal] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
 
   const [scrollToPageSignal, setScrollToPageSignal] = useState<{
     pageLabel: string;
@@ -213,19 +266,62 @@ export const App: React.FC = () => {
     nonce: number;
   } | null>(null);
 
-  const applyBundle = useCallback((bundle: DocumentBundle) => {
-    paginationSeqRef.current += 1;
-    setDoc(bundle.document);
-    setLayout(bundle.layout);
-    const totalW = countDocWords(bundle.document);
-    setCurrentWords(totalW);
-    if (initialWordsRef.current === null) {
-      initialWordsRef.current = totalW;
+  // 1-frame (20 ms) coalescing queue for rapid key-repeat bursts (e.g. holding Backspace at 30 chars/sec)
+  const pendingDeltaRef = useRef<{
+    timer: number | null;
+    payload: {
+      seq: number;
+      nextDoc: DocumentModel;
+      blockIndex: number;
+      runs: TextRun[];
+      elementType: ElementType | null;
+      revisionId: number | null;
+      coalesce: boolean;
+    } | null;
+  }>({ timer: null, payload: null });
+
+  const docRef = useRef<DocumentModel | null>(doc);
+  docRef.current = doc;
+
+  // Debounced BeatBoard metadata sync queue (250ms) — flushed automatically before save/undo/tab switch!
+  const pendingBeatsMetaRef = useRef<{ timer: number | null; beats: BeatCard[] | null }>({
+    timer: null,
+    beats: null,
+  });
+
+  const cancelPendingDelta = useCallback(() => {
+    const slot = pendingDeltaRef.current;
+    if (slot.timer !== null) {
+      window.clearTimeout(slot.timer);
+      slot.timer = null;
     }
+    slot.payload = null;
+    const bslot = pendingBeatsMetaRef.current;
+    if (bslot.timer !== null) {
+      window.clearTimeout(bslot.timer);
+      bslot.timer = null;
+    }
+    bslot.beats = null;
   }, []);
+
+  const applyBundle = useCallback(
+    (bundle: DocumentBundle) => {
+      cancelPendingDelta();
+      paginationSeqRef.current += 1;
+      setDoc(bundle.document);
+      setLayout(bundle.layout);
+      const totalW = countDocWords(bundle.document);
+      setCurrentWords(totalW);
+      if (initialWordsRef.current === null) {
+        initialWordsRef.current = totalW;
+      }
+    },
+    [cancelPendingDelta]
+  );
 
   const repaginate = useCallback(
     async (nextDoc: DocumentModel, recordUndo = true, _coalesceTyping = false) => {
+      cancelPendingDelta();
       const seq = ++paginationSeqRef.current;
       setDoc(nextDoc);
       setCurrentWords(countDocWords(nextDoc));
@@ -246,24 +342,29 @@ export const App: React.FC = () => {
         setStatusMessage(`Pagination error: ${String(err)}`);
       }
     },
-    []
+    [cancelPendingDelta]
   );
 
-  // 1-frame (20 ms) coalescing queue for rapid key-repeat bursts (e.g. holding Backspace at 30 chars/sec)
-  const pendingDeltaRef = useRef<{
-    timer: number | null;
-    payload: {
-      seq: number;
-      nextDoc: DocumentModel;
-      blockIndex: number;
-      runs: TextRun[];
-      elementType: ElementType | null;
-      revisionId: number | null;
-      coalesce: boolean;
-    } | null;
-  }>({ timer: null, payload: null });
-
   const flushPendingDelta = useCallback(async () => {
+    const bslot = pendingBeatsMetaRef.current;
+    if (bslot.timer !== null) {
+      window.clearTimeout(bslot.timer);
+      bslot.timer = null;
+    }
+    if (bslot.beats !== null) {
+      const beatsToSync = bslot.beats;
+      bslot.beats = null;
+      await invoke("update_doc_meta", {
+        beats: beatsToSync,
+        beatConnections: null,
+        beatBoardTemplate: null,
+        characterHighlights: null,
+        outlineGroups: null,
+        bookmarks: null,
+        tags: null,
+      }).catch(() => {});
+    }
+
     const slot = pendingDeltaRef.current;
     if (slot.timer !== null) {
       window.clearTimeout(slot.timer);
@@ -272,6 +373,8 @@ export const App: React.FC = () => {
     const p = slot.payload;
     if (!p) return;
     slot.payload = null;
+    // Discard stale delta BEFORE mutating Rust TabCache!
+    if (p.seq !== paginationSeqRef.current) return;
     try {
       const delta = await invoke<LayoutDelta>("update_paragraph_delta", {
         blockIndex: p.blockIndex,
@@ -283,10 +386,66 @@ export const App: React.FC = () => {
       if (p.seq !== paginationSeqRef.current) return;
       setLayout((prevLayout) => applyLayoutDelta(prevLayout, delta));
     } catch {
+      if (p.seq !== paginationSeqRef.current) return;
       // Fallback cleanly to full repagination if Rust cache was uninitialized
       repaginate(p.nextDoc, false, false);
     }
   }, [repaginate]);
+
+  // Compact structural delta sync for Enter / Split / Backspace / Delete / PageBreak / DualDialogue / Notes:
+  // sends only the spliced blocks (~200 B instead of 2 MB), preserves 200 undo levels, and patches only 1-2 pages!
+  const repaginateSpliceDelta = useCallback(
+    async (
+      nextDoc: DocumentModel,
+      startIndex: number,
+      removeCount: number,
+      insertBlocks: ContentBlock[],
+      coalesce = false
+    ) => {
+      const prevDoc = docRef.current;
+      if (prevDoc) {
+        let removedWords = 0;
+        const end = Math.min(prevDoc.blocks.length, startIndex + removeCount);
+        for (let i = startIndex; i < end; i++) {
+          removedWords += countBlockWords(prevDoc.blocks[i]);
+        }
+        let insertedWords = 0;
+        for (const blk of insertBlocks) {
+          insertedWords += countBlockWords(blk);
+        }
+        const wordDelta = insertedWords - removedWords;
+        if (wordDelta !== 0) {
+          setCurrentWords((w) => Math.max(0, w + wordDelta));
+        }
+      }
+      await flushPendingDelta();
+      const seq = ++paginationSeqRef.current;
+      setDoc(nextDoc);
+      setDirty(true);
+      setCanUndo(true);
+      setCanRedo(false);
+      try {
+        const res = await invoke<SpliceDeltaResult>("splice_blocks_delta_cmd", {
+          startIndex,
+          removeCount,
+          insertBlocks,
+          coalesce,
+        });
+        if (seq !== paginationSeqRef.current) return;
+        setLayout((prevLayout) => applyLayoutDelta(prevLayout, res.layout_delta));
+        if (res.smart_type !== null) {
+          const st = res.smart_type;
+          setDoc((prev) => (prev ? { ...prev, smart_type: st } : prev));
+        }
+        setCanUndo(res.can_undo);
+        setCanRedo(res.can_redo);
+      } catch {
+        if (seq !== paginationSeqRef.current) return;
+        repaginate(nextDoc, false, false);
+      }
+    },
+    [flushPendingDelta, repaginate]
+  );
 
   // Ultra-fast bidirectional delta pagination + Rust-backed Delta Undo + O(1) incremental word count + 1-frame coalescing:
   // - Sends only ~100B paragraph delta to Rust (which also records coalesced Undo history in TabCache!)
@@ -356,23 +515,16 @@ export const App: React.FC = () => {
     [doc, flushPendingDelta]
   );
 
-  // Initialize default US Letter screenplay (or open CLI startup `.fdx`/`.fountain`/`.pdf` file!) + persistent user settings
+  // Initialize default screenplay (or open CLI startup file!) once even under React.StrictMode
+  const didInitRef = useRef(false);
   useEffect(() => {
+    if (didInitRef.current) return;
+    didInitRef.current = true;
     invoke<string | null>("get_startup_file")
       .then((startupPath) => {
         if (startupPath) {
           const lower = startupPath.toLowerCase();
-          const cmd = lower.endsWith(".pdf")
-            ? "import_pdf_file"
-            : lower.endsWith(".fdr") || lower.endsWith(".fdt")
-            ? "import_fdr_file"
-            : lower.endsWith(".fountain")
-            ? "import_fountain_file"
-            : lower.endsWith(".docx")
-            ? "import_docx_file"
-            : lower.endsWith(".rtf")
-            ? "import_rtf_file"
-            : "open_fdx";
+          const cmd = resolveImportCommand(startupPath);
           return invoke<DocumentBundle>(cmd, { path: startupPath }).then((bundle) => {
             const initialPath = lower.endsWith(".fdx") ? startupPath : null;
             const initialDirty = !lower.endsWith(".fdx");
@@ -427,10 +579,6 @@ export const App: React.FC = () => {
         });
       })
       .catch((err) => setStatusMessage(`Init error: ${String(err)}`));
-
-    invoke<string[]>("list_recent_files")
-      .then(setRecentFiles)
-      .catch(() => {});
   }, [applyBundle]);
 
   // Uniform Escape-to-close across all modals
@@ -450,6 +598,7 @@ export const App: React.FC = () => {
       showSmartTypeModal ||
       showCalibration ||
       showBackupsModal ||
+      showUpdateModal ||
       !!reports;
     if (!anyModalOpen) return;
     const onEsc = (e: KeyboardEvent) => {
@@ -469,6 +618,7 @@ export const App: React.FC = () => {
       else if (showSmartTypeModal) setShowSmartTypeModal(false);
       else if (showCalibration) setShowCalibration(false);
       else if (showBackupsModal) setShowBackupsModal(false);
+      else if (showUpdateModal && !installingUpdate) setShowUpdateModal(false);
       else if (reports) setReports(null);
     };
     window.addEventListener("keydown", onEsc);
@@ -488,6 +638,8 @@ export const App: React.FC = () => {
     showSmartTypeModal,
     showCalibration,
     showBackupsModal,
+    showUpdateModal,
+    installingUpdate,
     reports,
   ]);
 
@@ -530,59 +682,98 @@ export const App: React.FC = () => {
     });
   };
 
+  const applyUndoRedoResult = useCallback(
+    (res: UndoRedoDeltaResult, statusText: string) => {
+      const p = res.patch;
+      if (p.kind === "FullBundle") {
+        applyBundle(p.bundle);
+      } else if (p.kind === "Meta") {
+        paginationSeqRef.current += 1;
+        const m = p.meta;
+        setDoc((prev) =>
+          prev
+            ? {
+                ...prev,
+                beats: m.beats,
+                beat_connections: m.beat_connections,
+                beat_board_template: m.beat_board_template,
+                character_highlights: m.character_highlights,
+                outline_groups: m.outline_groups,
+                bookmarks: m.bookmarks,
+                tags: m.tags,
+              }
+            : prev
+        );
+      } else {
+        paginationSeqRef.current += 1;
+        const prevDoc = docRef.current;
+        if (prevDoc) {
+          let removedWords = 0;
+          const end = Math.min(prevDoc.blocks.length, p.start_index + p.remove_count);
+          for (let i = p.start_index; i < end; i++) {
+            removedWords += countBlockWords(prevDoc.blocks[i]);
+          }
+          let insertedWords = 0;
+          for (const blk of p.insert_blocks) {
+            insertedWords += countBlockWords(blk);
+          }
+          const deltaWords = insertedWords - removedWords;
+          if (deltaWords !== 0) {
+            setCurrentWords((w) => Math.max(0, w + deltaWords));
+          }
+        }
+        setDoc((prev) => {
+          if (!prev) return prev;
+          const nextBlocks = [...prev.blocks];
+          nextBlocks.splice(p.start_index, p.remove_count, ...p.insert_blocks);
+          return {
+            ...prev,
+            blocks: nextBlocks,
+            smart_type: p.smart_type ?? prev.smart_type,
+          };
+        });
+        setLayout((prevLayout) => applyLayoutDelta(prevLayout, p.layout_delta));
+      }
+      if (res.selected_block_index !== null) {
+        setSelectedBlockIndex(res.selected_block_index);
+      }
+      setCanUndo(res.can_undo);
+      setCanRedo(res.can_redo);
+      setDirty(true);
+      setStatusMessage(statusText);
+    },
+    [applyBundle]
+  );
+
   const handleUndo = useCallback(async () => {
-    if (!canUndo || !doc) return;
+    if (!canUndo || !docRef.current) return;
     try {
       await flushPendingDelta();
-      const res = await invoke<{
-        bundle: DocumentBundle;
-        selected_block_index: number | null;
-        can_undo: boolean;
-        can_redo: boolean;
-      } | null>("undo_cmd");
+      const res = await invoke<UndoRedoDeltaResult | null>("undo_delta_cmd");
       if (!res) {
         setCanUndo(false);
         return;
       }
-      applyBundle(res.bundle);
-      if (res.selected_block_index !== null) {
-        setSelectedBlockIndex(res.selected_block_index);
-      }
-      setCanUndo(res.can_undo);
-      setCanRedo(res.can_redo);
-      setDirty(true);
-      setStatusMessage("Undid last edit.");
+      applyUndoRedoResult(res, "Undid last edit.");
     } catch (err) {
       setStatusMessage(`Undo failed: ${String(err)}`);
     }
-  }, [canUndo, doc, flushPendingDelta, applyBundle]);
+  }, [canUndo, flushPendingDelta, applyUndoRedoResult]);
 
   const handleRedo = useCallback(async () => {
-    if (!canRedo || !doc) return;
+    if (!canRedo || !docRef.current) return;
     try {
       await flushPendingDelta();
-      const res = await invoke<{
-        bundle: DocumentBundle;
-        selected_block_index: number | null;
-        can_undo: boolean;
-        can_redo: boolean;
-      } | null>("redo_cmd");
+      const res = await invoke<UndoRedoDeltaResult | null>("redo_delta_cmd");
       if (!res) {
         setCanRedo(false);
         return;
       }
-      applyBundle(res.bundle);
-      if (res.selected_block_index !== null) {
-        setSelectedBlockIndex(res.selected_block_index);
-      }
-      setCanUndo(res.can_undo);
-      setCanRedo(res.can_redo);
-      setDirty(true);
-      setStatusMessage("Redid edit.");
+      applyUndoRedoResult(res, "Redid edit.");
     } catch (err) {
       setStatusMessage(`Redo failed: ${String(err)}`);
     }
-  }, [canRedo, doc, flushPendingDelta, applyBundle]);
+  }, [canRedo, flushPendingDelta, applyUndoRedoResult]);
 
   const snapshotCurrentIntoTabs = useCallback(
     (sourceTabs: ScriptTab[]): ScriptTab[] => {
@@ -604,14 +795,15 @@ export const App: React.FC = () => {
     [doc, layout, activeTabId, filePath, dirty, selectedBlockIndex, currentWords]
   );
 
+  const tabSwitchSeqRef = useRef(0);
+  const tabsRef = useRef(tabs);
+  tabsRef.current = tabs;
+
   const activateTabEntry = useCallback(
     (target: ScriptTab, nextTabs: ScriptTab[]) => {
-      if (pendingDeltaRef.current.timer !== null) {
-        window.clearTimeout(pendingDeltaRef.current.timer);
-        pendingDeltaRef.current.timer = null;
-        pendingDeltaRef.current.payload = null;
-      }
+      cancelPendingDelta();
       paginationSeqRef.current += 1;
+      const switchSeq = ++tabSwitchSeqRef.current;
       setTabs(nextTabs);
       setActiveTabId(target.id);
       setDoc(target.doc);
@@ -623,29 +815,31 @@ export const App: React.FC = () => {
       setCurrentWords(target.currentWords);
       setDiffState(null);
       const anyDirty = nextTabs.some((t) => t.dirty);
-      // Zero-payload O(1) Rust tab switch; only hydrates via restore_cached_doc_cmd on cache miss!
-      invoke<boolean>("switch_cached_tab_cmd", {
+      // Zero-payload O(1) Rust tab switch that returns HistoryState in 1 round-trip!
+      invoke<HistoryState | null>("switch_cached_tab_with_history_cmd", {
         tabId: target.id,
         anyDirty,
       })
-        .then((hit) => {
-          if (!hit) {
-            return invoke("restore_cached_doc_cmd", {
-              doc: target.doc,
-              layout: target.layout,
-              anyDirty,
-              tabId: target.id,
-            });
-          }
-        })
-        .then(() => invoke<{ can_undo: boolean; can_redo: boolean }>("get_history_state_cmd"))
         .then((hist) => {
-          setCanUndo(hist.can_undo);
-          setCanRedo(hist.can_redo);
+          if (switchSeq !== tabSwitchSeqRef.current) return;
+          if (hist) {
+            setCanUndo(hist.can_undo);
+            setCanRedo(hist.can_redo);
+            return;
+          }
+          setCanUndo(false);
+          setCanRedo(false);
+          return invoke("restore_cached_doc_cmd", {
+            doc: target.doc,
+            layout: target.layout,
+            anyDirty,
+            tabId: target.id,
+            tabDirty: target.dirty,
+          });
         })
         .catch(() => {});
     },
-    []
+    [cancelPendingDelta]
   );
 
   const handleSelectTab = useCallback(
@@ -693,8 +887,19 @@ export const App: React.FC = () => {
       multiple: false,
       filters: [
         {
-          name: "Screenplay Files (.fdx, .fdr, .fountain, .pdf, .docx, .rtf)",
-          extensions: ["fdx", "fdr", "fdt", "fountain", "pdf", "docx", "rtf"],
+          name: "Screenplay Files (.fdx, .fdr, .fadein, .highland, .fountain, .pdf, .docx, .rtf)",
+          extensions: [
+            "fdx",
+            "fdr",
+            "fdt",
+            "fadein",
+            "osf",
+            "highland",
+            "fountain",
+            "pdf",
+            "docx",
+            "rtf",
+          ],
         },
       ],
     });
@@ -715,17 +920,7 @@ export const App: React.FC = () => {
     try {
       await invoke("register_active_tab_id_cmd", { tabId: newTabId }).catch(() => {});
       const lower = picked.toLowerCase();
-      const cmd = lower.endsWith(".pdf")
-        ? "import_pdf_file"
-        : lower.endsWith(".fdr") || lower.endsWith(".fdt")
-        ? "import_fdr_file"
-        : lower.endsWith(".fountain")
-        ? "import_fountain_file"
-        : lower.endsWith(".docx")
-        ? "import_docx_file"
-        : lower.endsWith(".rtf")
-        ? "import_rtf_file"
-        : "open_fdx";
+      const cmd = resolveImportCommand(picked);
       const bundle = await invoke<DocumentBundle>(cmd, { path: picked });
       const words = countDocWords(bundle.document);
       const isFdx = lower.endsWith(".fdx");
@@ -779,18 +974,17 @@ export const App: React.FC = () => {
         setPendingUnsavedAction({
           label: language === "it" ? "chiudere questa scheda" : "closing this tab",
           run: () => {
+            const cur = tabsRef.current;
+            const idx = cur.findIndex((t) => t.id === tabId);
+            if (cur.length <= 1 || idx === -1) return;
+            const remaining = cur.filter((t) => t.id !== tabId);
+            const nextActive = remaining[Math.max(0, idx - 1)] ?? remaining[0];
             invoke("close_cached_tab_cmd", { tabId }).catch(() => {});
-            setTabs((cur) => {
-              const idx = cur.findIndex((t) => t.id === tabId);
-              if (cur.length <= 1 || idx === -1) return cur;
-              const remaining = cur.filter((t) => t.id !== tabId);
-              const nextActive = remaining[Math.max(0, idx - 1)] ?? remaining[0];
-              if (nextActive) {
-                // Schedule restore cleanly after state update
-                setTimeout(() => activateTabEntry(nextActive, remaining), 0);
-              }
-              return remaining;
-            });
+            if (nextActive) {
+              activateTabEntry(nextActive, remaining);
+            } else {
+              setTabs(remaining);
+            }
           },
         });
         return;
@@ -847,17 +1041,7 @@ export const App: React.FC = () => {
   const openFromPath = async (picked: string) => {
     try {
       const lower = picked.toLowerCase();
-      const cmd = lower.endsWith(".pdf")
-        ? "import_pdf_file"
-        : lower.endsWith(".fdr") || lower.endsWith(".fdt")
-        ? "import_fdr_file"
-        : lower.endsWith(".fountain")
-        ? "import_fountain_file"
-        : lower.endsWith(".docx")
-        ? "import_docx_file"
-        : lower.endsWith(".rtf")
-        ? "import_rtf_file"
-        : "open_fdx";
+      const cmd = resolveImportCommand(picked);
       const bundle = await invoke<DocumentBundle>(cmd, { path: picked });
       applyBundle(bundle);
       initialWordsRef.current = countDocWords(bundle.document);
@@ -883,10 +1067,23 @@ export const App: React.FC = () => {
         multiple: false,
         filters: [
           {
-            name: "Screenplay Files (.fdx, .fdr, .fountain, .pdf, .docx, .rtf)",
-            extensions: ["fdx", "fdr", "fdt", "fountain", "pdf", "docx", "rtf"],
+            name: "Screenplay Files (.fdx, .fdr, .fadein, .highland, .fountain, .pdf, .docx, .rtf)",
+            extensions: [
+              "fdx",
+              "fdr",
+              "fdt",
+              "fadein",
+              "osf",
+              "highland",
+              "fountain",
+              "pdf",
+              "docx",
+              "rtf",
+            ],
           },
           { name: "Screenplay (.fdx)", extensions: ["fdx"] },
+          { name: "Fade In Pro (.fadein, .osf)", extensions: ["fadein", "osf"] },
+          { name: "Highland (.highland)", extensions: ["highland"] },
           { name: "Legacy Final Draft 5–7 (.fdr, .fdt)", extensions: ["fdr", "fdt"] },
           { name: "Word Document (.docx)", extensions: ["docx"] },
           { name: "Rich Text (.rtf)", extensions: ["rtf"] },
@@ -899,19 +1096,28 @@ export const App: React.FC = () => {
     });
   };
 
+  const safeDefaultFilename = (rawTitle: string | undefined, suffix: string) => {
+    const clean = (rawTitle || "screenplay")
+      .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 80);
+    return `${clean || "screenplay"}${suffix}`;
+  };
+
   const handleSaveFdx = useCallback(
     async (forceSaveAs = false): Promise<boolean> => {
       if (!doc) return false;
-      let target = forceSaveAs ? null : filePath;
-      if (!target) {
-        const picked = await save({
-          defaultPath: `${doc.title_page.title || "screenplay"}.fdx`,
-          filters: [{ name: "Screenplay (.fdx)", extensions: ["fdx"] }],
-        });
-        if (!picked) return false;
-        target = picked;
-      }
       try {
+        let target = forceSaveAs ? null : filePath;
+        if (!target) {
+          const picked = await save({
+            defaultPath: safeDefaultFilename(doc.title_page.title, ".fdx"),
+            filters: [{ name: "Screenplay (.fdx)", extensions: ["fdx"] }],
+          });
+          if (!picked) return false;
+          target = picked;
+        }
         await flushPendingDelta();
         await invoke("save_fdx", { path: target, doc: null });
         setFilePath(target);
@@ -924,21 +1130,22 @@ export const App: React.FC = () => {
         return false;
       }
     },
-    [doc, filePath]
+    [doc, filePath, flushPendingDelta]
   );
 
   const handleExportPdfWithOptions = useCallback(
-    async (options: PdfExportOptions) => {
-      if (!doc) return;
+    async (options: PdfExportOptions): Promise<boolean> => {
+      if (!doc) return false;
       if (options.watermark_text !== null) {
         setDefaultWatermark(options.watermark_text);
       }
-      const picked = await save({
-        defaultPath: `${doc.title_page.title || "screenplay"}.pdf`,
-        filters: [{ name: "Cinema PDF (.pdf)", extensions: ["pdf"] }],
-      });
-      if (!picked) return;
+      setDefaultEmbedUnicodePdf(options.embed_unicode_font);
       try {
+        const picked = await save({
+          defaultPath: safeDefaultFilename(doc.title_page.title, ".pdf"),
+          filters: [{ name: "Cinema PDF (.pdf)", extensions: ["pdf"] }],
+        });
+        if (!picked) return false;
         await flushPendingDelta();
         const bytes = await invoke<number>("export_pdf_with_options_file", {
           path: picked,
@@ -950,11 +1157,121 @@ export const App: React.FC = () => {
             options.watermark_text ? " · Watermarked" : ""
           }${options.revised_pages_only ? " · Revised Pages Only" : ""}) to ${picked}`
         );
+        return true;
       } catch (err) {
         setStatusMessage(`PDF export failed: ${String(err)}`);
+        return false;
       }
     },
-    [doc]
+    [doc, flushPendingDelta, setDefaultWatermark, setDefaultEmbedUnicodePdf]
+  );
+
+  const handleBatchExportPdf = useCallback(
+    async (req: BatchPdfExportRequest): Promise<boolean> => {
+      if (!doc || req.recipients.length === 0) return false;
+      if (req.watermarkTemplate.trim()) {
+        setDefaultBatchWatermarkTemplate(req.watermarkTemplate.trim());
+      }
+      setDefaultEmbedUnicodePdf(req.options.embed_unicode_font);
+      try {
+        const pickedDir = await open({
+          directory: true,
+          multiple: false,
+          title:
+            language === "it"
+              ? "Scegli cartella per i PDF anti-leak"
+              : "Choose output folder for Batch Watermarked PDFs",
+        });
+        if (!pickedDir || Array.isArray(pickedDir)) return false;
+        await flushPendingDelta();
+        const res = await invoke<BatchPdfExportResult>("export_batch_watermarked_pdfs_cmd", {
+          outputDir: pickedDir,
+          recipients: req.recipients,
+          watermarkTemplate: req.watermarkTemplate,
+          dateStamp: req.dateStamp,
+          doc: null,
+          options: req.options,
+        });
+        setStatusMessage(
+          language === "it"
+            ? `Esportati ${res.exportedCount} PDF anti-leak filigranati in ${res.outputDir}`
+            : `Exported ${res.exportedCount} individualized anti-leak PDFs to ${res.outputDir}`
+        );
+        return true;
+      } catch (err) {
+        setStatusMessage(`Batch PDF export failed: ${String(err)}`);
+        return false;
+      }
+    },
+    [doc, language, flushPendingDelta, setDefaultBatchWatermarkTemplate, setDefaultEmbedUnicodePdf]
+  );
+
+  const handleSaveCurrentAsPreset = useCallback(
+    async (name: string, setAsDefault: boolean): Promise<boolean> => {
+      try {
+        await flushPendingDelta();
+        const updated = await invoke<UserSettings>("save_current_as_preset_cmd", {
+          name,
+          setAsDefault,
+          doc: null,
+        });
+        if (Array.isArray(updated.custom_presets)) {
+          setCustomPresets(updated.custom_presets);
+        }
+        if (typeof updated.default_template_id === "string") {
+          setDefaultTemplateId(updated.default_template_id);
+        }
+        setStatusMessage(
+          language === "it"
+            ? `Preset "${name}" salvato${setAsDefault ? " e impostato come predefinito all'avvio" : ""}.`
+            : `Saved preset "${name}"${setAsDefault ? " and set as startup default" : ""}.`
+        );
+        return true;
+      } catch (err) {
+        setStatusMessage(`Save preset failed: ${String(err)}`);
+        return false;
+      }
+    },
+    [language, flushPendingDelta, setCustomPresets, setDefaultTemplateId]
+  );
+
+  const handleDeleteCustomPreset = useCallback(
+    async (presetId: string) => {
+      try {
+        const updated = await invoke<UserSettings>("delete_custom_preset_cmd", { presetId });
+        if (Array.isArray(updated.custom_presets)) {
+          setCustomPresets(updated.custom_presets);
+        }
+        if (typeof updated.default_template_id === "string") {
+          setDefaultTemplateId(updated.default_template_id);
+        }
+        setStatusMessage(
+          language === "it" ? "Preset personalizzato eliminato." : "Custom preset deleted."
+        );
+      } catch (err) {
+        setStatusMessage(`Delete preset failed: ${String(err)}`);
+      }
+    },
+    [language, setCustomPresets, setDefaultTemplateId]
+  );
+
+  const handleSetDefaultTemplate = useCallback(
+    async (templateId: string) => {
+      try {
+        const updated = await invoke<UserSettings>("set_default_template_cmd", { templateId });
+        if (typeof updated.default_template_id === "string") {
+          setDefaultTemplateId(updated.default_template_id);
+        }
+        setStatusMessage(
+          language === "it"
+            ? "Modello predefinito all'avvio aggiornato! Tutte le nuove schede useranno questo formato."
+            : "Startup default template updated! New scripts and tabs will use this format automatically."
+        );
+      } catch (err) {
+        setStatusMessage(`Set default template failed: ${String(err)}`);
+      }
+    },
+    [language, setDefaultTemplateId]
   );
 
   const handleExportPdf = useCallback(() => {
@@ -967,12 +1284,12 @@ export const App: React.FC = () => {
 
   const handleExportFountain = async () => {
     if (!doc) return;
-    const picked = await save({
-      defaultPath: `${doc.title_page.title || "screenplay"}.fountain`,
-      filters: [{ name: "Fountain (.fountain)", extensions: ["fountain"] }],
-    });
-    if (!picked) return;
     try {
+      const picked = await save({
+        defaultPath: safeDefaultFilename(doc.title_page.title, ".fountain"),
+        filters: [{ name: "Fountain (.fountain)", extensions: ["fountain"] }],
+      });
+      if (!picked) return;
       await flushPendingDelta();
       await invoke("export_fountain_file", { path: picked, doc: null });
       setStatusMessage(`Exported Fountain to ${picked}`);
@@ -981,10 +1298,10 @@ export const App: React.FC = () => {
     }
   };
 
-  // Search matches across document blocks (computed in Rust screenplay-core with zero JS payload)
+  // Search matches across document blocks (computed in Rust screenplay-core only while Find bar is open!)
   const [searchMatches, setSearchMatches] = useState<number[]>([]);
   useEffect(() => {
-    if (!doc || !searchQuery.trim()) {
+    if (!showFindBar || !doc || !searchQuery.trim()) {
       setSearchMatches([]);
       return;
     }
@@ -1005,7 +1322,7 @@ export const App: React.FC = () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [doc, searchQuery, caseSensitive, flushPendingDelta]);
+  }, [showFindBar, doc, searchQuery, caseSensitive, flushPendingDelta]);
 
   const jumpToBlock = useCallback(
     (blockIndex: number, caretPos?: number) => {
@@ -1046,8 +1363,7 @@ export const App: React.FC = () => {
         setCanRedo(false);
         setDirty(true);
       }
-      setDoc(res.bundle.document);
-      setLayout(res.bundle.layout);
+      applyBundle(res.bundle);
       setStatusMessage(`Replaced ${res.replaced_count} occurrence(s) of "${searchQuery}".`);
     } catch (err) {
       setStatusMessage(`Replace All failed: ${String(err)}`);
@@ -1078,7 +1394,11 @@ export const App: React.FC = () => {
 
   const activeRevId = doc?.revisions.active ? doc.revisions.active_set_id : null;
 
-  const handleUpdateParagraphText = (blockIndex: number, newText: string) => {
+  const handleUpdateParagraphText = (
+    blockIndex: number,
+    newText: string,
+    overrideElementType?: ElementType
+  ) => {
     if (!doc) return;
     const blocks = [...doc.blocks];
     const blk = blocks[blockIndex];
@@ -1093,8 +1413,10 @@ export const App: React.FC = () => {
         nextAlternates[idx] = newText;
       }
     }
+    const nextElementType = overrideElementType ?? blk.data.element_type;
     const updatedPara: Paragraph = {
       ...blk.data,
+      element_type: nextElementType,
       revision_id: activeRevId ?? blk.data.revision_id,
       runs: newRuns,
       alternates: nextAlternates,
@@ -1104,9 +1426,9 @@ export const App: React.FC = () => {
       { ...doc, blocks },
       blockIndex,
       newRuns,
-      null,
+      overrideElementType ?? null,
       updatedPara.revision_id,
-      true
+      overrideElementType === undefined
     );
   };
 
@@ -1166,15 +1488,22 @@ export const App: React.FC = () => {
     if (!doc) return;
     const lo = Math.max(0, Math.min(startIdx, endIdx));
     const hi = Math.min(doc.blocks.length - 1, Math.max(startIdx, endIdx));
+    const removeCount = hi - lo + 1;
     const blocks = [...doc.blocks];
-    blocks.splice(lo, hi - lo + 1);
+    blocks.splice(lo, removeCount);
+    const replacement: ContentBlock[] = [];
     if (blocks.length === 0) {
-      blocks.push({ kind: "Paragraph", data: makeParagraph("SceneHeading", "", activeRevId) });
+      const fallback: ContentBlock = {
+        kind: "Paragraph",
+        data: makeParagraph("SceneHeading", "", activeRevId),
+      };
+      blocks.push(fallback);
+      replacement.push(fallback);
     }
     const nextIdx = Math.min(lo, blocks.length - 1);
     setSelectedBlockIndex(nextIdx);
-    repaginate({ ...doc, blocks }, true, false);
-    setStatusMessage(`Deleted ${hi - lo + 1} blocks.`);
+    repaginateSpliceDelta({ ...doc, blocks }, lo, removeCount, replacement, false);
+    setStatusMessage(`Deleted ${removeCount} blocks.`);
   };
 
   const handleMoveBlock = (blockIndex: number, delta: -1 | 1) => {
@@ -1222,7 +1551,7 @@ export const App: React.FC = () => {
     blocks.splice(blockIndex + 1, 0, inserted);
     setSelectedBlockIndex(blockIndex + 1);
     setFocusCaretSignal({ blockIndex: blockIndex + 1, caretPos: 0, nonce: Date.now() });
-    repaginate({ ...doc, blocks }, true, false);
+    repaginateSpliceDelta({ ...doc, blocks }, blockIndex + 1, 0, [inserted], false);
   };
 
   const handleSplitParagraphAt = (blockIndex: number, splitPos: number) => {
@@ -1231,7 +1560,7 @@ export const App: React.FC = () => {
     const blk = blocks[blockIndex];
     if (!blk || blk.kind !== "Paragraph") return;
     const [leftRuns, rightRuns] = splitRunsAt(blk.data.runs, splitPos);
-    blocks[blockIndex] = {
+    const leftBlk: ContentBlock = {
       kind: "Paragraph",
       data: { ...blk.data, runs: leftRuns },
     };
@@ -1239,10 +1568,11 @@ export const App: React.FC = () => {
       ...makeParagraph(blk.data.element_type, "", activeRevId),
       runs: rightRuns,
     };
-    blocks.splice(blockIndex + 1, 0, { kind: "Paragraph", data: nextPara });
+    const rightBlk: ContentBlock = { kind: "Paragraph", data: nextPara };
+    blocks.splice(blockIndex, 1, leftBlk, rightBlk);
     setSelectedBlockIndex(blockIndex + 1);
     setFocusCaretSignal({ blockIndex: blockIndex + 1, caretPos: 0, nonce: Date.now() });
-    repaginate({ ...doc, blocks }, true, false);
+    repaginateSpliceDelta({ ...doc, blocks }, blockIndex, 1, [leftBlk, rightBlk], false);
   };
 
   const handleMergeWithPrevious = (blockIndex: number) => {
@@ -1252,21 +1582,21 @@ export const App: React.FC = () => {
     const curBlk = blocks[blockIndex];
     if (prevBlk?.kind !== "Paragraph" || curBlk?.kind !== "Paragraph") return;
     const mergePos = paragraphPlainText(prevBlk.data).length;
-    blocks[blockIndex - 1] = {
+    const mergedBlk: ContentBlock = {
       kind: "Paragraph",
       data: {
         ...prevBlk.data,
         runs: concatRuns(prevBlk.data.runs, curBlk.data.runs),
       },
     };
-    blocks.splice(blockIndex, 1);
+    blocks.splice(blockIndex - 1, 2, mergedBlk);
     setSelectedBlockIndex(blockIndex - 1);
     setFocusCaretSignal({
       blockIndex: blockIndex - 1,
       caretPos: mergePos,
       nonce: Date.now(),
     });
-    repaginate({ ...doc, blocks }, true, false);
+    repaginateSpliceDelta({ ...doc, blocks }, blockIndex - 1, 2, [mergedBlk], false);
   };
 
   const handleDeleteParagraph = (blockIndex: number) => {
@@ -1280,7 +1610,7 @@ export const App: React.FC = () => {
         : 0;
     setSelectedBlockIndex(prevIdx);
     setFocusCaretSignal({ blockIndex: prevIdx, caretPos: prevLen, nonce: Date.now() });
-    repaginate({ ...doc, blocks }, true, false);
+    repaginateSpliceDelta({ ...doc, blocks }, blockIndex, 1, [], false);
   };
 
   const handleTogglePageBreak = (blockIndex: number) => {
@@ -1288,11 +1618,12 @@ export const App: React.FC = () => {
     const blocks = [...doc.blocks];
     const blk = blocks[blockIndex];
     if (!blk || blk.kind !== "Paragraph") return;
-    blocks[blockIndex] = {
+    const updatedBlk: ContentBlock = {
       kind: "Paragraph",
       data: { ...blk.data, starts_new_page: !blk.data.starts_new_page },
     };
-    repaginate({ ...doc, blocks }, true, false);
+    blocks[blockIndex] = updatedBlk;
+    repaginateSpliceDelta({ ...doc, blocks }, blockIndex, 1, [updatedBlk], false);
   };
 
   const handleInsertDualDialogueAfter = (blockIndex: number) => {
@@ -1314,7 +1645,7 @@ export const App: React.FC = () => {
     };
     blocks.splice(blockIndex + 1, 0, dual);
     setSelectedBlockIndex(blockIndex + 1);
-    repaginate({ ...doc, blocks }, true, false);
+    repaginateSpliceDelta({ ...doc, blocks }, blockIndex + 1, 0, [dual], false);
   };
 
   const handleUpdateDualDialogue = (
@@ -1335,11 +1666,12 @@ export const App: React.FC = () => {
       revision_id: activeRevId ?? target.revision_id,
       runs: applyTextEditPreservingStyles(target.runs, newText, activeRevId),
     };
-    blocks[blockIndex] = {
+    const updatedDual: ContentBlock = {
       kind: "DualDialogue",
       data: { ...blk.data, [side]: col },
     };
-    repaginate({ ...doc, blocks }, true, true);
+    blocks[blockIndex] = updatedDual;
+    repaginateSpliceDelta({ ...doc, blocks }, blockIndex, 1, [updatedDual], true);
   };
 
   const handleAddNote = (blockIndex: number, note: ScriptNote) => {
@@ -1347,11 +1679,12 @@ export const App: React.FC = () => {
     const blocks = [...doc.blocks];
     const blk = blocks[blockIndex];
     if (!blk || blk.kind !== "Paragraph") return;
-    blocks[blockIndex] = {
+    const updatedBlk: ContentBlock = {
       kind: "Paragraph",
       data: { ...blk.data, notes: [...blk.data.notes, note] },
     };
-    repaginate({ ...doc, blocks }, true, false);
+    blocks[blockIndex] = updatedBlk;
+    repaginateSpliceDelta({ ...doc, blocks }, blockIndex, 1, [updatedBlk], false);
   };
 
   const handleDeleteNote = (blockIndex: number, noteId: string) => {
@@ -1359,11 +1692,12 @@ export const App: React.FC = () => {
     const blocks = [...doc.blocks];
     const blk = blocks[blockIndex];
     if (!blk || blk.kind !== "Paragraph") return;
-    blocks[blockIndex] = {
+    const updatedBlk: ContentBlock = {
       kind: "Paragraph",
       data: { ...blk.data, notes: blk.data.notes.filter((n) => n.id !== noteId) },
     };
-    repaginate({ ...doc, blocks }, true, false);
+    blocks[blockIndex] = updatedBlk;
+    repaginateSpliceDelta({ ...doc, blocks }, blockIndex, 1, [updatedBlk], false);
   };
 
   const handleReorderScene = async (fromOrd: number, toOrd: number) => {
@@ -1377,8 +1711,7 @@ export const App: React.FC = () => {
       });
       setCanUndo(true);
       setCanRedo(false);
-      setDoc(res.bundle.document);
-      setLayout(res.bundle.layout);
+      applyBundle(res.bundle);
       setDirty(true);
       if (res.new_block_index !== null) {
         setSelectedBlockIndex(res.new_block_index);
@@ -1399,8 +1732,7 @@ export const App: React.FC = () => {
       });
       setCanUndo(true);
       setCanRedo(false);
-      setDoc(bundle.document);
-      setLayout(bundle.layout);
+      applyBundle(bundle);
       setDirty(true);
     } catch (err) {
       setStatusMessage(`Toggle omit scene failed: ${String(err)}`);
@@ -1416,8 +1748,9 @@ export const App: React.FC = () => {
         doc: null,
         lock: nextLock,
       });
-      setDoc(bundle.document);
-      setLayout(bundle.layout);
+      setCanUndo(true);
+      setCanRedo(false);
+      applyBundle(bundle);
       setDirty(true);
       setStatusMessage(
         nextLock
@@ -1434,8 +1767,9 @@ export const App: React.FC = () => {
     try {
       await flushPendingDelta();
       const bundle = await invoke<DocumentBundle>("lock_scene_numbers", { doc: null });
-      setDoc(bundle.document);
-      setLayout(bundle.layout);
+      setCanUndo(true);
+      setCanRedo(false);
+      applyBundle(bundle);
       setDirty(true);
       setStatusMessage("Scene numbers numbered & locked.");
     } catch (err) {
@@ -1475,12 +1809,13 @@ export const App: React.FC = () => {
     section: "scenes" | "characters" | "locations" | "revisions"
   ) => {
     if (!doc) return;
-    const picked = await save({
-      defaultPath: `${doc.title_page.title || "screenplay"}_${section}.csv`,
-      filters: [{ name: "CSV Spreadsheet (.csv)", extensions: ["csv"] }],
-    });
-    if (!picked) return;
     try {
+      const picked = await save({
+        defaultPath: safeDefaultFilename(doc.title_page.title, `_${section}.csv`),
+        filters: [{ name: "CSV Spreadsheet (.csv)", extensions: ["csv"] }],
+      });
+      if (!picked) return;
+      await flushPendingDelta();
       const bytes = await invoke<number>("export_report_csv", {
         path: picked,
         doc: null,
@@ -1520,12 +1855,12 @@ export const App: React.FC = () => {
 
   const handleExportDiffPdf = async (changesOnly: boolean) => {
     if (!doc || !diffState) return;
-    const picked = await save({
-      defaultPath: `${doc.title_page.title || "screenplay"}_diff.pdf`,
-      filters: [{ name: "PDF Document (.pdf)", extensions: ["pdf"] }],
-    });
-    if (!picked) return;
     try {
+      const picked = await save({
+        defaultPath: safeDefaultFilename(doc.title_page.title, "_diff.pdf"),
+        filters: [{ name: "PDF Document (.pdf)", extensions: ["pdf"] }],
+      });
+      if (!picked) return;
       await flushPendingDelta();
       await invoke("export_diff_pdf_cmd", {
         doc: null,
@@ -1599,12 +1934,12 @@ export const App: React.FC = () => {
 
   const handleExportDocx = async () => {
     if (!doc) return;
-    const picked = await save({
-      defaultPath: `${doc.title_page.title || "screenplay"}.docx`,
-      filters: [{ name: "Microsoft Word (.docx)", extensions: ["docx"] }],
-    });
-    if (!picked) return;
     try {
+      const picked = await save({
+        defaultPath: safeDefaultFilename(doc.title_page.title, ".docx"),
+        filters: [{ name: "Microsoft Word (.docx)", extensions: ["docx"] }],
+      });
+      if (!picked) return;
       await flushPendingDelta();
       await invoke("export_docx_cmd", { doc: null, path: picked });
       setStatusMessage(
@@ -1617,33 +1952,40 @@ export const App: React.FC = () => {
     }
   };
 
-  const pushMetaUndo = (_nextDoc: DocumentModel) => {
+  const pushMetaUndo = () => {
     setCanUndo(true);
     setCanRedo(false);
   };
 
-  const handleUpdateBeats = (beats: BeatCard[]) => {
-    if (!doc) return;
-    const nextDoc = { ...doc, beats };
-    pushMetaUndo(nextDoc);
-    setDoc(nextDoc);
+  const handleUpdateBeats = useCallback((beats: BeatCard[]) => {
+    pushMetaUndo();
+    setDoc((prev) => (prev ? { ...prev, beats } : prev));
     setDirty(true);
-    invoke("update_doc_meta", {
-      beats,
-      beatConnections: null,
-      beatBoardTemplate: null,
-      characterHighlights: null,
-      outlineGroups: null,
-      bookmarks: null,
-      tags: null,
-    }).catch(() => {});
-  };
+    const bslot = pendingBeatsMetaRef.current;
+    bslot.beats = beats;
+    if (bslot.timer !== null) {
+      window.clearTimeout(bslot.timer);
+    }
+    bslot.timer = window.setTimeout(() => {
+      bslot.timer = null;
+      const toSend = bslot.beats;
+      bslot.beats = null;
+      if (!toSend) return;
+      invoke("update_doc_meta", {
+        beats: toSend,
+        beatConnections: null,
+        beatBoardTemplate: null,
+        characterHighlights: null,
+        outlineGroups: null,
+        bookmarks: null,
+        tags: null,
+      }).catch(() => {});
+    }, 250);
+  }, []);
 
   const handleUpdateBeatConnections = (beatConnections: BeatConnection[]) => {
-    if (!doc) return;
-    const nextDoc = { ...doc, beat_connections: beatConnections };
-    pushMetaUndo(nextDoc);
-    setDoc(nextDoc);
+    pushMetaUndo();
+    setDoc((prev) => (prev ? { ...prev, beat_connections: beatConnections } : prev));
     setDirty(true);
     invoke("update_doc_meta", {
       beats: null,
@@ -1657,10 +1999,8 @@ export const App: React.FC = () => {
   };
 
   const handleUpdateBeatTemplate = (beatBoardTemplate: BeatBoardTemplate) => {
-    if (!doc) return;
-    const nextDoc = { ...doc, beat_board_template: beatBoardTemplate };
-    pushMetaUndo(nextDoc);
-    setDoc(nextDoc);
+    pushMetaUndo();
+    setDoc((prev) => (prev ? { ...prev, beat_board_template: beatBoardTemplate } : prev));
     setDirty(true);
     invoke("update_doc_meta", {
       beats: null,
@@ -1674,17 +2014,19 @@ export const App: React.FC = () => {
   };
 
   const handleSetCharacterHighlight = (character: string, colorHex: string | null) => {
-    if (!doc) return;
-    const nextMap = { ...(doc.character_highlights ?? {}) };
     const key = character.toUpperCase();
-    if (colorHex) {
-      nextMap[key] = colorHex;
-    } else {
-      delete nextMap[key];
-    }
-    const nextDoc = { ...doc, character_highlights: nextMap };
-    pushMetaUndo(nextDoc);
-    setDoc(nextDoc);
+    let nextMap: Record<string, string> = {};
+    setDoc((prev) => {
+      if (!prev) return prev;
+      nextMap = { ...(prev.character_highlights ?? {}) };
+      if (colorHex) {
+        nextMap[key] = colorHex;
+      } else {
+        delete nextMap[key];
+      }
+      return { ...prev, character_highlights: nextMap };
+    });
+    pushMetaUndo();
     setDirty(true);
     invoke("update_doc_meta", {
       beats: null,
@@ -1698,10 +2040,8 @@ export const App: React.FC = () => {
   };
 
   const handleUpdateOutlineGroups = (outlineGroups: OutlineGroup[]) => {
-    if (!doc) return;
-    const nextDoc = { ...doc, outline_groups: outlineGroups };
-    pushMetaUndo(nextDoc);
-    setDoc(nextDoc);
+    pushMetaUndo();
+    setDoc((prev) => (prev ? { ...prev, outline_groups: outlineGroups } : prev));
     setDirty(true);
     invoke("update_doc_meta", {
       beats: null,
@@ -1715,10 +2055,8 @@ export const App: React.FC = () => {
   };
 
   const handleUpdateBookmarks = (bookmarks: Bookmark[]) => {
-    if (!doc) return;
-    const nextDoc = { ...doc, bookmarks };
-    pushMetaUndo(nextDoc);
-    setDoc(nextDoc);
+    pushMetaUndo();
+    setDoc((prev) => (prev ? { ...prev, bookmarks } : prev));
     setDirty(true);
     invoke("update_doc_meta", {
       beats: null,
@@ -1732,10 +2070,8 @@ export const App: React.FC = () => {
   };
 
   const handleUpdateTags = (tags: ScriptTag[]) => {
-    if (!doc) return;
-    const nextDoc = { ...doc, tags };
-    pushMetaUndo(nextDoc);
-    setDoc(nextDoc);
+    pushMetaUndo();
+    setDoc((prev) => (prev ? { ...prev, tags } : prev));
     setDirty(true);
     invoke("update_doc_meta", {
       beats: null,
@@ -1749,23 +2085,26 @@ export const App: React.FC = () => {
   };
 
   const handleSetSceneColor = (blockIndex: number, colorHex: string | null) => {
-    if (!doc) return;
-    const blocks = [...doc.blocks];
-    const blk = blocks[blockIndex];
-    if (!blk || blk.kind !== "Paragraph") return;
-    const sp = blk.data.scene_properties ?? {
-      number: null,
-      title: null,
-      length: null,
-      page: null,
-      omitted: false,
-      color: null,
-    };
-    blocks[blockIndex] = {
-      kind: "Paragraph",
-      data: { ...blk.data, scene_properties: { ...sp, color: colorHex } },
-    };
-    setDoc({ ...doc, blocks });
+    setDoc((prev) => {
+      if (!prev) return prev;
+      const blocks = [...prev.blocks];
+      const blk = blocks[blockIndex];
+      if (!blk || blk.kind !== "Paragraph") return prev;
+      const sp = blk.data.scene_properties ?? {
+        number: null,
+        title: null,
+        length: null,
+        page: null,
+        omitted: false,
+        color: null,
+      };
+      blocks[blockIndex] = {
+        kind: "Paragraph",
+        data: { ...blk.data, scene_properties: { ...sp, color: colorHex } },
+      };
+      return { ...prev, blocks };
+    });
+    pushMetaUndo();
     setDirty(true);
     invoke("set_scene_color_cmd", { blockIndex, color: colorHex }).catch(() => {});
   };
@@ -1773,16 +2112,17 @@ export const App: React.FC = () => {
   const handleExportBreakdown = async (format: "csv" | "sex") => {
     if (!doc) return;
     const ext = format === "sex" ? "sex" : "csv";
-    const picked = await save({
-      defaultPath: `${doc.title_page.title || "screenplay"}_breakdown.${ext}`,
-      filters: [
-        format === "sex"
-          ? { name: "Movie Magic Scheduling (.sex)", extensions: ["sex", "xml"] }
-          : { name: "StudioBinder / Excel CSV (.csv)", extensions: ["csv"] },
-      ],
-    });
-    if (!picked) return;
     try {
+      const picked = await save({
+        defaultPath: safeDefaultFilename(doc.title_page.title, `_breakdown.${ext}`),
+        filters: [
+          format === "sex"
+            ? { name: "Movie Magic Scheduling (.sex)", extensions: ["sex", "xml"] }
+            : { name: "StudioBinder / Excel CSV (.csv)", extensions: ["csv"] },
+        ],
+      });
+      if (!picked) return;
+      await flushPendingDelta();
       const bytes = await invoke<number>("export_breakdown_file", {
         path: picked,
         doc: null,
@@ -1876,7 +2216,7 @@ export const App: React.FC = () => {
     const nextPara: Paragraph = {
       ...blk.data,
       alternates: alts.length <= 1 ? [] : alts,
-      active_alternate: 0,
+      active_alternate: alts.length <= 1 ? 0 : nextIdx,
       runs: applyTextEditPreservingStyles(blk.data.runs, nextText, activeRevId),
     };
     blocks[blockIndex] = { kind: "Paragraph", data: nextPara };
@@ -2106,28 +2446,35 @@ export const App: React.FC = () => {
     setShowBackupsModal(true);
   };
 
-  const handleGenerateCalibration = async () => {
-    const picked = await save({
-      defaultPath: "pagination_test_suite.fdx",
-      filters: [{ name: "Screenplay (.fdx)", extensions: ["fdx"] }],
-    });
-    if (!picked) return;
-    try {
-      const bundle = await invoke<DocumentBundle>("generate_calibration_fdx", {
-        path: picked,
-      });
-      applyBundle(bundle);
-      setCanUndo(false);
-      setCanRedo(false);
-      setFilePath(picked);
-      setDirty(false);
-      setSelectedBlockIndex(0);
-      setStatusMessage(
-        `Generated pagination test script (${bundle.layout.total_pages} pages) at ${picked}`
-      );
-    } catch (err) {
-      setStatusMessage(`Calibration generation failed: ${String(err)}`);
-    }
+  const handleGenerateCalibration = () => {
+    guardUnsaved(
+      "generare il copione di benchmark",
+      "generating the calibration benchmark script",
+      async () => {
+        try {
+          const picked = await save({
+            defaultPath: "pagination_test_suite.fdx",
+            filters: [{ name: "Screenplay (.fdx)", extensions: ["fdx"] }],
+          });
+          if (!picked) return;
+          const bundle = await invoke<DocumentBundle>("generate_calibration_fdx", {
+            path: picked,
+          });
+          applyBundle(bundle);
+          initialWordsRef.current = countDocWords(bundle.document);
+          setCanUndo(false);
+          setCanRedo(false);
+          setFilePath(picked);
+          setDirty(false);
+          setSelectedBlockIndex(0);
+          setStatusMessage(
+            `Generated pagination test script (${bundle.layout.total_pages} pages) at ${picked}`
+          );
+        } catch (err) {
+          setStatusMessage(`Calibration generation failed: ${String(err)}`);
+        }
+      }
+    );
   };
 
   const handleComparePdf = async () => {
@@ -2186,7 +2533,7 @@ export const App: React.FC = () => {
   }, [doc, showPdfModal]);
 
   const { revisedPageCount, revisionPageCounts } = useMemo(() => {
-    if (!layout) {
+    if (!layout || !showPdfModal) {
       return { revisedPageCount: 0, revisionPageCounts: {} as Record<number, number> };
     }
     let revTotal = 0;
@@ -2198,7 +2545,7 @@ export const App: React.FC = () => {
       }
     }
     return { revisedPageCount: revTotal, revisionPageCounts: counts };
-  }, [layout]);
+  }, [layout, showPdfModal]);
 
   const paletteCommands: PaletteCommand[] = useMemo(() => {
     if (!showCommandPalette) return [];
@@ -2301,11 +2648,148 @@ export const App: React.FC = () => {
         run: () => setUiTheme((u) => (u === "dark" ? "light" : "dark")),
       },
       { id: "theme", label: `Paper Theme (${paperTheme})`, run: cyclePaperTheme },
-      { id: "lang", label: `Language: ${language.toUpperCase()} -> ${language === "it" ? "EN" : "IT"}`, run: () => setLanguage((l) => (l === "it" ? "en" : "it")) },
+      ...UI_LANGUAGES.map((item) => ({
+        id: `lang-${item.code}`,
+        label: `${t(language, "languageLabel")}: ${item.nativeName} (${item.shortLabel})`,
+        run: () => setLanguage(item.code),
+      })),
+      {
+        id: "updates",
+        label: t(language, "checkForUpdates"),
+        run: () => {
+          void handleCheckForUpdates(false);
+        },
+      },
     ];
     // Rebuilt lazily only when Command Palette is open
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showCommandPalette, language, uiTheme, paperTheme]);
+
+  const checkingUpdateRef = useRef(false);
+  const handleCheckForUpdates = useCallback(async (silent = false) => {
+    if (!silent) {
+      setShowUpdateModal(true);
+      setUpdateError(null);
+    }
+    if (checkingUpdateRef.current) return;
+    checkingUpdateRef.current = true;
+    setCheckingUpdate(true);
+    try {
+      const info = await invoke<AppUpdateInfo>("check_for_update_cmd");
+      setUpdateInfo(info);
+      setUpdateError(null);
+    } catch (err) {
+      if (!silent) {
+        setUpdateError(String(err));
+      }
+    } finally {
+      checkingUpdateRef.current = false;
+      setCheckingUpdate(false);
+    }
+  }, []);
+
+  const handleInstallUpdate = useCallback(async () => {
+    if (installingUpdate) return;
+    setInstallingUpdate(true);
+    setUpdateError(null);
+    setUpdateProgress({ phase: "downloading", downloaded: 0, total: null });
+    let unlisten: (() => void) | null = null;
+    try {
+      unlisten = await listen<UpdateProgressEvent>("updater-progress", (ev) => {
+        setUpdateProgress(ev.payload);
+      });
+      await invoke("install_update_cmd");
+    } catch (err) {
+      setUpdateError(String(err));
+      setInstallingUpdate(false);
+    } finally {
+      if (unlisten) unlisten();
+    }
+  }, [installingUpdate]);
+
+  // Silent, non-blocking background update check 4s after launch (offline-safe)
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void handleCheckForUpdates(true);
+    }, 4000);
+    return () => window.clearTimeout(timer);
+  }, [handleCheckForUpdates]);
+
+  // Stable callbacks so React.memo on PageLinesLayer, Navigator, InspectorPanel, SplitViewPane,
+  // RightToolRail, StatusBar, and TabBar actually skips untouched subtrees on every keystroke!
+  const handleOpenNotesForBlock = useCallback((idx: number) => {
+    setSelectedBlockIndex(idx);
+    setInspectorTab("notes");
+  }, []);
+
+  const handleZoomDelta = useCallback(
+    (delta: number) => {
+      setZoom((z) => Math.max(0.6, Math.min(1.6, +(z + delta).toFixed(2))));
+    },
+    [setZoom]
+  );
+
+  const handleZoomOut = useCallback(
+    () => setZoom((z) => Math.max(0.6, +(z - 0.1).toFixed(1))),
+    [setZoom]
+  );
+
+  const handleZoomIn = useCallback(
+    () => setZoom((z) => Math.min(1.6, +(z + 0.1).toFixed(1))),
+    [setZoom]
+  );
+
+  const handleToggleTypewriter = useCallback(
+    () => setTypewriterMode((v) => !v),
+    [setTypewriterMode]
+  );
+
+  const handleToggleInspectorTab = useCallback(
+    (tab: "notes" | "tuner" | "highlight" | "breakdown") => {
+      setInspectorTab((cur) => (cur === tab ? null : tab));
+    },
+    [setInspectorTab]
+  );
+
+  const handleCloseInspector = useCallback(() => setInspectorTab(null), [setInspectorTab]);
+
+  const handleOpenSpellcheckModal = useCallback(() => setShowSpellcheckModal(true), []);
+
+  const handleCycleSplitPaneMode = useCallback(() => {
+    setSplitMode((m) => (m === "script" ? "beats" : m === "beats" ? "cards" : "script"));
+  }, []);
+
+  const handleCloseSplitPane = useCallback(() => setSplitMode("none"), []);
+
+  const handleJumpToBlockInScript = useCallback(
+    (idx: number) => {
+      setViewMode("script");
+      jumpToBlock(idx);
+    },
+    [jumpToBlock]
+  );
+
+  const activeDocTitle = doc?.title_page.title ?? "";
+  const activeTotalPages = layout?.total_pages ?? 0;
+  const tabBarItems = useMemo<TabBarItem[]>(() => {
+    if (!doc || !layout) return [];
+    return tabs.map((tab): TabBarItem => {
+      const isCur = tab.id === activeTabId;
+      const d = isCur ? doc : tab.doc;
+      const fp = isCur ? filePath : tab.filePath;
+      const isDirty = isCur ? dirty : tab.dirty;
+      const pageCount = isCur ? activeTotalPages : tab.layout.total_pages;
+      return {
+        id: tab.id,
+        label: tabDisplayLabel(fp, d, language),
+        filePath: fp,
+        pageCount,
+        dirty: isDirty,
+      };
+    });
+    // Recompute only when tab metadata, active title, active page count, dirty flag, or language changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tabs, activeTabId, activeDocTitle, activeTotalPages, filePath, dirty, language]);
 
   if (!doc || !layout) {
     return (
@@ -2400,27 +2884,22 @@ export const App: React.FC = () => {
           onOpenCommandPalette={() => setShowCommandPalette(true)}
           onToggleTheme={() => setUiTheme((u) => (u === "dark" ? "light" : "dark"))}
           onEnterFocusMode={() => setFocusMode(true)}
-          onToggleLanguage={() => setLanguage((l) => (l === "it" ? "en" : "it"))}
+          onSelectLanguage={setLanguage}
+          availableUpdateVersion={updateInfo?.available && updateInfo.version ? updateInfo.version : null}
+          onCheckForUpdates={() => {
+            if (updateInfo?.available) {
+              setShowUpdateModal(true);
+            } else {
+              void handleCheckForUpdates(false);
+            }
+          }}
         />
       )}
 
       {/* Multi-Document Studio Tab Bar */}
       {!focusMode && tabs.length > 0 && (
         <TabBar
-          tabs={tabs.map((tab): TabBarItem => {
-            const isCur = tab.id === activeTabId;
-            const d = isCur ? doc : tab.doc;
-            const l = isCur ? layout : tab.layout;
-            const fp = isCur ? filePath : tab.filePath;
-            const isDirty = isCur ? dirty : tab.dirty;
-            return {
-              id: tab.id,
-              label: tabDisplayLabel(fp, d, language),
-              filePath: fp,
-              pageCount: l.total_pages,
-              dirty: isDirty,
-            };
-          })}
+          tabs={tabBarItems}
           activeTabId={activeTabId}
           language={language}
           onSelectTab={handleSelectTab}
@@ -2439,7 +2918,7 @@ export const App: React.FC = () => {
               ref={findInputRef}
               className="search-input"
               style={{ width: 230 }}
-              placeholder="Find in script..."
+              placeholder={t(language, "findPlaceholder")}
               value={searchQuery}
               onChange={(e) => {
                 setSearchQuery(e.target.value);
@@ -2462,10 +2941,10 @@ export const App: React.FC = () => {
                 : "0 / 0"}
             </span>
             <button className="btn" onClick={() => jumpToSearchMatch(-1)}>
-              Prev
+              {t(language, "prev")}
             </button>
             <button className="btn" onClick={() => jumpToSearchMatch(1)}>
-              Next
+              {t(language, "next")}
             </button>
             <label className="checkbox-row" style={{ fontSize: 11 }}>
               <input
@@ -2479,7 +2958,7 @@ export const App: React.FC = () => {
               className="btn"
               onClick={() => setShowReplaceRow((r) => !r)}
             >
-              {showReplaceRow ? "Hide Replace" : "Replace..."}
+              {showReplaceRow ? t(language, "hideReplace") : t(language, "replaceBtn")}
             </button>
             <button className="btn" onClick={() => setShowFindBar(false)}>
               <X size={13} />
@@ -2492,7 +2971,7 @@ export const App: React.FC = () => {
               <input
                 className="search-input"
                 style={{ width: 230 }}
-                placeholder="Replace with..."
+                placeholder={t(language, "replacePlaceholder")}
                 value={replaceText}
                 onChange={(e) => setReplaceText(e.target.value)}
               />
@@ -2501,7 +2980,7 @@ export const App: React.FC = () => {
                 disabled={!searchQuery.trim()}
                 onClick={handleReplaceAll}
               >
-                Replace All ({searchMatches.length} blocks)
+                {t(language, "replaceAll")} ({searchMatches.length})
               </button>
             </div>
           )}
@@ -2517,10 +2996,7 @@ export const App: React.FC = () => {
             language={language}
             selectedBlockIndex={selectedBlockIndex}
             onSelectScene={handleSelectScene}
-            onJumpToBlock={(idx) => {
-              setViewMode("script");
-              jumpToBlock(idx);
-            }}
+            onJumpToBlock={handleJumpToBlockInScript}
             onReorderScene={handleReorderScene}
             onToggleOmitScene={handleToggleOmitScene}
             onSetSceneColor={handleSetSceneColor}
@@ -2582,25 +3058,20 @@ export const App: React.FC = () => {
             onMergeDualDialogue={handleMergeDualDialogue}
             onSplitDualDialogue={handleSplitDualDialogue}
             onUpdateDualDialogue={handleUpdateDualDialogue}
-            onOpenNotesForBlock={(idx) => {
-              setSelectedBlockIndex(idx);
-              setInspectorTab("notes");
-            }}
+            onOpenNotesForBlock={handleOpenNotesForBlock}
             spellcheckEnabled={spellcheckAvailable && spellcheckEnabled}
             spellcheckLanguage={spellcheckLanguage}
             customDictionary={customDictionary}
             onDeleteTextRange={handleDeleteTextRange}
             onAddCustomDictionaryWord={handleAddCustomDictionaryWord}
-            onOpenSpellcheckModal={() => setShowSpellcheckModal(true)}
+            onOpenSpellcheckModal={handleOpenSpellcheckModal}
             onAddAlternate={handleAddAlternate}
             onSwitchAlternate={handleSwitchAlternate}
             onDeleteAlternate={handleDeleteAlternate}
             onTagSelectionForBreakdown={handleTagSelectionForBreakdown}
             onAddBookmarkAtBlock={handleAddBookmarkAtBlock}
             showTagHighlights={showTagHighlights}
-            onZoomDelta={(delta) =>
-              setZoom((z) => Math.max(0.6, Math.min(1.6, +(z + delta).toFixed(2))))
-            }
+            onZoomDelta={handleZoomDelta}
             scrollToPageSignal={scrollToPageSignal}
             focusCaretSignal={focusCaretSignal}
           />
@@ -2615,12 +3086,8 @@ export const App: React.FC = () => {
             splitMode={splitMode}
             splitPageFilter={splitPageFilter}
             onChangeSplitPageFilter={setSplitPageFilter}
-            onCycleSplitMode={() =>
-              setSplitMode((m) =>
-                m === "script" ? "beats" : m === "beats" ? "cards" : "script"
-              )
-            }
-            onClose={() => setSplitMode("none")}
+            onCycleSplitMode={handleCycleSplitPaneMode}
+            onClose={handleCloseSplitPane}
             onUpdateBeats={handleUpdateBeats}
             onUpdateBeatConnections={handleUpdateBeatConnections}
             onUpdateBeatTemplate={handleUpdateBeatTemplate}
@@ -2638,11 +3105,8 @@ export const App: React.FC = () => {
             selectedBlockIndex={selectedBlockIndex}
             initialTab={inspectorTab}
             prefillTagText={prefillTagText}
-            onClose={() => setInspectorTab(null)}
-            onSelectBlock={(idx) => {
-              setViewMode("script");
-              jumpToBlock(idx);
-            }}
+            onClose={handleCloseInspector}
+            onSelectBlock={handleJumpToBlockInScript}
             onAddNote={handleAddNote}
             onDeleteNote={handleDeleteNote}
             onUpdateParagraphText={handleUpdateParagraphText}
@@ -2659,7 +3123,7 @@ export const App: React.FC = () => {
           <RightToolRail
             language={language}
             inspectorTab={inspectorTab}
-            onToggleTab={(tab) => setInspectorTab((cur) => (cur === tab ? null : tab))}
+            onToggleTab={handleToggleInspectorTab}
           />
         )}
       </div>
@@ -2678,10 +3142,10 @@ export const App: React.FC = () => {
           typewriterMode={typewriterMode}
           paperTheme={paperTheme}
           zoom={zoom}
-          onToggleTypewriter={() => setTypewriterMode((v) => !v)}
+          onToggleTypewriter={handleToggleTypewriter}
           onCyclePaperTheme={cyclePaperTheme}
-          onZoomOut={() => setZoom((z) => Math.max(0.6, +(z - 0.1).toFixed(1)))}
-          onZoomIn={() => setZoom((z) => Math.min(1.6, +(z + 0.1).toFixed(1)))}
+          onZoomOut={handleZoomOut}
+          onZoomIn={handleZoomIn}
         />
       )}
 
@@ -2697,7 +3161,9 @@ export const App: React.FC = () => {
       {showLayoutModal && (
         <PageLayoutModal
           doc={doc}
+          language={language}
           onChange={(next) => repaginate(next)}
+          onSaveAsPreset={handleSaveCurrentAsPreset}
           onClose={() => setShowLayoutModal(false)}
         />
       )}
@@ -2724,6 +3190,7 @@ export const App: React.FC = () => {
           onAddDictionaryWord={handleAddCustomDictionaryWord}
           onRemoveDictionaryWord={handleRemoveCustomDictionaryWord}
           onReplaceIssue={handleReplaceSpellIssue}
+          onFlushPendingDelta={flushPendingDelta}
           onJumpToBlock={(idx) => {
             setViewMode("script");
             jumpToBlock(idx);
@@ -2745,12 +3212,16 @@ export const App: React.FC = () => {
         <PdfExportModal
           language={language}
           defaultWatermark={defaultWatermark}
+          defaultBatchWatermarkTemplate={defaultBatchWatermarkTemplate}
+          defaultEmbedUnicodePdf={defaultEmbedUnicodePdf}
           hasTitlePage={doc.title_page.enabled}
           revisedCount={revisedPageCount}
           revisionSets={doc.revisions.sets}
           revisionPageCounts={revisionPageCounts}
+          defaultColorRevisionText={doc.revisions.show_text_colors}
           characters={allSpeakingCharacters}
           onExport={handleExportPdfWithOptions}
+          onBatchExport={handleBatchExportPdf}
           onClose={() => setShowPdfModal(false)}
         />
       )}
@@ -2769,8 +3240,13 @@ export const App: React.FC = () => {
         <TemplatePickerModal
           language={language}
           initialMode={templateModalMode}
+          customPresets={customPresets}
+          defaultTemplateId={defaultTemplateId}
           onPickTemplate={handleNewFromTemplate}
           onApplyFormatTemplate={handleApplyFormatTemplate}
+          onSaveCurrentAsPreset={handleSaveCurrentAsPreset}
+          onDeleteCustomPreset={handleDeleteCustomPreset}
+          onSetDefaultTemplate={handleSetDefaultTemplate}
           onClose={() => setTemplateModalMode(null)}
         />
       )}
@@ -2814,6 +3290,21 @@ export const App: React.FC = () => {
         />
       )}
 
+      {showUpdateModal && (
+        <UpdateModal
+          language={language}
+          checking={checkingUpdate}
+          updateInfo={updateInfo}
+          error={updateError}
+          hasUnsavedChanges={dirty || tabs.some((tab) => tab.id !== activeTabId && tab.dirty)}
+          installing={installingUpdate}
+          progress={updateProgress}
+          onCheckAgain={() => void handleCheckForUpdates(false)}
+          onInstall={() => void handleInstallUpdate()}
+          onClose={() => setShowUpdateModal(false)}
+        />
+      )}
+
       {showElementSettingsModal && (
         <ElementSettingsModal
           doc={doc}
@@ -2842,6 +3333,38 @@ export const App: React.FC = () => {
           language={language}
           actionLabel={pendingUnsavedAction.label}
           onSaveAndContinue={async () => {
+            if (pendingUnsavedAction.isAppClose) {
+              // Save ALL dirty tabs (active + inactive) before confirming window close!
+              await flushPendingDelta();
+              const snapshot = snapshotCurrentIntoTabs(tabs);
+              for (const tab of snapshot) {
+                if (!tab.dirty) continue;
+                let targetPath = tab.filePath;
+                if (!targetPath) {
+                  const picked = await save({
+                    defaultPath: safeDefaultFilename(tab.doc.title_page.title, ".fdx"),
+                    filters: [{ name: "Screenplay (.fdx)", extensions: ["fdx"] }],
+                  });
+                  if (!picked) return; // User cancelled -> abort closing app!
+                  targetPath = picked;
+                }
+                try {
+                  await invoke("save_fdx", {
+                    path: targetPath,
+                    doc: tab.id === activeTabId ? null : tab.doc,
+                  });
+                } catch (err) {
+                  setStatusMessage(`Save failed: ${String(err)}`);
+                  return;
+                }
+              }
+              setDirty(false);
+              setTabs((cur) => cur.map((t) => ({ ...t, dirty: false })));
+              const fn = pendingUnsavedAction.run;
+              setPendingUnsavedAction(null);
+              await fn();
+              return;
+            }
             const ok = await handleSaveFdx(false);
             if (ok) {
               const fn = pendingUnsavedAction.run;

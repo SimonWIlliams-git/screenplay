@@ -192,21 +192,23 @@ export const BeatBoardView: React.FC<BeatBoardViewProps> = ({
     onUpdateBeats([...beats, next]);
   };
 
+  const dragRafRef = useRef<number>(0);
+  const pendingDragCoordsRef = useRef<{ x: number; y: number } | null>(null);
+
   const syncFromScenes = () => {
     const cols = Math.max(1, lanes.length || 4);
     const colW = lanes.length > 0 ? lanes[0].width + 20 : 276;
     const rowH = 186;
     const topY = lanes.length > 0 ? 86 : 28;
+    const colCounts = new Array<number>(cols).fill(0);
+    const totalScenes = Math.max(1, layout.scenes.length);
     const generated: BeatCard[] = layout.scenes.map((sc, idx) => {
-      const col = lanes.length > 0 ? Math.min(cols - 1, Math.floor((idx * cols) / Math.max(1, layout.scenes.length))) : idx % cols;
-      const laneX = lanes[col] ? lanes[col].x + 22 : 28 + col * colW;
-      const rowInCol =
+      const col =
         lanes.length > 0
-          ? layout.scenes
-              .slice(0, idx)
-              .filter((_, j) => Math.min(cols - 1, Math.floor((j * cols) / Math.max(1, layout.scenes.length))) === col)
-              .length
-          : Math.floor(idx / cols);
+          ? Math.min(cols - 1, Math.floor((idx * cols) / totalScenes))
+          : idx % cols;
+      const laneX = lanes[col] ? lanes[col].x + 22 : 28 + col * colW;
+      const rowInCol = colCounts[col]++;
       return {
         id: crypto.randomUUID(),
         title: `${sc.number || idx + 1}. ${sc.heading}`,
@@ -283,14 +285,32 @@ export const BeatBoardView: React.FC<BeatBoardViewProps> = ({
     const rect = boardRef.current.getBoundingClientRect();
     const curX = (e.clientX - rect.left + boardRef.current.scrollLeft) / boardZoom;
     const curY = (e.clientY - rect.top + boardRef.current.scrollTop) / boardZoom;
-    const nx = Math.max(8, curX - dragging.offsetX);
-    const ny = Math.max(8, curY - dragging.offsetY);
-    setDragging((prev) => (prev ? { ...prev, x: Math.round(nx), y: Math.round(ny) } : null));
+    const nx = Math.max(8, Math.round(curX - dragging.offsetX));
+    const ny = Math.max(8, Math.round(curY - dragging.offsetY));
+    pendingDragCoordsRef.current = { x: nx, y: ny };
+    if (!dragRafRef.current) {
+      dragRafRef.current = requestAnimationFrame(() => {
+        dragRafRef.current = 0;
+        const coords = pendingDragCoordsRef.current;
+        if (!coords) return;
+        setDragging((prev) =>
+          prev && (prev.x !== coords.x || prev.y !== coords.y)
+            ? { ...prev, x: coords.x, y: coords.y }
+            : prev
+        );
+      });
+    }
   };
 
   const commitDrag = () => {
+    if (dragRafRef.current) {
+      cancelAnimationFrame(dragRafRef.current);
+      dragRafRef.current = 0;
+    }
     if (!dragging) return;
-    updateBeat(dragging.id, { x: dragging.x, y: dragging.y });
+    const finalCoords = pendingDragCoordsRef.current ?? { x: dragging.x, y: dragging.y };
+    pendingDragCoordsRef.current = null;
+    updateBeat(dragging.id, { x: finalCoords.x, y: finalCoords.y });
     setDragging(null);
   };
 
@@ -607,6 +627,7 @@ export const BeatBoardView: React.FC<BeatBoardViewProps> = ({
                   <div
                     className="beat-card-dragbar"
                     onPointerDown={(e) => {
+                      if ((e.target as HTMLElement | null)?.closest("button")) return;
                       if (!boardRef.current || connectingFromId) return;
                       const rect = boardRef.current.getBoundingClientRect();
                       const curX = (e.clientX - rect.left + boardRef.current.scrollLeft) / boardZoom;

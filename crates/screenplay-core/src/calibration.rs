@@ -298,11 +298,14 @@ fn extract_pdf_font_style_map(pdf_bytes: &[u8]) -> HashMap<String, (bool, bool)>
             .next()
             .unwrap_or("");
         let lower = name.to_ascii_lowercase();
-        let bold = lower.contains("bold") || lower.contains("-bd") || lower.contains("courbd");
+        let stripped = lower.split('+').next_back().unwrap_or(&lower);
+        let bold = lower.contains("bold") || lower.contains("-bd") || lower.contains("courbd") || stripped == "courb";
         let italic = lower.contains("italic")
             || lower.contains("oblique")
             || lower.contains("-it")
-            || lower.contains("couri");
+            || stripped == "couri"
+            || stripped.starts_with("couri-")
+            || stripped.contains("courbi");
         let lookback_start = abs.saturating_sub(320);
         let lookback = String::from_utf8_lossy(&pdf_bytes[lookback_start..abs]);
         if let Some(obj_pos) = lookback.rfind(" 0 obj") {
@@ -725,7 +728,10 @@ fn decode_hex_cid_block(block: &str, cmap: &HashMap<u16, char>) -> String {
             while i < bytes.len() && bytes[i] != b'>' {
                 i += 1;
             }
-            let hex = &block[start..i];
+            let hex: String = block[start..i]
+                .chars()
+                .filter(|c| c.is_ascii_hexdigit())
+                .collect();
             let mut j = 0;
             while j + 4 <= hex.len() {
                 if let Ok(code) = u16::from_str_radix(&hex[j..j + 4], 16) {

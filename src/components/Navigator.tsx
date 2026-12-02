@@ -64,17 +64,21 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
   const bookmarks = doc.bookmarks ?? [];
 
   const isFiltered = query.trim().length > 0;
-  const filtered = scenes
-    .map((scene, ord) => ({ scene, ord }))
-    .filter(({ scene }) => {
-      const q = query.trim().toLowerCase();
-      if (!q) return true;
-      return (
-        scene.heading.toLowerCase().includes(q) ||
-        scene.number.toLowerCase().includes(q) ||
-        scene.start_page.toLowerCase().includes(q)
-      );
-    });
+  const queryLower = query.trim().toLowerCase();
+  const filtered = useMemo(
+    () =>
+      scenes
+        .map((scene, ord) => ({ scene, ord }))
+        .filter(({ scene }) => {
+          if (!queryLower) return true;
+          return (
+            scene.heading.toLowerCase().includes(queryLower) ||
+            scene.number.toLowerCase().includes(queryLower) ||
+            scene.start_page.toLowerCase().includes(queryLower)
+          );
+        }),
+    [scenes, queryLower]
+  );
 
   const sceneColorFor = (blockIndex: number): string | null => {
     const blk = doc.blocks[blockIndex];
@@ -84,8 +88,9 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
     return null;
   };
 
-  // Build hierarchical Outline tree (resolving each group's immutable paragraph_id!)
+  // Build hierarchical Outline tree ONLY when the Outline tab is active!
   const outlineTree = useMemo(() => {
+    if (navTab !== "outline") return [];
     const resolved = outlineGroups
       .map((g) => ({
         group: g,
@@ -115,7 +120,7 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
       items.push({ group: g, scenes: members });
     }
     return items;
-  }, [doc, outlineGroups, filtered]);
+  }, [navTab, doc, outlineGroups, filtered]);
 
   const handleAddOutlineGroup = () => {
     const title =

@@ -171,6 +171,7 @@ export interface RevisionConfig {
   active: boolean;
   active_set_id: number;
   show_page_colors: boolean;
+  show_text_colors: boolean;
   sets: RevisionSet[];
 }
 
@@ -380,6 +381,53 @@ export interface LayoutDelta {
   scenes: SceneLayoutSummary[] | null;
 }
 
+export interface HistoryState {
+  can_undo: boolean;
+  can_redo: boolean;
+}
+
+export interface SpliceDeltaResult {
+  layout_delta: LayoutDelta;
+  smart_type: SmartTypeLists | null;
+  can_undo: boolean;
+  can_redo: boolean;
+}
+
+export interface MetaSnapshotPayload {
+  beats: BeatCard[];
+  beat_connections: BeatConnection[];
+  beat_board_template: string;
+  character_highlights: Record<string, string>;
+  outline_groups: OutlineGroup[];
+  bookmarks: Bookmark[];
+  tags: ScriptTag[];
+}
+
+export type UndoRedoPatch =
+  | {
+      kind: "SpliceBlocks";
+      start_index: number;
+      remove_count: number;
+      insert_blocks: ContentBlock[];
+      layout_delta: LayoutDelta;
+      smart_type: SmartTypeLists | null;
+    }
+  | {
+      kind: "Meta";
+      meta: MetaSnapshotPayload;
+    }
+  | {
+      kind: "FullBundle";
+      bundle: DocumentBundle;
+    };
+
+export interface UndoRedoDeltaResult {
+  patch: UndoRedoPatch;
+  selected_block_index: number | null;
+  can_undo: boolean;
+  can_redo: boolean;
+}
+
 export interface DocumentBundle {
   document: DocumentModel;
   layout: LayoutDocument;
@@ -465,7 +513,32 @@ export interface CalibrationReport {
   diffs: PageParityDiff[];
 }
 
-export type UiLanguage = "it" | "en";
+export type UiLanguage = "en" | "it" | "es" | "fr" | "de" | "pt";
+
+export const UI_LANGUAGES: {
+  code: UiLanguage;
+  shortLabel: string;
+  nativeName: string;
+}[] = [
+  { code: "en", shortLabel: "EN", nativeName: "English" },
+  { code: "it", shortLabel: "IT", nativeName: "Italiano" },
+  { code: "es", shortLabel: "ES", nativeName: "Español" },
+  { code: "fr", shortLabel: "FR", nativeName: "Français" },
+  { code: "de", shortLabel: "DE", nativeName: "Deutsch" },
+  { code: "pt", shortLabel: "PT", nativeName: "Português" },
+];
+
+export function isUiLanguage(value: unknown): value is UiLanguage {
+  return (
+    value === "en" ||
+    value === "it" ||
+    value === "es" ||
+    value === "fr" ||
+    value === "de" ||
+    value === "pt"
+  );
+}
+
 export type UiTheme = "dark" | "light";
 
 export interface PdfExportOptions {
@@ -477,7 +550,34 @@ export interface PdfExportOptions {
   sides_character: string | null;
   embed_unicode_font: boolean;
   revision_set_id: number | null;
+  color_revision_text: boolean;
 }
+
+export interface BatchPdfExportRequest {
+  recipients: string[];
+  watermarkTemplate: string;
+  dateStamp: string | null;
+  options: PdfExportOptions;
+}
+
+export interface BatchPdfExportResult {
+  exportedCount: number;
+  outputDir: string;
+  filenames: string[];
+}
+
+export interface CustomFormatPreset {
+  id: string;
+  name: string;
+  page_layout: PageLayout;
+  element_settings: ElementSetting[];
+  mores_and_continueds: MoresAndContinueds;
+  header_and_footer: HeaderAndFooter;
+  show_page_colors?: boolean;
+  show_text_colors?: boolean;
+}
+
+export type InspectorTabKey = "notes" | "tuner" | "highlight" | "breakdown" | null;
 
 export interface UserSettings {
   paper_theme: "white" | "warm" | "night";
@@ -489,6 +589,13 @@ export interface UserSettings {
   spellcheck_language: string;
   custom_dictionary: string[];
   ui_theme?: UiTheme;
+  default_template_id?: string;
+  custom_presets?: CustomFormatPreset[];
+  show_navigator?: boolean;
+  show_tag_highlights?: boolean;
+  inspector_tab?: InspectorTabKey;
+  default_embed_unicode_pdf?: boolean;
+  default_batch_watermark_template?: string;
 }
 
 export interface SpellIssue {
@@ -564,6 +671,14 @@ export function resolveBlockIndex(
   fallbackIndex: number
 ): number {
   if (paragraphId) {
+    // O(1) fast path: in the common case the block is still at fallbackIndex
+    if (
+      fallbackIndex >= 0 &&
+      fallbackIndex < doc.blocks.length &&
+      doc.blocks[fallbackIndex].data.id === paragraphId
+    ) {
+      return fallbackIndex;
+    }
     const found = doc.blocks.findIndex((b) => b.data.id === paragraphId);
     if (found !== -1) return found;
   }

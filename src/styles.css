@@ -591,6 +591,7 @@ body,
   flex-shrink: 0;
   font-family: var(--script-font);
   user-select: text;
+  contain: layout style;
 }
 
 .page-badge-tag {
@@ -637,7 +638,6 @@ body,
   white-space: pre;
   cursor: text;
   border-radius: 2px;
-  transition: background 0.08s;
 }
 
 .script-line:hover {

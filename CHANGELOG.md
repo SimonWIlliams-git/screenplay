@@ -2,6 +2,38 @@
 
 All notable changes to **Screenplay** will be documented in this file.
 
+## [0.2.0] - Production Upgrades, Importers, Localization & Engine Optimization
+
+### Added
+- **Direct `.fadein` / `.osf` & `.highland` Importers (`screenplay-core::osf_highland_import`)**:
+  - Imports **Fade In Pro** (`.fadein` ZIP containers and plain `.osf` XML) preserving title page metadata, scene numbers, notes, revisions, synopses, inline formatting, and two-column/single-flag Dual Dialogue.
+  - Imports **Highland 2 / Pro** (`.highland` ZIP containers) via an upgraded Fountain parser supporting inline boneyards, notes, lyric/centered lines, dual dialogue, and multi-line title page metadata.
+- **Batch Anti-Leak Watermarked PDFs & Colored Revision Text (`screenplay-core::pdf`)**:
+  - Export up to 500 individually watermarked PDFs for cast, producers, and crew in a single batch (`CONFIDENTIAL — {NAME}` + optional date stamp) with sanitized, deduplicated filenames and shared pagination.
+  - Optional colored ink for revised lines and right-margin revision marks (`*`) both on-screen (with contrast-safe Night paper lifting) and in exported PDFs / `.fdx`.
+- **Reusable Custom Format Presets & Extended Preference Persistence**:
+  - Save any document's page layout, paper size (e.g. European A4), margins, element settings, and header/footer as a named **Custom Format Preset**, set any built-in or custom preset as the 1-click startup default, and persist UI theme, language, navigator/inspector/tag preferences, and PDF export defaults across restarts.
+- **6 UI Languages with OS Locale Auto-Detection (`src/i18n.ts`)**:
+  - Added full **Spanish (`es`)**, **French (`fr`)**, **German (`de`)**, and **Portuguese (`pt`)** translations alongside English and Italian.
+- **Built-In Signed Auto-Updater (Tauri v2 Updater)**:
+  - Offline-safe background update check against GitHub Releases with Ed25519 signature verification, download progress UI, and 1-click install & restart.
+
+### Performance
+- **Rust Pagination Engine (`screenplay-core::paginator`)**:
+  - Switched `LayoutDocument.pages`, `LayoutDelta.changed_pages`, and `PaginationWrapCache` to `Arc<LayoutPage>` with `Arc::ptr_eq` diff short-circuiting and `Arc<Vec<WrappedLine>>` wrap hits.
+  - Added **suffix/tail convergence** and O(1) unchanged fast-path, unlocked incremental checkpoints (up to 256) when `scenes_locked == true`, eliminated per-keystroke `format!("{:?}")` heap allocations, and optimized `refresh_smart_type` & `resolve_block_index`.
+  - Live typing on a 115-page feature screenplay now repaginates + diffs in **~1.0 ms** regardless of position (Page 1, Page 60, or Page 115).
+- **Shared-Stream Batch Watermarked PDFs (`screenplay-core::pdf`)**:
+  - Pre-compresses page bodies, WGA page-color rects, and embedded TrueType font subsets **once** per batch and composes per-recipient PDFs via `/Contents [bg? wm_id body_id]` streaming directly to disk (~83× faster: 100 TTF-embedded 115-page copies in **~23 ms** at constant memory).
+- **Structural & Undo/Redo Delta IPC (`src-tauri`)**:
+  - Added `splice_blocks_delta_cmd`, `undo_delta_cmd`, `redo_delta_cmd`, and `switch_cached_tab_with_history_cmd` so Enter, Split, Backspace, Delete, Page Break, Notes, Dual Dialogue, and `Ctrl+Z`/`Ctrl+Y` transmit ~200 B–3 KB deltas instead of full 2–4 MB bundles and preserve 200 undo levels.
+  - Added `edit_revision` autosave skip + early `Arc<Document>` drop before disk fsync, cached Rust spellcheck whitelist (`Arc<HashSet<String>>`) + zero-copy UTF-16 buffer reuse on Windows, async `list_recent_files` / `list_backups` / `spellcheck_available_cmd`, and leaner release build profile (`crate-type = ["rlib"]`, `panic = "abort"`).
+- **React Frontend Rendering (`src/`)**:
+  - Made `flatVisualLines` lazy with O(log N) binary search, O(log P) `activeAnchor` lookup, rAF-gated viewport scroll & drag selection, `contain: layout style` on `.page-sheet`, simplified unstyled line spans, memoized `InspectorPanel`/`SplitViewPane`/`PageLinesLayer` props with `useDeferredValue`, progressive rendering in `SplitViewPane` and `DiffViewerModal`, and debounced `BeatBoardView` metadata sync.
+
+### Fixed
+- Hardened edge cases discovered in a full-stack audit across pagination (A-page alpha suffixes, `LockedPages` unlock serialization, sentence-split lookahead, `scenes_locked` A-scene numbering), `.fdx`/`.fountain`/`.docx`/`.pdf` importers & exporters, `rename_character` word boundaries, UTF-16 inline run styling, undo snapshot eviction integrity, cross-tab dirty guards, and React modal/editor synchronization.
+
 ## [0.1.1] - Encrypted PDF Import Fix
 
 ### Fixed

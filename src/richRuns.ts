@@ -31,7 +31,8 @@ export function normalizeRuns(runs: TextRun[]): TextRun[] {
       stylesEqual(prev.style, r.style) &&
       prev.revision_id === r.revision_id &&
       prev.font === r.font &&
-      prev.size === r.size
+      prev.size === r.size &&
+      prev.color === r.color
     ) {
       prev.text += r.text;
     } else {
@@ -54,6 +55,9 @@ export function normalizeRuns(runs: TextRun[]): TextRun[] {
 interface CharCell {
   ch: string;
   style: TextStyle;
+  font: string | null;
+  size: number | null;
+  color: string | null;
   revision_id: number | null;
 }
 
@@ -64,6 +68,9 @@ function runsToCells(runs: TextRun[]): CharCell[] {
       cells.push({
         ch,
         style: { ...r.style },
+        font: r.font ?? null,
+        size: r.size ?? null,
+        color: r.color ?? null,
         revision_id: r.revision_id,
       });
     }
@@ -75,9 +82,9 @@ function cellsToRuns(cells: CharCell[]): TextRun[] {
   const runs: TextRun[] = cells.map((c) => ({
     text: c.ch,
     style: c.style,
-    font: null,
-    size: null,
-    color: null,
+    font: c.font,
+    size: c.size,
+    color: c.color,
     revision_id: c.revision_id,
   }));
   return normalizeRuns(runs);
@@ -116,16 +123,15 @@ export function applyTextEditPreservingStyles(
     newSuffix--;
   }
 
-  const inheritStyle =
-    prefix > 0
-      ? { ...oldCells[prefix - 1].style }
-      : oldCells[0]
-      ? { ...oldCells[0].style }
-      : defaultTextStyle();
+  const inheritCell = prefix > 0 ? oldCells[prefix - 1] : oldCells[0];
+  const inheritStyle = inheritCell ? { ...inheritCell.style } : defaultTextStyle();
 
   const inserted: CharCell[] = newChars.slice(prefix, newSuffix).map((ch) => ({
     ch,
     style: { ...inheritStyle },
+    font: inheritCell?.font ?? null,
+    size: inheritCell?.size ?? null,
+    color: inheritCell?.color ?? null,
     revision_id: activeRevId,
   }));
 

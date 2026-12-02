@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useDeferredValue, useEffect, useMemo, useState } from "react";
 import { FileDown, Highlighter, MessageSquare, Mic, Plus, Tag, Trash2, X } from "lucide-react";
 import {
   BREAKDOWN_CATEGORIES,
@@ -35,7 +35,7 @@ interface InspectorPanelProps {
 const NOTE_COLORS = ["#FFE680", "#A8E6CF", "#FFAAA5", "#A0C4FF", "#E0BBE4"];
 const HIGHLIGHT_COLORS = ["#FFF3B0", "#D4F5DD", "#D8ECFF", "#FFE0EB", "#EDE0FF", "#FFE5CC"];
 
-export const InspectorPanel: React.FC<InspectorPanelProps> = ({
+export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
   doc,
   layout,
   language,
@@ -53,6 +53,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   showTagHighlights,
   onToggleTagHighlights,
 }) => {
+  const deferredDoc = useDeferredValue(doc);
+  const deferredLayout = useDeferredValue(layout);
   const [tab, setTab] = useState<"notes" | "tuner" | "highlight" | "breakdown">(initialTab);
   const [noteText, setNoteText] = useState("");
   const [noteAuthor, setNoteAuthor] = useState("Writer");
@@ -98,10 +100,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const activeBlock = doc.blocks[selectedBlockIndex];
   const activeParagraph = activeBlock?.kind === "Paragraph" ? activeBlock.data : null;
 
-  // All ScriptNotes across the entire screenplay
+  // All ScriptNotes across the entire screenplay (deferred so typing never janks!)
   const allNotes = useMemo(() => {
     const out: { blockIndex: number; snippet: string; note: ScriptNote }[] = [];
-    doc.blocks.forEach((blk, idx) => {
+    deferredDoc.blocks.forEach((blk, idx) => {
       if (blk.kind === "Paragraph" && blk.data.notes.length > 0) {
         const snippet = paragraphPlainText(blk.data).slice(0, 42);
         for (const n of blk.data.notes) {
@@ -110,11 +112,26 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
       }
     });
     return out;
-  }, [doc.blocks]);
+  }, [deferredDoc.blocks]);
 
-  // Dialogue Tuner: list every character & all their dialogue blocks with scene/page location
-  const { characters, tunerItems } = useMemo(() => {
+  // Dialogue Tuner & Cast Highlight: computed ONLY when Tuner or Cast tab is active!
+  const { characters, tunerItems, speechCounts } = useMemo(() => {
+    if (tab !== "tuner" && tab !== "highlight") {
+      return {
+        characters: [] as string[],
+        tunerItems: [] as {
+          blockIndex: number;
+          character: string;
+          sceneHeading: string;
+          pageLabel: string;
+          text: string;
+        }[],
+        speechCounts: new Map<string, number>(),
+      };
+    }
+
     const charSet = new Set<string>();
+    const counts = new Map<string, number>();
     const items: {
       blockIndex: number;
       character: string;
@@ -123,38 +140,65 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
       text: string;
     }[] = [];
 
-    // Build block_index -> page label map from layout
+    // Build block_index -> page label map ONLY for Tuner tab (Highlight tab only needs character names!)
     const blockToPage = new Map<number, string>();
-    for (const pg of layout.pages) {
-      for (const ln of pg.lines) {
-        if (!blockToPage.has(ln.block_index)) {
-          blockToPage.set(ln.block_index, pg.label);
+    if (tab === "tuner") {
+      for (const pg of deferredLayout.pages) {
+        for (const ln of pg.lines) {
+          if (!blockToPage.has(ln.block_index)) {
+            blockToPage.set(ln.block_index, pg.label);
+          }
         }
       }
     }
 
     let currentScene = "(Opening)";
     let currentSpeaker = "";
-    doc.blocks.forEach((blk, idx) => {
-      if (blk.kind !== "Paragraph") return;
+    deferredDoc.blocks.forEach((blk, idx) => {
+      if (blk.kind === "DualDialogue") {
+        currentSpeaker = "";
+        for (const side of [blk.data.left, blk.data.right]) {
+          let sideSpeaker = "";
+          for (const p of side) {
+            const txt = paragraphPlainText(p);
+            if (p.element_type === "Character") {
+              const base = txt.split("(")[0].trim().toUpperCase();
+              if (base) {
+                charSet.add(base);
+                sideSpeaker = base;
+              }
+            } else if (tab === "tuner" && p.element_type === "Dialogue" && sideSpeaker) {
+              counts.set(sideSpeaker, (counts.get(sideSpeaker) ?? 0) + 1);
+              items.push({
+                blockIndex: idx,
+                character: sideSpeaker,
+                sceneHeading: currentScene,
+                pageLabel: blockToPage.get(idx) ?? "1",
+                text: txt,
+              });
+            }
+          }
+        }
+        return;
+      }
       const p = blk.data;
-      const txt = paragraphPlainText(p);
       if (p.element_type === "SceneHeading") {
-        currentScene = txt.toUpperCase();
+        if (tab === "tuner") currentScene = paragraphPlainText(p).toUpperCase();
         currentSpeaker = "";
       } else if (p.element_type === "Character") {
-        const base = txt.split("(")[0].trim().toUpperCase();
+        const base = paragraphPlainText(p).split("(")[0].trim().toUpperCase();
         if (base) {
           charSet.add(base);
           currentSpeaker = base;
         }
-      } else if (p.element_type === "Dialogue" && currentSpeaker) {
+      } else if (tab === "tuner" && p.element_type === "Dialogue" && currentSpeaker) {
+        counts.set(currentSpeaker, (counts.get(currentSpeaker) ?? 0) + 1);
         items.push({
           blockIndex: idx,
           character: currentSpeaker,
           sceneHeading: currentScene,
           pageLabel: blockToPage.get(idx) ?? "1",
-          text: txt,
+          text: paragraphPlainText(p),
         });
       } else if (p.element_type !== "Parenthetical") {
         currentSpeaker = "";
@@ -162,11 +206,14 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     });
 
     const sortedChars = Array.from(charSet).sort();
-    return { characters: sortedChars, tunerItems: items };
-  }, [doc.blocks, layout.pages]);
+    return { characters: sortedChars, tunerItems: items, speechCounts: counts };
+  }, [tab, deferredDoc.blocks, deferredLayout.pages]);
 
   const activeChar = selectedCharacter || characters[0] || "";
-  const filteredDialogue = tunerItems.filter((it) => it.character === activeChar);
+  const filteredDialogue = useMemo(
+    () => (tab === "tuner" ? tunerItems.filter((it) => it.character === activeChar) : []),
+    [tab, tunerItems, activeChar]
+  );
 
   const handleCreateNote = () => {
     if (!activeParagraph || !noteText.trim()) return;
@@ -574,7 +621,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             ) : (
               characters.map((c) => (
                 <option key={c} value={c}>
-                  {c} ({tunerItems.filter((it) => it.character === c).length} speeches)
+                  {c} ({speechCounts.get(c) ?? 0} speeches)
                 </option>
               ))
             )}
@@ -607,4 +654,4 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
       )}
     </aside>
   );
-};
+});

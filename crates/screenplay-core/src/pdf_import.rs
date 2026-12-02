@@ -136,9 +136,11 @@ pub fn import_pdf(pdf_bytes: &[u8]) -> Result<Document, String> {
             }
         };
 
-        for (row_idx, row) in rows.into_iter().enumerate() {
+        let mut seen_body_row_on_page = false;
+        for row in rows {
             match row {
                 PdfRow::Dual { left, right } => {
+                    seen_body_row_on_page = true;
                     let row_y = left.y_in;
                     if let Some((_, _, last_y)) = &active_dual {
                         if (row_y - last_y).abs() > 0.45 {
@@ -188,15 +190,19 @@ pub fn import_pdf(pdf_bytes: &[u8]) -> Result<Document, String> {
                         continue;
                     }
 
-                    if row_idx == 0
+                    if !seen_body_row_on_page
                         && pending_dialogue_contd
                         && line.x_in >= 2.95
                         && (upper.ends_with("(CONT'D)") || upper.ends_with("(SEGUE)"))
                     {
                         prev_el = Some(ElementType::Dialogue);
                         prev_y = Some(line.y_in);
+                        seen_body_row_on_page = true;
                         continue;
                     }
+
+                    let is_first_body_row = !seen_body_row_on_page;
+                    seen_body_row_on_page = true;
 
                     let dy = prev_y.map(|py| (line.y_in - py).abs()).unwrap_or(1.0);
                     let is_contiguous = dy <= 0.24;
@@ -212,7 +218,7 @@ pub fn import_pdf(pdf_bytes: &[u8]) -> Result<Document, String> {
 
                     inside_paren = el == ElementType::Parenthetical && !trimmed.ends_with(')');
 
-                    let action_cross_page_merge = row_idx == 0
+                    let action_cross_page_merge = is_first_body_row
                         && el == ElementType::Action
                         && matches!(
                             doc.blocks.last(),
@@ -542,7 +548,15 @@ fn detect_repeated_running_headers_footers(
 ) -> std::collections::HashSet<String> {
     let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for page in pages {
-        let mut sorted = page.clone();
+        // Pre-filter to top/bottom margin band (with 0.1" row-clustering tolerance) BEFORE cloning/sorting!
+        let mut sorted: Vec<PdfStyledFragment> = page
+            .iter()
+            .filter(|f| f.y_in < 0.95 || f.y_in > page_h_in - 0.95)
+            .cloned()
+            .collect();
+        if sorted.is_empty() {
+            continue;
+        }
         sorted.sort_by(|a, b| {
             a.y_in
                 .partial_cmp(&b.y_in)
@@ -673,13 +687,15 @@ fn detect_a4_mediabox(pdf_bytes: &[u8]) -> bool {
         let abs = cursor + rel;
         let end = (abs + 72).min(pdf_bytes.len());
         let slice = String::from_utf8_lossy(&pdf_bytes[abs..end]);
-        if let (Some(open), Some(close)) = (slice.find('['), slice.find(']')) {
-            let nums: Vec<f64> = slice[open + 1..close]
-                .split_whitespace()
-                .filter_map(|t| t.parse::<f64>().ok())
-                .collect();
-            if nums.len() == 4 && nums[3] > 820.0 {
-                return true;
+        if let Some(open) = slice.find('[') {
+            if let Some(close_rel) = slice[open + 1..].find(']') {
+                let nums: Vec<f64> = slice[open + 1..open + 1 + close_rel]
+                    .split_whitespace()
+                    .filter_map(|t| t.parse::<f64>().ok())
+                    .collect();
+                if nums.len() == 4 && nums[3] > 820.0 {
+                    return true;
+                }
             }
         }
         cursor = abs + needle.len();

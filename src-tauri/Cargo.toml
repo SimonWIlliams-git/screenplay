@@ -8,7 +8,7 @@ repository.workspace = true
 
 [lib]
 name = "screenplay_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -17,6 +17,7 @@ tauri-build = { version = "2", features = [] }
 screenplay-core = { path = "../crates/screenplay-core" }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
+tauri-plugin-updater = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

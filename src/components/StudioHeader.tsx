@@ -1,5 +1,6 @@
 import React from "react";
 import {
+  ArrowUpCircle,
   BarChart3,
   BookOpen,
   CheckCircle2,
@@ -29,7 +30,7 @@ import {
   Undo2,
   Unlock,
 } from "lucide-react";
-import { DocumentModel, UiLanguage, UiTheme } from "../types";
+import { DocumentModel, UI_LANGUAGES, UiLanguage, UiTheme } from "../types";
 import { t } from "../i18n";
 
 export type StudioMenuKey = "file" | "edit" | "format" | "production" | null;
@@ -86,7 +87,9 @@ interface StudioHeaderProps {
   onOpenCommandPalette: () => void;
   onToggleTheme: () => void;
   onEnterFocusMode: () => void;
-  onToggleLanguage: () => void;
+  onSelectLanguage: (lang: UiLanguage) => void;
+  availableUpdateVersion: string | null;
+  onCheckForUpdates: () => void;
 }
 
 export const StudioHeader: React.FC<StudioHeaderProps> = React.memo(({
@@ -139,7 +142,9 @@ export const StudioHeader: React.FC<StudioHeaderProps> = React.memo(({
   onOpenCommandPalette,
   onToggleTheme,
   onEnterFocusMode,
-  onToggleLanguage,
+  onSelectLanguage,
+  availableUpdateVersion,
+  onCheckForUpdates,
 }) => {
   const runMenuAction = (fn: () => void) => {
     onSetOpenMenu(null);
@@ -154,11 +159,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = React.memo(({
           className={`btn ${showNavigator ? "active" : ""}`}
           style={{ padding: "5px 6px" }}
           onClick={onToggleNavigator}
-          title={
-            language === "it"
-              ? "Mostra / Nascondi Navigatore Scene & Outline"
-              : "Toggle Scene & Outline Navigator"
-          }
+          title={t(language, "toggleNavTooltip")}
         >
           <PanelLeft size={15} />
         </button>
@@ -208,37 +209,29 @@ export const StudioHeader: React.FC<StudioHeaderProps> = React.memo(({
               className={`menu-trigger ${openMenu === "file" ? "open" : ""}`}
               onClick={() => onSetOpenMenu((m) => (m === "file" ? null : "file"))}
             >
-              File <ChevronDown size={12} />
+              {t(language, "menuFile")} <ChevronDown size={12} />
             </button>
             {openMenu === "file" && (
               <div className="studio-dropdown">
                 <button className="menu-item" onClick={() => runMenuAction(onNew)}>
                   <span className="menu-item-left">
-                    <FilePlus2 size={14} />{" "}
-                    {language === "it" ? "Nuovo da Template..." : "New from Template..."}
+                    <FilePlus2 size={14} /> {t(language, "newFromTemplate")}
                   </span>
                 </button>
                 <button className="menu-item" onClick={() => runMenuAction(onNewTab)}>
                   <span className="menu-item-left">
-                    <FilePlus2 size={14} />{" "}
-                    {language === "it" ? "Nuova Scheda Copione" : "New Script Tab"}
+                    <FilePlus2 size={14} /> {t(language, "newScriptTab")}
                   </span>
                   <span className="menu-shortcut">Ctrl+T</span>
                 </button>
                 <button className="menu-item" onClick={() => runMenuAction(onOpenFdx)}>
                   <span className="menu-item-left">
-                    <FolderOpen size={14} />{" "}
-                    {language === "it"
-                      ? "Apri (.fdx, .docx, .rtf, .pdf, .fountain)"
-                      : "Open (.fdx, .docx, .rtf, .pdf, .fountain)"}
+                    <FolderOpen size={14} /> {t(language, "openAllFormats")}
                   </span>
                 </button>
                 <button className="menu-item" onClick={() => runMenuAction(onOpenInNewTab)}>
                   <span className="menu-item-left">
-                    <FolderOpen size={14} />{" "}
-                    {language === "it"
-                      ? "Apri in Nuova Scheda..."
-                      : "Open in New Tab..."}
+                    <FolderOpen size={14} /> {t(language, "openInNewTab")}
                   </span>
                 </button>
                 <button className="menu-item" onClick={() => runMenuAction(onOpenBackups)}>
@@ -262,23 +255,18 @@ export const StudioHeader: React.FC<StudioHeaderProps> = React.memo(({
                 <div className="menu-sep" />
                 <button className="menu-item" onClick={() => runMenuAction(onExportPdf)}>
                   <span className="menu-item-left">
-                    <FileDown size={14} />{" "}
-                    {language === "it"
-                      ? "Esporta PDF / Sides / Revisioni..."
-                      : "Export PDF / Sides / Revisions..."}
+                    <FileDown size={14} /> {t(language, "exportPdfFull")}
                   </span>
                   <span className="menu-shortcut">Ctrl+E</span>
                 </button>
                 <button className="menu-item" onClick={() => runMenuAction(onExportDocx)}>
                   <span className="menu-item-left">
-                    <FileDown size={14} />{" "}
-                    {language === "it" ? "Esporta Word (.docx)" : "Export Word (.docx)"}
+                    <FileDown size={14} /> {t(language, "exportWord")}
                   </span>
                 </button>
                 <button className="menu-item" onClick={() => runMenuAction(onExportFountain)}>
                   <span className="menu-item-left">
-                    <FileDown size={14} />{" "}
-                    {language === "it" ? "Esporta .fountain" : "Export .fountain"}
+                    <FileDown size={14} /> {t(language, "exportFountain")}
                   </span>
                 </button>
                 <button className="menu-item" onClick={() => runMenuAction(onPrint)}>
@@ -286,6 +274,17 @@ export const StudioHeader: React.FC<StudioHeaderProps> = React.memo(({
                     <Printer size={14} /> {t(language, "print")}
                   </span>
                   <span className="menu-shortcut">Ctrl+P</span>
+                </button>
+                <div className="menu-sep" />
+                <button className="menu-item" onClick={() => runMenuAction(onCheckForUpdates)}>
+                  <span className="menu-item-left">
+                    <ArrowUpCircle size={14} /> {t(language, "checkForUpdates")}
+                  </span>
+                  {availableUpdateVersion && (
+                    <span className="menu-shortcut" style={{ color: "var(--accent)", fontWeight: 700 }}>
+                      v{availableUpdateVersion}
+                    </span>
+                  )}
                 </button>
               </div>
             )}
@@ -297,7 +296,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = React.memo(({
               className={`menu-trigger ${openMenu === "edit" ? "open" : ""}`}
               onClick={() => onSetOpenMenu((m) => (m === "edit" ? null : "edit"))}
             >
-              {language === "it" ? "Modifica" : "Edit"} <ChevronDown size={12} />
+              {t(language, "menuEdit")} <ChevronDown size={12} />
             </button>
             {openMenu === "edit" && (
               <div className="studio-dropdown">
@@ -307,7 +306,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = React.memo(({
                   onClick={() => runMenuAction(onUndo)}
                 >
                   <span className="menu-item-left">
-                    <Undo2 size={14} /> {language === "it" ? "Annulla" : "Undo"}
+                    <Undo2 size={14} /> {t(language, "undo")}
                   </span>
                   <span className="menu-shortcut">Ctrl+Z</span>
                 </button>
@@ -317,27 +316,25 @@ export const StudioHeader: React.FC<StudioHeaderProps> = React.memo(({
                   onClick={() => runMenuAction(onRedo)}
                 >
                   <span className="menu-item-left">
-                    <Redo2 size={14} /> {language === "it" ? "Ripeti" : "Redo"}
+                    <Redo2 size={14} /> {t(language, "redo")}
                   </span>
                   <span className="menu-shortcut">Ctrl+Y</span>
                 </button>
                 <div className="menu-sep" />
                 <button className="menu-item" onClick={() => runMenuAction(onOpenFindBar)}>
                   <span className="menu-item-left">
-                    <Search size={14} />{" "}
-                    {language === "it" ? "Trova e Sostituisci" : "Find & Replace"}
+                    <Search size={14} /> {t(language, "findAndReplace")}
                   </span>
                   <span className="menu-shortcut">Ctrl+F</span>
                 </button>
                 <button className="menu-item" onClick={() => runMenuAction(onOpenSpellcheck)}>
                   <span className="menu-item-left">
-                    <CheckCircle2 size={14} />{" "}
-                    {language === "it" ? "Ortografia & Dizionario" : "Spellcheck & Dictionary"}
+                    <CheckCircle2 size={14} /> {t(language, "spellcheckAndDict")}
                   </span>
                 </button>
                 <button className="menu-item" onClick={() => runMenuAction(onOpenSmartType)}>
                   <span className="menu-item-left">
-                    <BookOpen size={14} /> SmartType (Cast & Location)
+                    <BookOpen size={14} /> SmartType ({t(language, "cast")} &amp; {t(language, "locations")})
                   </span>
                 </button>
               </div>
@@ -350,7 +347,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = React.memo(({
               className={`menu-trigger ${openMenu === "format" ? "open" : ""}`}
               onClick={() => onSetOpenMenu((m) => (m === "format" ? null : "format"))}
             >
-              {language === "it" ? "Formato" : "Format"} <ChevronDown size={12} />
+              {t(language, "menuFormat")} <ChevronDown size={12} />
             </button>
             {openMenu === "format" && (
               <div className="studio-dropdown">
@@ -364,10 +361,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = React.memo(({
                   onClick={() => runMenuAction(onOpenFormatTemplates)}
                 >
                   <span className="menu-item-left">
-                    <Sparkles size={14} />{" "}
-                    {language === "it"
-                      ? "Cambia Modello / Formato (Film, TV 1h, Sitcom…)"
-                      : "Switch Format Template (Feature, 1-Hr TV, Sitcom…)"}
+                    <Sparkles size={14} /> {t(language, "switchFormatTemplate")}
                   </span>
                 </button>
                 <button className="menu-item" onClick={() => runMenuAction(onOpenPageLayout)}>
@@ -380,18 +374,12 @@ export const StudioHeader: React.FC<StudioHeaderProps> = React.memo(({
                   onClick={() => runMenuAction(onOpenElementSettings)}
                 >
                   <span className="menu-item-left">
-                    <SlidersHorizontal size={14} />{" "}
-                    {language === "it"
-                      ? "Elementi (Margini, Interlinea & Stili)"
-                      : "Elements (Margins, Spacing & Styles)"}
+                    <SlidersHorizontal size={14} /> {t(language, "elementsMenu")}
                   </span>
                 </button>
                 <button className="menu-item" onClick={() => runMenuAction(onOpenHeaderFooter)}>
                   <span className="menu-item-left">
-                    <FileText size={14} />{" "}
-                    {language === "it"
-                      ? "Header & Footer Dinamici"
-                      : "Dynamic Header & Footer"}
+                    <FileText size={14} /> {t(language, "dynamicHeaderFooter")}
                   </span>
                 </button>
               </div>
@@ -404,7 +392,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = React.memo(({
               className={`menu-trigger ${openMenu === "production" ? "open" : ""}`}
               onClick={() => onSetOpenMenu((m) => (m === "production" ? null : "production"))}
             >
-              {language === "it" ? "Produzione" : "Production"} <ChevronDown size={12} />
+              {t(language, "menuProduction")} <ChevronDown size={12} />
             </button>
             {openMenu === "production" && (
               <div className="studio-dropdown">
@@ -412,12 +400,8 @@ export const StudioHeader: React.FC<StudioHeaderProps> = React.memo(({
                   <span className="menu-item-left">
                     <Sparkles size={14} />{" "}
                     {doc.revisions.active
-                      ? language === "it"
-                        ? "Disattiva Modalità Revisione"
-                        : "Turn Revision Mode OFF"
-                      : language === "it"
-                      ? "Attiva Modalità Revisione"
-                      : "Turn Revision Mode ON"}
+                      ? t(language, "revisionModeOff")
+                      : t(language, "revisionModeOn")}
                   </span>
                 </button>
                 <button
@@ -425,18 +409,12 @@ export const StudioHeader: React.FC<StudioHeaderProps> = React.memo(({
                   onClick={() => runMenuAction(onOpenRevisionManager)}
                 >
                   <span className="menu-item-left">
-                    <SlidersHorizontal size={14} />{" "}
-                    {language === "it"
-                      ? "Gestione Revision Set & Colori"
-                      : "Revision Sets & Draft Colors"}
+                    <SlidersHorizontal size={14} /> {t(language, "revisionSetsMenu")}
                   </span>
                 </button>
                 <button className="menu-item" onClick={() => runMenuAction(onCompareDraft)}>
                   <span className="menu-item-left">
-                    <GitCompare size={14} />{" "}
-                    {language === "it"
-                      ? "Confronta con Bozza (Diff Visivo)..."
-                      : "Compare with Draft (Visual Diff)..."}
+                    <GitCompare size={14} /> {t(language, "compareWithDraft")}
                   </span>
                 </button>
                 <div className="menu-sep" />
@@ -444,29 +422,19 @@ export const StudioHeader: React.FC<StudioHeaderProps> = React.memo(({
                   <span className="menu-item-left">
                     {doc.locked_pages.pages_locked ? <Unlock size={14} /> : <Lock size={14} />}
                     {doc.locked_pages.pages_locked
-                      ? language === "it"
-                        ? "Sblocca Pagine"
-                        : "Unlock Pages"
-                      : language === "it"
-                      ? "Blocca Pagine (Pagine A)"
-                      : "Lock Pages (A-Pages)"}
+                      ? t(language, "unlockPagesMenu")
+                      : t(language, "lockPagesMenu")}
                   </span>
                 </button>
                 <button className="menu-item" onClick={() => runMenuAction(onLockScenes)}>
                   <span className="menu-item-left">
-                    <Lock size={14} />{" "}
-                    {language === "it"
-                      ? "Numera & Blocca Scene (42A)"
-                      : "Number & Lock Scenes (42A)"}
+                    <Lock size={14} /> {t(language, "lockScenesMenu")}
                   </span>
                 </button>
                 <div className="menu-sep" />
                 <button className="menu-item" onClick={() => runMenuAction(onOpenBreakdown)}>
                   <span className="menu-item-left">
-                    <Tag size={14} />{" "}
-                    {language === "it"
-                      ? "Spoglio di Produzione (Breakdown)"
-                      : "Script Breakdown & Tagging"}
+                    <Tag size={14} /> {t(language, "breakdownMenu")}
                   </span>
                 </button>
                 <button className="menu-item" onClick={() => runMenuAction(onOpenReports)}>
@@ -547,6 +515,29 @@ export const StudioHeader: React.FC<StudioHeaderProps> = React.memo(({
 
       {/* RIGHT: Essential High-Frequency Actions + Dark/Light Mode */}
       <div className="header-right">
+        {availableUpdateVersion && (
+          <button
+            className="btn active"
+            onClick={onCheckForUpdates}
+            title={
+              language === "it"
+                ? `Aggiornamento disponibile: v${availableUpdateVersion}`
+                : `Update available: v${availableUpdateVersion}`
+            }
+            style={{
+              borderColor: "var(--accent)",
+              color: "var(--accent)",
+              fontWeight: 700,
+              fontSize: 11,
+            }}
+          >
+            <ArrowUpCircle size={13} />
+            <span>
+              {language === "it" ? `Aggiorna v${availableUpdateVersion}` : `Update v${availableUpdateVersion}`}
+            </span>
+          </button>
+        )}
+
         {doc.revisions.active && (
           <select
             className="select-control"
@@ -604,12 +595,8 @@ export const StudioHeader: React.FC<StudioHeaderProps> = React.memo(({
           onClick={onToggleTheme}
           title={
             uiTheme === "dark"
-              ? language === "it"
-                ? "Passa a Tema Chiaro (Light Mode)"
-                : "Switch to Light Mode"
-              : language === "it"
-              ? "Passa a Tema Scuro (Dark Mode)"
-              : "Switch to Dark Mode"
+              ? t(language, "switchToLight")
+              : t(language, "switchToDark")
           }
         >
           {uiTheme === "dark" ? <Sun size={14} /> : <Moon size={14} />}
@@ -618,23 +605,31 @@ export const StudioHeader: React.FC<StudioHeaderProps> = React.memo(({
         <button
           className="btn"
           onClick={onEnterFocusMode}
-          title={
-            language === "it"
-              ? "Modalità Focus senza distrazioni (F11)"
-              : "Distraction-Free Focus Mode (F11)"
-          }
+          title={t(language, "focusTooltip")}
         >
           <Maximize2 size={14} />
         </button>
 
-        <button
-          className="btn"
-          onClick={onToggleLanguage}
-          title="Switch UI Language (IT / EN)"
-          style={{ fontWeight: 700, minWidth: 32, justifyContent: "center" }}
+        <select
+          className="select-control"
+          aria-label={t(language, "languageLabel")}
+          title={t(language, "languageLabel")}
+          value={language}
+          onChange={(e) => onSelectLanguage(e.target.value as UiLanguage)}
+          style={{
+            fontWeight: 700,
+            fontSize: 11,
+            padding: "4px 6px",
+            minWidth: 54,
+            cursor: "pointer",
+          }}
         >
-          {language.toUpperCase()}
-        </button>
+          {UI_LANGUAGES.map((item) => (
+            <option key={item.code} value={item.code}>
+              {item.shortLabel} · {item.nativeName}
+            </option>
+          ))}
+        </select>
       </div>
     </header>
   );

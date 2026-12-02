@@ -37,21 +37,23 @@ Screenplay is a 100% local, zero-account, **~12 MB** desktop screenwriting studi
 - **Index Cards & Split View**: Side-by-side `Script + Script`, `Script + Beat Board`, or `Script + Index Cards`.
 - **Hierarchical Outline & Bookmarks**: Acts, Sequences, color-coded Scenes, and immutable UUID-anchored Bookmarks.
 - **Visual Script Diff (Track Changes)**: Word-level diff comparing `.fdx`, `.fountain`, or `.docx` drafts with red strikethrough deletions, blue underlined insertions, jump-to-block, **Diff PDF export**, and 1-click **Apply as Revisions (`*`)**.
-- **Revision Sets & WGA Page Colors**: Manage custom colored revision drafts and export revised-pages-only PDFs or Production Sides (filtered by scene/character).
+- **Revision Sets, Colored Revision Text & WGA Page Colors**: Manage custom colored revision drafts, render revised text & `*` marks in each revision set's ink color (on screen, in `.fdx`, and in PDF), and export revised-pages-only PDFs or Production Sides (filtered by scene/character).
 
 ### Production & Formats
 - **Lossless `.fdx` Round-Trip**: Reads and writes standard `.fdx` XML while preserving unknown third-party XML sections verbatim.
-- **Embedded TrueType Unicode PDF Export**: Pure-Rust TrueType glyph subsetter (`-85%` file size) with full `/ToUnicode` CMap support for Italian, Polish, Greek, Cyrillic, and `€`.
+- **Embedded TrueType Unicode & Batch Anti-Leak PDF Export**: Pure-Rust TrueType glyph subsetter (`-85%` file size) with full `/ToUnicode` CMap support for Italian, Polish, Greek, Cyrillic, and `€`, plus ultra-fast **Batch Watermarked PDFs** for cast & crew distribution.
 - **Multi-Format Import & Export**:
-  - Import: `.fdx`, `.fdr` / `.fdt` (legacy Final Draft 5–7), `.fountain`, `.docx`, `.rtf`, `.pdf`
-  - Export: `.fdx`, `.pdf` (full / revised-only / Production Sides / watermarked), `.docx` (Microsoft Word), `.fountain`, **Production Breakdown CSV** (StudioBinder), **`.sex`** (Movie Magic Scheduling), and Beat Board `.svg`.
-- **Studio Dark & Light Themes**: Distraction-free Focus Mode (`F11`), Typewriter scrolling, paper tints (White / Warm / Night), and bilingual UI (**English / Italiano**).
+  - Import: `.fdx`, `.fdr` / `.fdt` (legacy Final Draft 5–7), **`.fadein` / `.osf` (Fade In Pro)**, **`.highland` (Highland 2 / Pro)**, `.fountain`, `.docx`, `.rtf`, `.pdf` (including encrypted permission-locked PDFs & PDF 1.5+/1.6+ Object Streams)
+  - Export: `.fdx`, `.pdf` (full / revised-only / Production Sides / single & batch anti-leak watermarked), `.docx` (Microsoft Word), `.fountain`, **Production Breakdown CSV** (StudioBinder), **`.sex`** (Movie Magic Scheduling), and Beat Board `.svg`.
+- **Studio Dark & Light Themes**: Distraction-free Focus Mode (`F11`), Typewriter scrolling, paper tints (White / Warm / Night), reusable **Custom Format Presets** (including 1-click European A4 startup default), and **6 UI languages** (**English, Italiano, Español, Français, Deutsch, Português**) with OS locale auto-detection.
 
 ---
 
 ## Download
 
-Pre-built installers for **Windows (`.msi` / `.exe`), macOS (`.dmg`), and Linux (`.AppImage` / `.deb`)** are published automatically on the **[Releases](https://github.com/SimonWIlliams-git/screenplay/releases)** page.
+Pre-built installers for **Windows (`.exe` / `.msi`), macOS (`.dmg`), and Linux (`.AppImage` / `.deb` / `.rpm`)** are published automatically on the **[Releases](https://github.com/SimonWIlliams-git/screenplay/releases)** page.
+
+- **Built-in 1-Click Auto-Updater**: Screenplay checks GitHub Releases silently in the background (offline-safe, zero telemetry) and lets you download, cryptographically verify (Ed25519), install, and restart in 1 click directly from inside the app (`File → Check for Updates...` or `Ctrl+K`).
 
 > **Note on Windows SmartScreen / macOS Gatekeeper**: Because this is a community-maintained open-source project without a paid code-signing certificate, Windows or macOS may display an "unrecognized app" warning on first launch. All release binaries are built transparently from this source code via GitHub Actions.
 
@@ -72,13 +74,13 @@ npm run tauri dev
 
 ### Run Tests & Checks
 ```bash
-# Rust core unit tests
-cargo test -p screenplay-core
+# Rust workspace unit tests (screenplay-core + src-tauri)
+cargo test --workspace
 
 # Rust static analysis (zero warnings)
-cargo clippy --workspace -- -D warnings
+cargo clippy --workspace --all-targets -- -D warnings
 
-# Frontend unit tests (richRuns, screenplay parser, LayoutDelta, Shift+Arrow navigation)
+# Frontend unit tests (richRuns, screenplay parser, LayoutDelta, Shift+Arrow, i18n)
 npm test
 
 # Frontend TypeScript & Vite production build
@@ -107,7 +109,7 @@ Screenplay/
 
 ## Roadmap
 
-See [ROADMAP.md](ROADMAP.md) for completed foundations and upcoming `v0.3.0` ideas (`screenplay-cli` headless companion, additional UI translations, custom user export presets, and optional code signing).
+See [ROADMAP.md](ROADMAP.md) for completed `v0.1.0` / `v0.2.0` milestones and upcoming `v0.3.0` ideas (`screenplay-cli` headless companion and optional code signing).
 
 ---
 

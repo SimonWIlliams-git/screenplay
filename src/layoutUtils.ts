@@ -73,28 +73,36 @@ export function buildFlatVisualLines(layout: LayoutDocument): VisualCaretLine[] 
   return out;
 }
 
-/** Find index in `flatLines` containing `(blockIndex, offset)`. */
+/** Find index in `flatLines` containing `(blockIndex, offset)` in O(log N). */
 export function findVisualLineIndex(
   flatLines: VisualCaretLine[],
   blockIndex: number,
   offset: number
 ): number {
+  const n = flatLines.length;
+  if (n === 0) return -1;
+
+  // Binary search for the first visual line with ln.blockIndex >= blockIndex
+  let lo = 0;
+  let hi = n;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (flatLines[mid].blockIndex < blockIndex) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+
   let lastForBlock = -1;
-  for (let i = 0; i < flatLines.length; i++) {
-    const ln = flatLines[i];
-    if (ln.blockIndex === blockIndex) {
-      lastForBlock = i;
-      if (offset >= ln.charStart && offset <= ln.charEnd) {
-        return i;
-      }
+  for (let i = lo; i < n && flatLines[i].blockIndex === blockIndex; i++) {
+    lastForBlock = i;
+    if (offset >= flatLines[i].charStart && offset <= flatLines[i].charEnd) {
+      return i;
     }
   }
   if (lastForBlock !== -1) return lastForBlock;
-  // Fallback: closest line by blockIndex
-  for (let i = 0; i < flatLines.length; i++) {
-    if (flatLines[i].blockIndex >= blockIndex) return i;
-  }
-  return flatLines.length - 1;
+  return lo < n ? lo : n - 1;
 }
 
 /** Step a caret/selection focus up (-1) or down (+1) by one visual line across paragraphs & pages. */
