@@ -1451,10 +1451,20 @@ impl Document {
 
     /// Rebuild SmartType character & location lists from current document content.
     pub fn refresh_smart_type(&mut self) {
-        let mut chars: std::collections::BTreeSet<String> =
-            self.smart_type.characters.iter().cloned().collect();
-        let mut locs: std::collections::BTreeSet<String> =
-            self.smart_type.locations.iter().cloned().collect();
+        let mut chars: std::collections::BTreeSet<String> = self
+            .smart_type
+            .characters
+            .iter()
+            .filter(|s| s.chars().any(|c| c.is_alphanumeric()))
+            .cloned()
+            .collect();
+        let mut locs: std::collections::BTreeSet<String> = self
+            .smart_type
+            .locations
+            .iter()
+            .filter(|s| s.chars().any(|c| c.is_alphanumeric()))
+            .cloned()
+            .collect();
 
         let mut scan_para = |p: &Paragraph| {
             match p.element_type {
@@ -1464,14 +1474,14 @@ impl Document {
                     if trimmed.is_empty() {
                         return;
                     }
-                    // Strip trailing extension like (V.O.), (CONT'D)
+                    // Strip trailing extension like (V.O.), (CONT'D) and any stray parentheses
                     let base = trimmed
                         .split('(')
                         .next()
                         .unwrap_or("")
-                        .trim()
+                        .trim_matches(|c: char| c == ')' || c == '(' || c.is_whitespace())
                         .to_uppercase();
-                    if !base.is_empty() {
+                    if !base.is_empty() && base.chars().any(|c| c.is_alphanumeric()) {
                         chars.insert(base);
                     }
                 }
@@ -1496,7 +1506,7 @@ impl Document {
                         .unwrap_or("")
                         .trim()
                         .to_string();
-                    if !loc.is_empty() {
+                    if !loc.is_empty() && loc.chars().any(|c| c.is_alphanumeric()) {
                         locs.insert(loc);
                     }
                 }

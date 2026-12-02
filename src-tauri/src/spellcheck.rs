@@ -1,7 +1,10 @@
 use screenplay_core::model::{ContentBlock, Document};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
-use std::sync::{Arc, OnceLock};
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SpellIssue {
@@ -21,12 +24,191 @@ pub struct ScriptSpellIssue {
     pub suggestions: Vec<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpellLanguageInfo {
+    pub tag: String,
+    pub label: String,
+    pub installed: bool,
+    /// `"system"`, `"downloaded"`, or `"downloadable"`
+    pub source: String,
+}
+
+#[derive(Clone, Copy)]
+struct CatalogEntry {
+    tag: &'static str,
+    label: &'static str,
+    /// Exact directory name inside `https://github.com/wooorm/dictionaries/tree/main/dictionaries`
+    wooorm_dir: &'static str,
+}
+
+const DICTIONARY_CATALOG: &[CatalogEntry] = &[
+    CatalogEntry { tag: "en-US", label: "English (US)", wooorm_dir: "en" },
+    CatalogEntry { tag: "en-GB", label: "English (UK)", wooorm_dir: "en-GB" },
+    CatalogEntry { tag: "it-IT", label: "Italiano", wooorm_dir: "it" },
+    CatalogEntry { tag: "fr-FR", label: "Français", wooorm_dir: "fr" },
+    CatalogEntry { tag: "es-ES", label: "Español (España)", wooorm_dir: "es" },
+    CatalogEntry { tag: "es-MX", label: "Español (México)", wooorm_dir: "es-MX" },
+    CatalogEntry { tag: "es-AR", label: "Español (Argentina)", wooorm_dir: "es-AR" },
+    CatalogEntry { tag: "de-DE", label: "Deutsch (Deutschland)", wooorm_dir: "de" },
+    CatalogEntry { tag: "de-AT", label: "Deutsch (Österreich)", wooorm_dir: "de-AT" },
+    CatalogEntry { tag: "de-CH", label: "Deutsch (Schweiz)", wooorm_dir: "de-CH" },
+    CatalogEntry { tag: "pt-BR", label: "Português (Brasil)", wooorm_dir: "pt" },
+    CatalogEntry { tag: "pt-PT", label: "Português (Portugal)", wooorm_dir: "pt-PT" },
+    CatalogEntry { tag: "en-CA", label: "English (Canada)", wooorm_dir: "en-CA" },
+    CatalogEntry { tag: "en-AU", label: "English (Australia)", wooorm_dir: "en-AU" },
+    CatalogEntry { tag: "nl-NL", label: "Nederlands", wooorm_dir: "nl" },
+    CatalogEntry { tag: "pl-PL", label: "Polski", wooorm_dir: "pl" },
+    CatalogEntry { tag: "ru-RU", label: "Русский", wooorm_dir: "ru" },
+    CatalogEntry { tag: "sv-SE", label: "Svenska", wooorm_dir: "sv" },
+    CatalogEntry { tag: "da-DK", label: "Dansk", wooorm_dir: "da" },
+    CatalogEntry { tag: "nb-NO", label: "Norsk (Bokmål)", wooorm_dir: "nb" },
+    CatalogEntry { tag: "cs-CZ", label: "Čeština", wooorm_dir: "cs" },
+    CatalogEntry { tag: "ro-RO", label: "Română", wooorm_dir: "ro" },
+    CatalogEntry { tag: "hu-HU", label: "Magyar", wooorm_dir: "hu" },
+    CatalogEntry { tag: "el-GR", label: "Ελληνικά", wooorm_dir: "el" },
+    CatalogEntry { tag: "tr-TR", label: "Türkçe", wooorm_dir: "tr" },
+    CatalogEntry { tag: "uk-UA", label: "Українська", wooorm_dir: "uk" },
+    CatalogEntry { tag: "ca-ES", label: "Català", wooorm_dir: "ca" },
+    CatalogEntry { tag: "hr-HR", label: "Hrvatski", wooorm_dir: "hr" },
+    CatalogEntry { tag: "sk-SK", label: "Slovenčina", wooorm_dir: "sk" },
+    CatalogEntry { tag: "sl-SI", label: "Slovenščina", wooorm_dir: "sl" },
+    CatalogEntry { tag: "bg-BG", label: "Български", wooorm_dir: "bg" },
+    CatalogEntry { tag: "sr-RS", label: "Српски", wooorm_dir: "sr" },
+    CatalogEntry { tag: "et-EE", label: "Eesti", wooorm_dir: "et" },
+    CatalogEntry { tag: "lt-LT", label: "Lietuvių", wooorm_dir: "lt" },
+    CatalogEntry { tag: "lv-LV", label: "Latviešu", wooorm_dir: "lv" },
+    CatalogEntry { tag: "is-IS", label: "Íslenska", wooorm_dir: "is" },
+    CatalogEntry { tag: "eu-ES", label: "Euskara", wooorm_dir: "eu" },
+    CatalogEntry { tag: "gl-ES", label: "Galego", wooorm_dir: "gl" },
+    CatalogEntry { tag: "he-IL", label: "עברית", wooorm_dir: "he" },
+    CatalogEntry { tag: "ko-KR", label: "한국어", wooorm_dir: "ko" },
+    CatalogEntry { tag: "vi-VN", label: "Tiếng Việt", wooorm_dir: "vi" },
+];
+
 const SCREENPLAY_WHITELIST: &[&str] = &[
     "INT", "EXT", "CONT'D", "CONTD", "V.O", "VO", "O.S", "OS", "O.C", "OC",
     "POV", "SFX", "VFX", "B.G", "BG", "F.G", "FG", "EST", "I/E", "PRE-LAP",
     "MOS", "ECU", "MCU", "CU", "WS", "LS", "OTS", "INTERCUT", "MONTAGE",
     "CHYRON", "SUPER", "TITLE", "FLASHBACK", "SMASH", "DISSOLVE", "FADE",
 ];
+
+const MAX_DICTIONARY_FILE_BYTES: usize = 25 * 1024 * 1024;
+
+static DICTIONARIES_DIR: OnceLock<PathBuf> = OnceLock::new();
+static LOCAL_DICTS: OnceLock<Mutex<HashMap<String, Arc<spellbook::Dictionary>>>> = OnceLock::new();
+
+pub fn set_dictionaries_dir(dir: PathBuf) {
+    let _ = DICTIONARIES_DIR.set(dir);
+}
+
+fn dictionaries_dir() -> PathBuf {
+    if let Some(d) = DICTIONARIES_DIR.get() {
+        return d.clone();
+    }
+    let base = std::env::var("LOCALAPPDATA")
+        .or_else(|_| std::env::var("XDG_DATA_HOME"))
+        .or_else(|_| std::env::var("HOME"))
+        .unwrap_or_else(|_| ".".to_string());
+    PathBuf::from(base).join("Screenplay").join("dictionaries")
+}
+
+fn local_dicts_cache() -> &'static Mutex<HashMap<String, Arc<spellbook::Dictionary>>> {
+    LOCAL_DICTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn canonicalize_lang_tag(requested: &str) -> String {
+    let norm = requested.trim().replace('_', "-");
+    let lower = norm.to_lowercase();
+    let mapped = match lower.as_str() {
+        "en" | "en-us" => "en-US",
+        "en-gb" => "en-GB",
+        "en-ca" => "en-CA",
+        "en-au" => "en-AU",
+        "it" | "it-it" => "it-IT",
+        "fr" | "fr-fr" => "fr-FR",
+        "es" | "es-es" => "es-ES",
+        "es-mx" => "es-MX",
+        "es-ar" => "es-AR",
+        "de" | "de-de" => "de-DE",
+        "de-at" => "de-AT",
+        "de-ch" => "de-CH",
+        "pt" | "pt-br" => "pt-BR",
+        "pt-pt" => "pt-PT",
+        "nl" | "nl-nl" => "nl-NL",
+        "pl" | "pl-pl" => "pl-PL",
+        "ru" | "ru-ru" => "ru-RU",
+        "sv" | "sv-se" => "sv-SE",
+        "da" | "da-dk" => "da-DK",
+        "nb" | "no" | "nb-no" => "nb-NO",
+        "cs" | "cs-cz" => "cs-CZ",
+        "ro" | "ro-ro" => "ro-RO",
+        "hu" | "hu-hu" => "hu-HU",
+        "el" | "el-gr" => "el-GR",
+        "tr" | "tr-tr" => "tr-TR",
+        "uk" | "uk-ua" => "uk-UA",
+        "ca" | "ca-es" => "ca-ES",
+        "hr" | "hr-hr" => "hr-HR",
+        "sk" | "sk-sk" => "sk-SK",
+        "sl" | "sl-si" => "sl-SI",
+        "bg" | "bg-bg" => "bg-BG",
+        "sr" | "sr-rs" => "sr-RS",
+        "et" | "et-ee" => "et-EE",
+        "lt" | "lt-lt" => "lt-LT",
+        "lv" | "lv-lv" => "lv-LV",
+        "is" | "is-is" => "is-IS",
+        "eu" | "eu-es" => "eu-ES",
+        "gl" | "gl-es" => "gl-ES",
+        "he" | "he-il" => "he-IL",
+        "ko" | "ko-kr" => "ko-KR",
+        "vi" | "vi-vn" => "vi-VN",
+        _ => {
+            if let Some(entry) = DICTIONARY_CATALOG
+                .iter()
+                .find(|e| e.tag.eq_ignore_ascii_case(&norm))
+            {
+                return entry.tag.to_string();
+            }
+            return norm;
+        }
+    };
+    mapped.to_string()
+}
+
+fn find_catalog_entry(requested: &str) -> Option<&'static CatalogEntry> {
+    let canon = canonicalize_lang_tag(requested);
+    DICTIONARY_CATALOG
+        .iter()
+        .find(|e| e.tag.eq_ignore_ascii_case(&canon))
+}
+
+fn friendly_label_for_tag(tag: &str) -> String {
+    let norm = tag.replace('_', "-");
+    if let Some(entry) = DICTIONARY_CATALOG
+        .iter()
+        .find(|e| e.tag.eq_ignore_ascii_case(&norm))
+    {
+        return entry.label.to_string();
+    }
+    match norm.to_lowercase().as_str() {
+        "it-ch" => "Italiano (Svizzera)".to_string(),
+        "en-ph" => "English (Philippines)".to_string(),
+        "en-lr" => "English (Liberia)".to_string(),
+        "en-za" => "English (South Africa)".to_string(),
+        "en-nz" => "English (New Zealand)".to_string(),
+        "en-ie" => "English (Ireland)".to_string(),
+        "en-in" => "English (India)".to_string(),
+        "fr-ca" => "Français (Canada)".to_string(),
+        "fr-ch" => "Français (Suisse)".to_string(),
+        "fr-be" => "Français (Belgique)".to_string(),
+        "nl-be" => "Nederlands (België)".to_string(),
+        "fi-fi" | "fi" => "Suomi".to_string(),
+        "ja-jp" | "ja" => "日本語".to_string(),
+        "zh-cn" => "中文 (简体)".to_string(),
+        "zh-tw" => "中文 (繁體)".to_string(),
+        "ar-sa" | "ar" => "العربية".to_string(),
+        _ => norm,
+    }
+}
 
 fn normalize_word(w: &str) -> String {
     w.trim()
@@ -99,43 +281,309 @@ fn sort_languages(langs: &mut [String]) {
             "en-us" => 0,
             "en-gb" => 1,
             "it-it" => 2,
-            _ => 3,
+            "fr-fr" => 3,
+            "es-es" => 4,
+            "de-de" => 5,
+            "pt-br" => 6,
+            "pt-pt" => 7,
+            _ => 8,
         };
         rank(a).cmp(&rank(b)).then_with(|| a.cmp(b))
     });
 }
 
-fn resolve_lang_tag(langs: &[String], requested: &str) -> Option<String> {
-    if langs.is_empty() {
+fn find_exact_lang_tag(langs: &[String], requested: &str) -> Option<String> {
+    let canon = canonicalize_lang_tag(requested);
+    let raw = requested.trim().replace('_', "-");
+    langs
+        .iter()
+        .find(|l| {
+            let ln = l.replace('_', "-");
+            ln.eq_ignore_ascii_case(&canon) || ln.eq_ignore_ascii_case(&raw)
+        })
+        .cloned()
+}
+
+fn find_prefix_lang_tag(langs: &[String], requested: &str) -> Option<String> {
+    let canon = canonicalize_lang_tag(requested);
+    let prefix = canon
+        .split(['-', '_'])
+        .next()
+        .unwrap_or(&canon)
+        .to_lowercase();
+    if prefix.is_empty() {
         return None;
     }
-    let req = match requested.trim().to_lowercase().replace('_', "-").as_str() {
-        "it" | "it-it" => "it-IT",
-        "en" | "en-us" => "en-US",
-        "en-gb" => "en-GB",
-        "fr" | "fr-fr" => "fr-FR",
-        "es" | "es-es" => "es-ES",
-        "de" | "de-de" => "de-DE",
-        "pt" | "pt-pt" => "pt-PT",
-        "pt-br" => "pt-BR",
-        _ => requested.trim(),
-    };
-    if let Some(exact) = langs
+    langs
         .iter()
-        .find(|l| l.replace('_', "-").eq_ignore_ascii_case(req))
+        .find(|l| {
+            let lower = l.to_lowercase().replace('_', "-");
+            lower == prefix || lower.starts_with(&format!("{}-", prefix))
+        })
+        .cloned()
+}
+
+fn local_dict_paths(canonical_tag: &str) -> (PathBuf, PathBuf) {
+    let dir = dictionaries_dir();
+    (
+        dir.join(format!("{}.aff", canonical_tag)),
+        dir.join(format!("{}.dic", canonical_tag)),
+    )
+}
+
+fn is_local_dictionary_installed(canonical_tag: &str) -> bool {
+    let (aff, dic) = local_dict_paths(canonical_tag);
+    aff.is_file() && dic.is_file()
+}
+
+fn list_local_dictionary_tags() -> Vec<String> {
+    let dir = dictionaries_dir();
+    let Ok(rd) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut tags = Vec::new();
+    for entry in rd.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) == Some("dic") {
+            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                if dir.join(format!("{}.aff", stem)).is_file() {
+                    let tag = canonicalize_lang_tag(stem);
+                    if !tags.contains(&tag) {
+                        tags.push(tag);
+                    }
+                }
+            }
+        }
+    }
+    sort_languages(&mut tags);
+    tags
+}
+
+fn load_local_dictionary_by_tag(canonical_tag: &str) -> Option<Arc<spellbook::Dictionary>> {
+    if let Ok(cache) = local_dicts_cache().lock() {
+        if let Some(dict) = cache.get(canonical_tag) {
+            return Some(Arc::clone(dict));
+        }
+    }
+    let (aff_path, dic_path) = local_dict_paths(canonical_tag);
+    if !aff_path.is_file() || !dic_path.is_file() {
+        return None;
+    }
+    let aff = fs::read_to_string(&aff_path).ok()?;
+    let dic = fs::read_to_string(&dic_path).ok()?;
+    let parsed = Arc::new(spellbook::Dictionary::new(&aff, &dic).ok()?);
+    if let Ok(mut cache) = local_dicts_cache().lock() {
+        cache.insert(canonical_tag.to_string(), Arc::clone(&parsed));
+    }
+    Some(parsed)
+}
+
+fn load_local_dictionary_exact(requested: &str) -> Option<Arc<spellbook::Dictionary>> {
+    let canon = canonicalize_lang_tag(requested);
+    load_local_dictionary_by_tag(&canon)
+}
+
+fn load_local_dictionary_prefix(requested: &str) -> Option<Arc<spellbook::Dictionary>> {
+    let local_tags = list_local_dictionary_tags();
+    let matched = find_prefix_lang_tag(&local_tags, requested)?;
+    load_local_dictionary_by_tag(&matched)
+}
+
+fn check_single_word_in_dict(dict: &spellbook::Dictionary, word: &str) -> bool {
+    if dict.check(word) {
+        return true;
+    }
+    // Normalize typographic apostrophe to ASCII apostrophe
+    if word.contains('’') {
+        let ascii = word.replace('’', "'");
+        if dict.check(&ascii) {
+            return true;
+        }
+    }
+    // Screenplays use ALL-CAPS for Scene Headings, Characters, Transitions, and emphasis.
+    // Check lowercase and Title Case variants when the token is uppercase.
+    if word.chars().any(|c| c.is_alphabetic())
+        && word.chars().all(|c| !c.is_lowercase())
     {
-        return Some(exact.clone());
+        let lower = word.to_lowercase();
+        if dict.check(&lower) {
+            return true;
+        }
+        let mut chars = lower.chars();
+        if let Some(first) = chars.next() {
+            let title: String = first.to_uppercase().chain(chars).collect();
+            if dict.check(&title) {
+                return true;
+            }
+        }
     }
-    let prefix = req.split(['-', '_']).next().unwrap_or(req).to_lowercase();
-    if let Some(pref) = langs.iter().find(|l| {
-        let lower = l.to_lowercase();
-        lower == prefix
-            || lower.starts_with(&format!("{}-", prefix))
-            || lower.starts_with(&format!("{}_", prefix))
-    }) {
-        return Some(pref.clone());
+    false
+}
+
+fn is_valid_in_spellbook(
+    dict: &spellbook::Dictionary,
+    word: &str,
+    extra_wl: &HashSet<String>,
+) -> bool {
+    if is_whitelisted_word(word, extra_wl) {
+        return true;
     }
-    langs.first().cloned()
+    if check_single_word_in_dict(dict, word) {
+        return true;
+    }
+
+    // Handle Romance-language elisions (e.g. Italian `l'uomo`, `dell'arte`, French `c'est`, `qu'il`)
+    let norm_apos = word.replace('’', "'");
+    if let Some((left, right)) = norm_apos.split_once('\'') {
+        if !left.is_empty() && !right.is_empty() && left.chars().count() <= 5 {
+            let left_with_apos = format!("{}'", left);
+            let left_ok = check_single_word_in_dict(dict, &left_with_apos)
+                || check_single_word_in_dict(dict, left)
+                || left.chars().count() <= 2;
+            if left_ok
+                && (is_whitelisted_word(right, extra_wl) || check_single_word_in_dict(dict, right))
+            {
+                return true;
+            }
+        }
+    }
+
+    // Handle hyphenated compounds (e.g. `well-known`, `semi-darkness`)
+    if word.contains('-') {
+        let parts: Vec<&str> = word.split('-').filter(|p| !p.is_empty()).collect();
+        if parts.len() >= 2
+            && parts
+                .iter()
+                .all(|p| is_whitelisted_word(p, extra_wl) || check_single_word_in_dict(dict, p))
+        {
+            return true;
+        }
+    }
+
+    false
+}
+
+fn check_with_spellbook(
+    dict: &spellbook::Dictionary,
+    text: &str,
+    extra_wl: &HashSet<String>,
+    max_suggestions: usize,
+) -> Vec<SpellIssue> {
+    if text.trim().is_empty() {
+        return Vec::new();
+    }
+    let mut issues = Vec::new();
+    let mut token_start_byte: Option<usize> = None;
+    let mut token_start_utf16: usize = 0;
+    let mut utf16_pos: usize = 0;
+
+    let is_word_char = |c: char| c.is_alphabetic() || c == '\'' || c == '’' || c == '-';
+
+    let flush_token = |issues: &mut Vec<SpellIssue>,
+                       start_byte: usize,
+                       end_byte: usize,
+                       start_utf16: usize| {
+        let raw = &text[start_byte..end_byte];
+        let mut lead_trim_bytes = 0usize;
+        let mut lead_trim_utf16 = 0usize;
+        for ch in raw.chars() {
+            if ch == '\'' || ch == '’' || ch == '-' {
+                lead_trim_bytes += ch.len_utf8();
+                lead_trim_utf16 += ch.len_utf16();
+            } else {
+                break;
+            }
+        }
+        let mut tail_trim_bytes = 0usize;
+        for ch in raw.chars().rev() {
+            if ch == '\'' || ch == '’' || ch == '-' {
+                tail_trim_bytes += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        if lead_trim_bytes + tail_trim_bytes >= raw.len() {
+            return;
+        }
+        let word = &raw[lead_trim_bytes..raw.len() - tail_trim_bytes];
+        let word_utf16_len = word.encode_utf16().count();
+        if word_utf16_len <= 1 {
+            return;
+        }
+        if is_valid_in_spellbook(dict, word, extra_wl) {
+            return;
+        }
+        let mut suggestions = Vec::new();
+        if max_suggestions > 0 {
+            let lookup = if word.chars().any(|c| c.is_alphabetic())
+                && word.chars().all(|c| !c.is_lowercase())
+            {
+                word.to_lowercase()
+            } else {
+                word.replace('’', "'")
+            };
+            dict.suggest(&lookup, &mut suggestions);
+            suggestions.truncate(max_suggestions);
+        }
+        issues.push(SpellIssue {
+            start: start_utf16 + lead_trim_utf16,
+            length: word_utf16_len,
+            word: word.to_string(),
+            suggestions,
+        });
+    };
+
+    for (byte_idx, ch) in text.char_indices() {
+        if is_word_char(ch) {
+            if token_start_byte.is_none() {
+                token_start_byte = Some(byte_idx);
+                token_start_utf16 = utf16_pos;
+            }
+        } else if let Some(start_b) = token_start_byte.take() {
+            flush_token(&mut issues, start_b, byte_idx, token_start_utf16);
+        }
+        utf16_pos += ch.len_utf16();
+    }
+    if let Some(start_b) = token_start_byte.take() {
+        flush_token(&mut issues, start_b, text.len(), token_start_utf16);
+    }
+
+    issues
+}
+
+fn check_document_with_spellbook(
+    dict: &spellbook::Dictionary,
+    doc: &Document,
+    custom_words: &[String],
+) -> Vec<ScriptSpellIssue> {
+    let extra_wl = build_extra_whitelist(custom_words, &[], Some(doc));
+    let mut results = Vec::new();
+    for (block_idx, blk) in doc.blocks.iter().enumerate() {
+        if results.len() >= 300 {
+            break;
+        }
+        if let ContentBlock::Paragraph(p) = blk {
+            let txt = p.plain_text();
+            if txt.trim().is_empty() {
+                continue;
+            }
+            for iss in check_with_spellbook(dict, &txt, &extra_wl, 5) {
+                let preview: String = txt.chars().take(90).collect();
+                results.push(ScriptSpellIssue {
+                    block_index: block_idx,
+                    start: iss.start,
+                    length: iss.length,
+                    word: iss.word,
+                    context: preview,
+                    suggestions: iss.suggestions,
+                });
+                if results.len() >= 300 {
+                    break;
+                }
+            }
+        }
+    }
+    results
 }
 
 /// Convert a 0-based Unicode scalar (`char`) index in `text` to a UTF-16 code unit offset.
@@ -180,7 +628,6 @@ fn parse_ispell_pipe_line(line: &str, max_suggestions: usize) -> Option<(String,
 #[cfg(windows)]
 mod platform_impl {
     use super::*;
-    use std::collections::HashMap;
     use std::sync::mpsc;
     use windows::Win32::Globalization::{
         ISpellChecker, ISpellCheckerFactory, ISpellingError, SpellCheckerFactory,
@@ -331,31 +778,24 @@ mod platform_impl {
                     let mut checker_cache: HashMap<String, ISpellChecker> = HashMap::new();
 
                     let get_checker = |factory: &Option<ISpellCheckerFactory>,
-                                       langs: &[String],
                                        cache: &mut HashMap<String, ISpellChecker>,
-                                       requested: &str|
+                                       exact_tag: &str|
                      -> Option<ISpellChecker> {
-                        let tag = resolve_lang_tag(langs, requested)?;
-                        if let Some(existing) = cache.get(&tag) {
+                        if let Some(existing) = cache.get(exact_tag) {
                             return Some(existing.clone());
                         }
                         let fac = factory.as_ref()?;
-                        let htag = HSTRING::from(tag.as_str());
+                        let htag = HSTRING::from(exact_tag);
                         let created =
                             unsafe { fac.CreateSpellChecker(PCWSTR(htag.as_ptr())) }.ok()?;
-                        cache.insert(tag, created.clone());
+                        cache.insert(exact_tag.to_string(), created.clone());
                         Some(created)
                     };
 
                     while let Ok(req) = rx.recv() {
                         match req {
                             WorkerReq::SupportedLanguages(reply) => {
-                                let out = if langs.is_empty() {
-                                    vec!["en-US".to_string(), "it-IT".to_string()]
-                                } else {
-                                    langs.clone()
-                                };
-                                let _ = reply.send(out);
+                                let _ = reply.send(langs.clone());
                             }
                             WorkerReq::CheckText {
                                 text,
@@ -365,7 +805,7 @@ mod platform_impl {
                                 reply,
                             } => {
                                 let out = if let Some(checker) =
-                                    get_checker(&factory, &langs, &mut checker_cache, &lang)
+                                    get_checker(&factory, &mut checker_cache, &lang)
                                 {
                                     check_with_checker(&checker, &text, &extra_wl, max_suggestions)
                                 } else {
@@ -381,7 +821,7 @@ mod platform_impl {
                             } => {
                                 let mut results = Vec::new();
                                 if let Some(checker) =
-                                    get_checker(&factory, &langs, &mut checker_cache, &lang)
+                                    get_checker(&factory, &mut checker_cache, &lang)
                                 {
                                     let extra_wl =
                                         build_extra_whitelist(&custom_words, &[], Some(&doc));
@@ -426,26 +866,21 @@ mod platform_impl {
         })
     }
 
-    pub fn is_available() -> bool {
-        true
-    }
-
-    pub fn supported_languages() -> Vec<String> {
+    pub fn os_supported_languages() -> Vec<String> {
         let (reply, rx) = mpsc::sync_channel(1);
         if worker_tx()
             .send(WorkerReq::SupportedLanguages(reply))
             .is_ok()
         {
-            rx.recv()
-                .unwrap_or_else(|_| vec!["en-US".to_string(), "it-IT".to_string()])
+            rx.recv().unwrap_or_default()
         } else {
-            vec!["en-US".to_string(), "it-IT".to_string()]
+            Vec::new()
         }
     }
 
-    pub fn check_text(
+    pub fn check_text_os(
         text: &str,
-        lang: &str,
+        os_lang: &str,
         extra_wl: Arc<HashSet<String>>,
         max_suggestions: usize,
     ) -> Vec<SpellIssue> {
@@ -456,7 +891,7 @@ mod platform_impl {
         if worker_tx()
             .send(WorkerReq::CheckText {
                 text: text.to_string(),
-                lang: lang.to_string(),
+                lang: os_lang.to_string(),
                 extra_wl,
                 max_suggestions,
                 reply,
@@ -469,16 +904,16 @@ mod platform_impl {
         }
     }
 
-    pub fn check_document(
+    pub fn check_document_os(
         doc: Arc<Document>,
-        lang: &str,
+        os_lang: &str,
         custom_words: &[String],
     ) -> Vec<ScriptSpellIssue> {
         let (reply, rx) = mpsc::sync_channel(1);
         if worker_tx()
             .send(WorkerReq::CheckDocument {
                 doc,
-                lang: lang.to_string(),
+                lang: os_lang.to_string(),
                 custom_words: custom_words.to_vec(),
                 reply,
             })
@@ -639,7 +1074,7 @@ mod platform_impl {
 
     fn check_with_macos(
         text: &str,
-        lang: &str,
+        os_lang: &str,
         extra_wl: &HashSet<String>,
         max_suggestions: usize,
     ) -> Vec<SpellIssue> {
@@ -659,8 +1094,12 @@ mod platform_impl {
             return Vec::new();
         }
         let utf16: Vec<u16> = text.encode_utf16().collect();
-        let available = raw_macos_languages();
-        let chosen_lang = resolve_lang_tag(&available, lang);
+        let raw_available = raw_macos_languages();
+        let chosen_lang = raw_available
+            .iter()
+            .find(|l| l.replace('_', "-").eq_ignore_ascii_case(os_lang))
+            .cloned()
+            .unwrap_or_else(|| os_lang.replace('-', "_"));
         let _guard = macos_checker_lock().lock().ok();
         let _pool = AutoreleasePool::new();
 
@@ -673,13 +1112,11 @@ mod platform_impl {
             if ns_text.is_null() {
                 return Vec::new();
             }
-            let ns_lang = if let Some(l) = chosen_lang.as_deref() {
-                nsstring_from_str(l)
-            } else {
-                std::ptr::null_mut()
-            };
+            let ns_lang = nsstring_from_str(&chosen_lang);
 
-            let check_sel = get_sel(c"checkSpellingOfString:startingAt:language:wrap:inSpellDocumentWithTag:wordCount:");
+            let check_sel = get_sel(
+                c"checkSpellingOfString:startingAt:language:wrap:inSpellDocumentWithTag:wordCount:",
+            );
             let check_fn = std::mem::transmute::<*const (), CheckFn>(objc_msgSend as *const ());
 
             let guess_sel = get_sel(c"guessesForWordRange:inString:language:inSpellDocumentWithTag:");
@@ -699,7 +1136,6 @@ mod platform_impl {
                     0,
                     &mut word_count,
                 );
-                // NSNotFound on 64-bit macOS is NSIntegerMax (isize::MAX as usize), not usize::MAX
                 if range.location == isize::MAX as usize
                     || range.location == usize::MAX
                     || range.length == 0
@@ -736,35 +1172,25 @@ mod platform_impl {
         }
     }
 
-    pub fn is_available() -> bool {
-        let _pool = AutoreleasePool::new();
-        unsafe { !shared_spell_checker().is_null() }
-    }
-
-    pub fn supported_languages() -> Vec<String> {
-        let langs: Vec<String> = raw_macos_languages()
+    pub fn os_supported_languages() -> Vec<String> {
+        raw_macos_languages()
             .into_iter()
             .map(|l| l.replace('_', "-"))
-            .collect();
-        if langs.is_empty() {
-            vec!["en-US".to_string(), "it-IT".to_string()]
-        } else {
-            langs
-        }
+            .collect()
     }
 
-    pub fn check_text(
+    pub fn check_text_os(
         text: &str,
-        lang: &str,
+        os_lang: &str,
         extra_wl: Arc<HashSet<String>>,
         max_suggestions: usize,
     ) -> Vec<SpellIssue> {
-        check_with_macos(text, lang, &extra_wl, max_suggestions)
+        check_with_macos(text, os_lang, &extra_wl, max_suggestions)
     }
 
-    pub fn check_document(
+    pub fn check_document_os(
         doc: Arc<Document>,
-        lang: &str,
+        os_lang: &str,
         custom_words: &[String],
     ) -> Vec<ScriptSpellIssue> {
         let extra_wl = build_extra_whitelist(custom_words, &[], Some(&doc));
@@ -778,7 +1204,7 @@ mod platform_impl {
                 if txt.trim().is_empty() {
                     continue;
                 }
-                for iss in check_with_macos(&txt, lang, &extra_wl, 5) {
+                for iss in check_with_macos(&txt, os_lang, &extra_wl, 5) {
                     let preview: String = txt.chars().take(90).collect();
                     results.push(ScriptSpellIssue {
                         block_index: block_idx,
@@ -804,7 +1230,6 @@ mod platform_impl {
 #[cfg(all(unix, not(target_os = "macos")))]
 mod platform_impl {
     use super::*;
-    use std::collections::HashMap;
     use std::io::{BufRead, BufReader, Write};
     use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
     use std::sync::mpsc;
@@ -935,7 +1360,6 @@ mod platform_impl {
                 .ok()?;
             let stdin = child.stdin.take()?;
             let mut stdout = BufReader::new(child.stdout.take()?);
-            // Consume initial version banner line (e.g. `@(#) International Ispell Version...`)
             let mut banner = String::new();
             if stdout.read_line(&mut banner).is_err() || banner.is_empty() {
                 let _ = child.kill();
@@ -977,7 +1401,6 @@ mod platform_impl {
                     if is_whitelisted_word(&word, extra_wl) {
                         continue;
                     }
-                    // Leading `^` adds 1 to Ispell's reported offset; verify whether backend reported char or byte offset
                     let raw_idx = raw_offset.saturating_sub(1);
                     let start = if single_line
                         .char_indices()
@@ -1033,7 +1456,7 @@ mod platform_impl {
                 .spawn(move || {
                     let mut sessions: HashMap<String, PipeSession> = HashMap::new();
                     while let Ok(req) = rx.recv() {
-                        let Some((kind, langs, raw_map)) = detect_backend() else {
+                        let Some((kind, _langs, raw_map)) = detect_backend() else {
                             match req {
                                 WorkerReq::CheckText { reply, .. } => {
                                     let _ = reply.send(Vec::new());
@@ -1052,23 +1475,21 @@ mod platform_impl {
                                 max_suggestions,
                                 reply,
                             } => {
-                                let chosen = resolve_lang_tag(&langs, &lang)
-                                    .unwrap_or_else(|| "en-US".to_string());
                                 let raw_dict = raw_map
-                                    .get(&chosen)
+                                    .get(&lang)
                                     .cloned()
-                                    .unwrap_or_else(|| chosen.replace('-', "_"));
+                                    .unwrap_or_else(|| lang.replace('-', "_"));
                                 let mut out = Vec::new();
-                                if !sessions.contains_key(&chosen) {
+                                if !sessions.contains_key(&lang) {
                                     if let Some(s) = PipeSession::spawn(kind, &raw_dict) {
-                                        sessions.insert(chosen.clone(), s);
+                                        sessions.insert(lang.clone(), s);
                                     }
                                 }
-                                if let Some(sess) = sessions.get_mut(&chosen) {
+                                if let Some(sess) = sessions.get_mut(&lang) {
                                     match sess.check_line(&text, &extra_wl, max_suggestions) {
                                         Ok(v) => out = v,
                                         Err(()) => {
-                                            sessions.remove(&chosen);
+                                            sessions.remove(&lang);
                                         }
                                     }
                                 }
@@ -1080,21 +1501,19 @@ mod platform_impl {
                                 custom_words,
                                 reply,
                             } => {
-                                let chosen = resolve_lang_tag(&langs, &lang)
-                                    .unwrap_or_else(|| "en-US".to_string());
                                 let raw_dict = raw_map
-                                    .get(&chosen)
+                                    .get(&lang)
                                     .cloned()
-                                    .unwrap_or_else(|| chosen.replace('-', "_"));
+                                    .unwrap_or_else(|| lang.replace('-', "_"));
                                 let extra_wl =
                                     build_extra_whitelist(&custom_words, &[], Some(&doc));
                                 let mut results = Vec::new();
-                                if !sessions.contains_key(&chosen) {
+                                if !sessions.contains_key(&lang) {
                                     if let Some(s) = PipeSession::spawn(kind, &raw_dict) {
-                                        sessions.insert(chosen.clone(), s);
+                                        sessions.insert(lang.clone(), s);
                                     }
                                 }
-                                if let Some(sess) = sessions.get_mut(&chosen) {
+                                if let Some(sess) = sessions.get_mut(&lang) {
                                     for (block_idx, blk) in doc.blocks.iter().enumerate() {
                                         if results.len() >= 300 {
                                             break;
@@ -1123,7 +1542,7 @@ mod platform_impl {
                                                     }
                                                 }
                                                 Err(()) => {
-                                                    sessions.remove(&chosen);
+                                                    sessions.remove(&lang);
                                                     break;
                                                 }
                                             }
@@ -1139,28 +1558,24 @@ mod platform_impl {
         })
     }
 
-    pub fn is_available() -> bool {
-        detect_backend().is_some()
-    }
-
-    pub fn supported_languages() -> Vec<String> {
+    pub fn os_supported_languages() -> Vec<String> {
         detect_backend().map(|(_, l, _)| l).unwrap_or_default()
     }
 
-    pub fn check_text(
+    pub fn check_text_os(
         text: &str,
-        lang: &str,
+        os_lang: &str,
         extra_wl: Arc<HashSet<String>>,
         max_suggestions: usize,
     ) -> Vec<SpellIssue> {
-        if !is_available() || text.trim().is_empty() {
+        if text.trim().is_empty() {
             return Vec::new();
         }
         let (reply, rx) = mpsc::sync_channel(1);
         if worker_tx()
             .send(WorkerReq::CheckText {
                 text: text.to_string(),
-                lang: lang.to_string(),
+                lang: os_lang.to_string(),
                 extra_wl,
                 max_suggestions,
                 reply,
@@ -1173,19 +1588,16 @@ mod platform_impl {
         }
     }
 
-    pub fn check_document(
+    pub fn check_document_os(
         doc: Arc<Document>,
-        lang: &str,
+        os_lang: &str,
         custom_words: &[String],
     ) -> Vec<ScriptSpellIssue> {
-        if !is_available() {
-            return Vec::new();
-        }
         let (reply, rx) = mpsc::sync_channel(1);
         if worker_tx()
             .send(WorkerReq::CheckDocument {
                 doc,
-                lang: lang.to_string(),
+                lang: os_lang.to_string(),
                 custom_words: custom_words.to_vec(),
                 reply,
             })
@@ -1198,7 +1610,274 @@ mod platform_impl {
     }
 }
 
-pub use platform_impl::{check_document, check_text, is_available, supported_languages};
+// ============================================================================
+// UNIFIED MULTI-LANGUAGE DISPATCH (Native OS + Built-in Pure-Rust Hunspell)
+// ============================================================================
+
+enum CheckBackend {
+    OsNative(String),
+    LocalHunspell(Arc<spellbook::Dictionary>),
+    None,
+}
+
+fn select_backend(requested_lang: &str) -> CheckBackend {
+    let os_langs = platform_impl::os_supported_languages();
+    // 1. Exact native OS dictionary match (fastest, zero download)
+    if let Some(exact_os) = find_exact_lang_tag(&os_langs, requested_lang) {
+        return CheckBackend::OsNative(exact_os);
+    }
+    // 2. Exact downloaded pure-Rust Hunspell dictionary (e.g. fr-FR, es-ES, en-GB)
+    if let Some(dict) = load_local_dictionary_exact(requested_lang) {
+        return CheckBackend::LocalHunspell(dict);
+    }
+    // 3. Same-language-prefix native OS match (e.g. "it" -> "it-IT")
+    if let Some(pref_os) = find_prefix_lang_tag(&os_langs, requested_lang) {
+        return CheckBackend::OsNative(pref_os);
+    }
+    // 4. Same-language-prefix downloaded Hunspell dictionary
+    if let Some(dict) = load_local_dictionary_prefix(requested_lang) {
+        return CheckBackend::LocalHunspell(dict);
+    }
+    CheckBackend::None
+}
+
+/// Built-in pure-Rust Hunspell engine is always available across Windows, macOS, and Linux.
+pub fn is_available() -> bool {
+    true
+}
+
+pub fn supported_languages() -> Vec<String> {
+    let mut langs = platform_impl::os_supported_languages();
+    for local in list_local_dictionary_tags() {
+        if !langs.iter().any(|l| l.eq_ignore_ascii_case(&local)) {
+            langs.push(local);
+        }
+    }
+    if langs.is_empty() {
+        langs.push("en-US".to_string());
+        langs.push("it-IT".to_string());
+    }
+    sort_languages(&mut langs);
+    langs
+}
+
+pub fn language_catalog() -> Vec<SpellLanguageInfo> {
+    let os_langs = platform_impl::os_supported_languages();
+    let local_tags = list_local_dictionary_tags();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out: Vec<SpellLanguageInfo> = Vec::new();
+
+    // 1. Curated catalog (ordered by major screenwriting languages)
+    for entry in DICTIONARY_CATALOG {
+        let lower_key = entry.tag.to_lowercase();
+        seen.insert(lower_key);
+        let in_os = os_langs
+            .iter()
+            .any(|l| l.replace('_', "-").eq_ignore_ascii_case(entry.tag));
+        let in_local = local_tags
+            .iter()
+            .any(|l| l.eq_ignore_ascii_case(entry.tag))
+            || is_local_dictionary_installed(entry.tag);
+        let (installed, source) = if in_os {
+            (true, "system")
+        } else if in_local {
+            (true, "downloaded")
+        } else {
+            (false, "downloadable")
+        };
+        out.push(SpellLanguageInfo {
+            tag: entry.tag.to_string(),
+            label: entry.label.to_string(),
+            installed,
+            source: source.to_string(),
+        });
+    }
+
+    // 2. Any extra OS-installed languages not in our curated catalog (e.g. it-CH, en-PH, fi-FI)
+    for os_lang in &os_langs {
+        let norm = os_lang.replace('_', "-");
+        let lower_key = norm.to_lowercase();
+        if seen.insert(lower_key) {
+            out.push(SpellLanguageInfo {
+                tag: norm.clone(),
+                label: friendly_label_for_tag(&norm),
+                installed: true,
+                source: "system".to_string(),
+            });
+        }
+    }
+
+    out
+}
+
+pub fn check_text(
+    text: &str,
+    lang: &str,
+    extra_wl: Arc<HashSet<String>>,
+    max_suggestions: usize,
+) -> Vec<SpellIssue> {
+    if text.trim().is_empty() {
+        return Vec::new();
+    }
+    match select_backend(lang) {
+        CheckBackend::OsNative(os_tag) => {
+            platform_impl::check_text_os(text, &os_tag, extra_wl, max_suggestions)
+        }
+        CheckBackend::LocalHunspell(dict) => {
+            check_with_spellbook(&dict, text, &extra_wl, max_suggestions)
+        }
+        CheckBackend::None => Vec::new(),
+    }
+}
+
+pub fn check_document(
+    doc: Arc<Document>,
+    lang: &str,
+    custom_words: &[String],
+) -> Vec<ScriptSpellIssue> {
+    match select_backend(lang) {
+        CheckBackend::OsNative(os_tag) => {
+            platform_impl::check_document_os(doc, &os_tag, custom_words)
+        }
+        CheckBackend::LocalHunspell(dict) => {
+            check_document_with_spellbook(&dict, &doc, custom_words)
+        }
+        CheckBackend::None => Vec::new(),
+    }
+}
+
+async fn download_text_file(client: &reqwest::Client, url: &str) -> Result<String, String> {
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("Network error downloading dictionary: {}", e))?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "Dictionary server returned HTTP {} for {}",
+            resp.status().as_u16(),
+            url
+        ));
+    }
+    if let Some(len) = resp.content_length() {
+        if len as usize > MAX_DICTIONARY_FILE_BYTES {
+            return Err("Dictionary file exceeds maximum allowed size (25 MB).".to_string());
+        }
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("Failed reading dictionary payload: {}", e))?;
+    if bytes.len() > MAX_DICTIONARY_FILE_BYTES {
+        return Err("Dictionary file exceeds maximum allowed size (25 MB).".to_string());
+    }
+    String::from_utf8(bytes.to_vec())
+        .map_err(|e| format!("Dictionary file is not valid UTF-8: {}", e))
+}
+
+/// Download, validate, persist, and cache a Hunspell dictionary from the curated catalog.
+pub async fn install_dictionary(requested_lang: &str) -> Result<SpellLanguageInfo, String> {
+    let entry = find_catalog_entry(requested_lang).ok_or_else(|| {
+        format!(
+            "Unsupported dictionary language '{}'. Choose a language from the built-in catalog.",
+            requested_lang
+        )
+    })?;
+
+    // If OS already natively supports this exact tag, no download is needed.
+    let os_langs = tauri::async_runtime::spawn_blocking(platform_impl::os_supported_languages)
+        .await
+        .unwrap_or_default();
+    if os_langs
+        .iter()
+        .any(|l| l.replace('_', "-").eq_ignore_ascii_case(entry.tag))
+    {
+        return Ok(SpellLanguageInfo {
+            tag: entry.tag.to_string(),
+            label: entry.label.to_string(),
+            installed: true,
+            source: "system".to_string(),
+        });
+    }
+
+    // If already downloaded locally and valid, return immediately.
+    let tag_owned = entry.tag.to_string();
+    let already_loaded = tauri::async_runtime::spawn_blocking({
+        let t = tag_owned.clone();
+        move || load_local_dictionary_by_tag(&t).is_some()
+    })
+    .await
+    .unwrap_or(false);
+    if already_loaded {
+        return Ok(SpellLanguageInfo {
+            tag: entry.tag.to_string(),
+            label: entry.label.to_string(),
+            installed: true,
+            source: "downloaded".to_string(),
+        });
+    }
+
+    // Ensure rustls ring CryptoProvider is installed before reqwest initializes TLS.
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(25))
+        .user_agent(concat!("Screenplay/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|e| format!("Failed to initialize HTTP client: {}", e))?;
+
+    let aff_url = format!(
+        "https://raw.githubusercontent.com/wooorm/dictionaries/main/dictionaries/{}/index.aff",
+        entry.wooorm_dir
+    );
+    let dic_url = format!(
+        "https://raw.githubusercontent.com/wooorm/dictionaries/main/dictionaries/{}/index.dic",
+        entry.wooorm_dir
+    );
+
+    let aff = download_text_file(&client, &aff_url).await?;
+    let dic = download_text_file(&client, &dic_url).await?;
+
+    // Parse & validate on a blocking thread, then save atomically and warm cache.
+    let tag_for_save = entry.tag.to_string();
+    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        let parsed = Arc::new(
+            spellbook::Dictionary::new(&aff, &dic)
+                .map_err(|e| format!("Invalid Hunspell dictionary '{}': {:?}", tag_for_save, e))?,
+        );
+        let dir = dictionaries_dir();
+        fs::create_dir_all(&dir)
+            .map_err(|e| format!("Failed to create dictionaries folder: {}", e))?;
+        let (aff_path, dic_path) = local_dict_paths(&tag_for_save);
+        let aff_tmp = dir.join(format!("{}.aff.tmp", tag_for_save));
+        let dic_tmp = dir.join(format!("{}.dic.tmp", tag_for_save));
+        fs::write(&aff_tmp, aff.as_bytes())
+            .map_err(|e| format!("Failed writing .aff file: {}", e))?;
+        fs::write(&dic_tmp, dic.as_bytes())
+            .map_err(|e| format!("Failed writing .dic file: {}", e))?;
+        let _ = fs::remove_file(&aff_path);
+        fs::rename(&aff_tmp, &aff_path)
+            .map_err(|e| format!("Failed saving .aff file: {}", e))?;
+        let _ = fs::remove_file(&dic_path);
+        fs::rename(&dic_tmp, &dic_path)
+            .map_err(|e| format!("Failed saving .dic file: {}", e))?;
+        if let Ok(mut cache) = local_dicts_cache().lock() {
+            cache.insert(tag_for_save, parsed);
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("Dictionary installation task failed: {}", e))??;
+
+    Ok(SpellLanguageInfo {
+        tag: entry.tag.to_string(),
+        label: entry.label.to_string(),
+        installed: true,
+        source: "downloaded".to_string(),
+    })
+}
 
 #[cfg(test)]
 mod tests {
@@ -1220,5 +1899,48 @@ mod tests {
 
         // Emoji takes 2 UTF-16 code units
         assert_eq!(char_offset_to_utf16("🎬 hello", 2), 3);
+    }
+
+    #[test]
+    fn pure_rust_spellbook_checks_utf16_offsets_elisions_and_allcaps() {
+        let aff = "SET UTF-8\nTRY esianrtolcdugmphbyfvkwz\n";
+        let dic = "6\nbonjour\nhomme\nmonde\nscène\nwell\nknown\n";
+        let dict = spellbook::Dictionary::new(aff, dic).expect("parse mini dict");
+        let extra_wl = HashSet::new();
+
+        // Valid words: normal, ALL-CAPS, French elision, hyphenated compound, emoji offset + misspelled word
+        let text = "🎬 BONJOUR l'homme well-known bonjoru";
+        let issues = check_with_spellbook(&dict, text, &extra_wl, 3);
+        assert_eq!(issues.len(), 1, "expected only 'bonjoru' flagged: {:?}", issues);
+        assert_eq!(issues[0].word, "bonjoru");
+        // Emoji is 2 UTF-16 units
+        let expected_start = text[..text.find("bonjoru").unwrap()].encode_utf16().count();
+        assert_eq!(issues[0].start, expected_start);
+        assert_eq!(issues[0].length, "bonjoru".len());
+        assert!(
+            issues[0].suggestions.iter().any(|s| s == "bonjour"),
+            "expected 'bonjour' in suggestions: {:?}",
+            issues[0].suggestions
+        );
+    }
+
+    #[test]
+    fn catalog_contains_major_languages_with_unique_tags() {
+        let mut seen = HashSet::new();
+        for entry in DICTIONARY_CATALOG {
+            assert!(
+                seen.insert(entry.tag.to_lowercase()),
+                "duplicate catalog tag {}",
+                entry.tag
+            );
+            assert!(!entry.label.is_empty());
+            assert!(!entry.wooorm_dir.is_empty());
+        }
+        assert!(DICTIONARY_CATALOG.len() >= 35);
+        assert_eq!(canonicalize_lang_tag("fr"), "fr-FR");
+        assert_eq!(canonicalize_lang_tag("es"), "es-ES");
+        assert_eq!(canonicalize_lang_tag("de"), "de-DE");
+        assert_eq!(canonicalize_lang_tag("pt"), "pt-BR");
+        assert_eq!(canonicalize_lang_tag("en_gb"), "en-GB");
     }
 }

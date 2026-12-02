@@ -1062,6 +1062,59 @@ body,
   cursor: default;
 }
 
+.scene-color-dropdown {
+  position: fixed;
+  z-index: 95;
+  min-width: 152px;
+  padding: 5px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: var(--popover-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.scene-color-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  padding: 5px 8px;
+  font-size: 12px;
+  color: var(--text-main);
+  cursor: pointer;
+  text-align: left;
+}
+
+.scene-color-option:hover {
+  background: var(--bg-panel-elev);
+}
+
+.scene-color-option.active {
+  background: var(--accent-dim);
+  border-color: rgba(232, 185, 79, 0.45);
+  font-weight: 600;
+}
+
+.scene-color-swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.scene-color-divider {
+  height: 1px;
+  background: var(--border);
+  margin: 3px 4px;
+}
+
 /* Find & Replace Floating Bar */
 .find-bar {
   background: var(--bg-panel);

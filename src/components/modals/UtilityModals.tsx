@@ -208,7 +208,14 @@ export const SpellcheckModal: React.FC<{
   onClose,
 }) => {
   const [tab, setTab] = useState<"scan" | "dict">("scan");
-  const [availableLangs, setAvailableLangs] = useState<string[]>(["en-US", "it-IT"]);
+  const [catalog, setCatalog] = useState<
+    { tag: string; label: string; installed: boolean; source: string }[]
+  >([
+    { tag: "en-US", label: "English (US)", installed: true, source: "system" },
+    { tag: "it-IT", label: "Italiano", installed: true, source: "system" },
+  ]);
+  const [installingLang, setInstallingLang] = useState<string | null>(null);
+  const [installError, setInstallError] = useState<string | null>(null);
   const [issues, setIssues] = useState<ScriptSpellIssue[]>([]);
   const [scanning, setScanning] = useState(false);
   const [hasScanned, setHasScanned] = useState(false);
@@ -216,12 +223,63 @@ export const SpellcheckModal: React.FC<{
 
   useEffect(() => {
     if (!spellcheckAvailable) return;
-    invoke<string[]>("spellcheck_languages_cmd")
+    invoke<{ tag: string; label: string; installed: boolean; source: string }[]>(
+      "spellcheck_catalog_cmd"
+    )
       .then((list) => {
-        if (list.length > 0) setAvailableLangs(list);
+        if (list.length > 0) setCatalog(list);
       })
-      .catch(() => {});
+      .catch(() => {
+        invoke<string[]>("spellcheck_languages_cmd")
+          .then((list) => {
+            if (list.length > 0) {
+              setCatalog(
+                list.map((tag) => ({ tag, label: tag, installed: true, source: "system" }))
+              );
+            }
+          })
+          .catch(() => {});
+      });
   }, [spellcheckAvailable]);
+
+  const installedLangs = catalog.filter((item) => item.installed);
+  const downloadableLangs = catalog.filter((item) => !item.installed);
+
+  const handleSelectLanguage = async (nextTag: string) => {
+    setInstallError(null);
+    const entry = catalog.find((c) => c.tag.toLowerCase() === nextTag.toLowerCase());
+    if (!entry || entry.installed) {
+      onChangeSpellLanguage(entry?.tag ?? nextTag);
+      return;
+    }
+    setInstallingLang(`${entry.label} (${entry.tag})`);
+    try {
+      const installed = await invoke<{
+        tag: string;
+        label: string;
+        installed: boolean;
+        source: string;
+      }>("install_spellcheck_dictionary_cmd", {
+        language: entry.tag,
+      });
+      setCatalog((prev) =>
+        prev.map((item) =>
+          item.tag.toLowerCase() === installed.tag.toLowerCase() ? installed : item
+        )
+      );
+      setInstallingLang(null);
+      onChangeSpellLanguage(installed.tag);
+    } catch (err) {
+      const msg = typeof err === "string" ? err : String(err);
+      setInstallError(
+        language === "it"
+          ? `Impossibile scaricare il dizionario ${entry.label} (${entry.tag}): ${msg}`
+          : `Could not download ${entry.label} (${entry.tag}) dictionary: ${msg}`
+      );
+    } finally {
+      setInstallingLang(null);
+    }
+  };
 
   const runScan = async (langOverride?: string) => {
     if (!spellcheckAvailable) {
@@ -248,7 +306,7 @@ export const SpellcheckModal: React.FC<{
   };
 
   useEffect(() => {
-    if (spellcheckAvailable) {
+    if (spellcheckAvailable && !installingLang) {
       runScan();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -304,18 +362,75 @@ export const SpellcheckModal: React.FC<{
               </span>
               <select
                 className="select-control"
-                disabled={!spellcheckAvailable}
+                style={{ minWidth: 220 }}
+                disabled={!spellcheckAvailable || installingLang !== null}
                 value={spellcheckLanguage}
-                onChange={(e) => onChangeSpellLanguage(e.target.value)}
+                onChange={(e) => {
+                  void handleSelectLanguage(e.target.value);
+                }}
               >
-                {availableLangs.map((lg) => (
-                  <option key={lg} value={lg}>
-                    {lg}
-                  </option>
-                ))}
+                <optgroup
+                  label={
+                    language === "it" ? "Pronte (installate)" : "Ready (installed)"
+                  }
+                >
+                  {installedLangs.map((item) => (
+                    <option key={item.tag} value={item.tag}>
+                      {item.label === item.tag ? item.tag : `${item.label} (${item.tag})`}
+                    </option>
+                  ))}
+                </optgroup>
+                {downloadableLangs.length > 0 && (
+                  <optgroup
+                    label={
+                      language === "it"
+                        ? "Altre lingue (download automatico)"
+                        : "More languages (auto-download)"
+                    }
+                  >
+                    {downloadableLangs.map((item) => (
+                      <option key={item.tag} value={item.tag}>
+                        {item.label} ({item.tag})
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
               </select>
             </div>
           </div>
+
+          {installingLang && (
+            <div
+              style={{
+                padding: "8px 12px",
+                borderRadius: 6,
+                background: "var(--accent-dim)",
+                border: "1px solid var(--accent)",
+                fontSize: 12.5,
+                color: "var(--text-main)",
+              }}
+            >
+              {language === "it"
+                ? `Download e installazione dizionario ${installingLang} in corso... (salvato offline dopo il primo utilizzo)`
+                : `Downloading & installing ${installingLang} dictionary... (saved offline after first use)`}
+            </div>
+          )}
+
+          {installError && (
+            <div
+              style={{
+                padding: "8px 12px",
+                borderRadius: 6,
+                background: "rgba(239, 68, 68, 0.1)",
+                border: "1px solid var(--danger)",
+                fontSize: 12,
+                color: "var(--text-main)",
+                wordBreak: "break-word",
+              }}
+            >
+              {installError}
+            </div>
+          )}
 
           <div className="tab-row">
             <button

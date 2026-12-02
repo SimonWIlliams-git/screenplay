@@ -709,21 +709,22 @@ export function nextElementOnEnter(el: ElementType): ElementType {
   }
 }
 
-export function nextElementOnTab(el: ElementType): ElementType {
-  switch (el) {
-    case "SceneHeading":
-      return "Action";
-    case "Action":
-      return "Character";
-    case "Character":
-      return "Parenthetical";
-    case "Parenthetical":
-      return "Dialogue";
-    case "Dialogue":
-      return "Parenthetical";
-    case "Transition":
-      return "SceneHeading";
-    default:
-      return "Character";
+const TAB_CYCLE_ELEMENTS: ElementType[] = [
+  "SceneHeading",
+  "Action",
+  "Character",
+  "Parenthetical",
+  "Dialogue",
+  "Transition",
+  "Shot",
+];
+
+export function nextElementOnTab(el: ElementType, reverse = false): ElementType {
+  const idx = TAB_CYCLE_ELEMENTS.findIndex((t) => elementTypeEquals(t, el));
+  if (idx === -1) {
+    return reverse ? "Shot" : "Action";
   }
+  const len = TAB_CYCLE_ELEMENTS.length;
+  const nextIdx = (idx + (reverse ? -1 : 1) + len) % len;
+  return TAB_CYCLE_ELEMENTS[nextIdx];
 }

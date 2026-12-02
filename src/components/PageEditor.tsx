@@ -15,6 +15,7 @@ import {
   nextElementOnEnter,
   nextElementOnTab,
   paragraphPlainText,
+  parseElementTypeKey,
   resolveBlockIndex,
 } from "../types";
 import { ScriptContextMenu, ScriptContextMenuState } from "./ScriptContextMenu";
@@ -196,6 +197,8 @@ export const PageEditor: React.FC<PageEditorProps> = ({
   const [visiblePageRange, setVisiblePageRange] = useState<[number, number]>([0, 8]);
   const [isPrinting, setIsPrinting] = useState(false);
   const [contextMenu, setContextMenu] = useState<ScriptContextMenuState | null>(null);
+  const [elementPickerOpen, setElementPickerOpen] = useState(false);
+  const [elementPickerIndex, setElementPickerIndex] = useState(0);
 
   // Close right-click context menu on click/escape
   useEffect(() => {
@@ -395,6 +398,11 @@ export const PageEditor: React.FC<PageEditorProps> = ({
   const activeParagraph: Paragraph | null =
     activeBlock?.kind === "Paragraph" ? activeBlock.data : null;
   const activeText = activeParagraph ? paragraphPlainText(activeParagraph) : "";
+
+  // Automatically close the keyboard Element Picker whenever the user switches block or types text
+  useEffect(() => {
+    setElementPickerOpen(false);
+  }, [selectedBlockIndex, activeText]);
   const activeElementTypeKey = activeParagraph
     ? elementTypeKey(activeParagraph.element_type)
     : null;
@@ -534,9 +542,11 @@ export const PageEditor: React.FC<PageEditorProps> = ({
   const renderLiveRichBackdrop = useMemo(() => {
     if (!activeParagraph) return null;
     if (activeText.length === 0) {
-      return (
-        <span style={{ opacity: 0.35 }}>{elementLabel(activeParagraph.element_type)}</span>
-      );
+      const placeholder =
+        activeParagraph.element_type === "Parenthetical"
+          ? `(${elementLabel(activeParagraph.element_type)})`
+          : elementLabel(activeParagraph.element_type);
+      return <span style={{ opacity: 0.35 }}>{placeholder}</span>;
     }
 
     // Build sorted non-overlapping spellcheck intervals
@@ -624,29 +634,97 @@ export const PageEditor: React.FC<PageEditorProps> = ({
     onUpdateParagraphText(selectedBlockIndex, val, detected ?? undefined);
   };
 
+  const applyElementTypeSwitch = (
+    nextType: ElementType,
+    ta?: HTMLTextAreaElement | null
+  ) => {
+    if (!activeParagraph) return;
+    onChangeParagraphType(selectedBlockIndex, nextType);
+    requestAnimationFrame(() => {
+      (ta ?? inlineRef.current)?.focus();
+    });
+  };
+
   const handleInlineKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (!activeParagraph) return;
     const ta = e.currentTarget;
     const selStart = ta.selectionStart ?? 0;
     const selEnd = ta.selectionEnd ?? 0;
+    const isEffectivelyEmpty = activeText.trim() === "";
 
-    // Escape dismisses SmartType popup
-    if (e.key === "Escape" && smartSuggestions.length > 0) {
-      e.preventDefault();
-      setSmartDismissed(true);
-      return;
+    // 1. Keyboard Element Picker popup (opened via Enter on an empty line, Final Draft style)
+    if (elementPickerOpen && availableElementOptions.length > 0) {
+      const n = availableElementOptions.length;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setElementPickerOpen(false);
+        return;
+      }
+      if (e.key === "ArrowDown" || (e.key === "Tab" && !e.shiftKey)) {
+        e.preventDefault();
+        setElementPickerIndex((i) => (i + 1) % n);
+        return;
+      }
+      if (e.key === "ArrowUp" || (e.key === "Tab" && e.shiftKey)) {
+        e.preventDefault();
+        setElementPickerIndex((i) => (i - 1 + n) % n);
+        return;
+      }
+      if (e.key === "Enter") {
+        e.preventDefault();
+        const chosen = availableElementOptions[elementPickerIndex] ?? availableElementOptions[0];
+        setElementPickerOpen(false);
+        if (chosen) {
+          applyElementTypeSwitch(parseElementTypeKey(chosen.value), ta);
+        }
+        return;
+      }
+      // Single-letter quick pick (S=Scene, A=Action, C=Character, P=Parenthetical, D=Dialogue, T=Transition, H=Shot, G=General)
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.length === 1) {
+        const quickMap: Record<string, ElementType> = {
+          s: "SceneHeading",
+          a: "Action",
+          c: "Character",
+          p: "Parenthetical",
+          d: "Dialogue",
+          t: "Transition",
+          h: "Shot",
+          g: "General",
+        };
+        const mapped = quickMap[e.key.toLowerCase()];
+        if (mapped) {
+          e.preventDefault();
+          setElementPickerOpen(false);
+          applyElementTypeSwitch(mapped, ta);
+          return;
+        }
+        setElementPickerOpen(false);
+      }
     }
 
-    // Navigate SmartType popup with Alt+Down / Down when popup is visible and on single line
-    if (smartSuggestions.length > 0 && activeText.trim().length > 0) {
-      if (e.key === "ArrowDown" && e.altKey) {
+    // 2. SmartType popup keyboard navigation (works on BOTH empty and non-empty lines!)
+    if (smartSuggestions.length > 0) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setSmartDismissed(true);
+        return;
+      }
+      if (e.key === "ArrowDown" && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
         e.preventDefault();
         setSmartIndex((i) => (i + 1) % smartSuggestions.length);
         return;
       }
-      if (e.key === "ArrowUp" && e.altKey) {
+      if (e.key === "ArrowUp" && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
         e.preventDefault();
         setSmartIndex((i) => (i - 1 + smartSuggestions.length) % smartSuggestions.length);
+        return;
+      }
+      // Enter accepts the highlighted SmartType suggestion immediately without touching the mouse!
+      if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        const chosen = smartSuggestions[smartIndex] ?? smartSuggestions[0];
+        onUpdateParagraphText(selectedBlockIndex, chosen);
+        requestAnimationFrame(() => ta.setSelectionRange(chosen.length, chosen.length));
         return;
       }
     }
@@ -679,50 +757,38 @@ export const PageEditor: React.FC<PageEditorProps> = ({
       const idx = parseInt(e.key, 10) - 1;
       if (idx >= 0 && idx < STANDARD_ELEMENTS.length) {
         e.preventDefault();
-        const nextType = STANDARD_ELEMENTS[idx].key;
-        if (nextType === "Parenthetical" && activeText.trim() === "") {
-          onUpdateParagraphText(selectedBlockIndex, "()", nextType);
-          requestAnimationFrame(() => ta.setSelectionRange(1, 1));
-        } else {
-          onChangeParagraphType(selectedBlockIndex, nextType);
-        }
+        applyElementTypeSwitch(STANDARD_ELEMENTS[idx].key, ta);
         return;
       }
     }
 
-    // Tab: accept SmartType suggestion OR smart-cycle element type
+    // Tab / Shift+Tab:
+    // - When typing and SmartType has an inline completion, Tab accepts it.
+    // - Otherwise (especially on empty lines!), Tab / Shift+Tab cycles cleanly across ALL elements!
     if (e.key === "Tab") {
       e.preventDefault();
-      if (smartSuggestions.length > 0 && activeText.trim().length > 0) {
+      if (!e.shiftKey && smartSuggestions.length > 0 && !isEffectivelyEmpty) {
         const chosen = smartSuggestions[smartIndex] ?? smartSuggestions[0];
         onUpdateParagraphText(selectedBlockIndex, chosen);
         requestAnimationFrame(() => ta.setSelectionRange(chosen.length, chosen.length));
       } else {
-        const nextType = nextElementOnTab(activeParagraph.element_type);
-        if (nextType === "Parenthetical" && activeText.trim() === "") {
-          onUpdateParagraphText(selectedBlockIndex, "()", nextType);
-          requestAnimationFrame(() => ta.setSelectionRange(1, 1));
-        } else {
-          onChangeParagraphType(selectedBlockIndex, nextType);
-        }
+        const nextType = nextElementOnTab(activeParagraph.element_type, e.shiftKey);
+        applyElementTypeSwitch(nextType, ta);
       }
       return;
     }
 
     // Enter (without Shift):
-    // - On empty paragraph: smartly cycle element (Dialogue -> Action, Action -> Character, etc.)
+    // - On an empty paragraph (with no SmartType popup active): open the keyboard Element Picker!
     // - Mid-paragraph: split paragraph cleanly at caret
     // - At end: insert next logical element
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      if (activeText.trim() === "") {
-        const nextType =
-          activeParagraph.element_type === "Action"
-            ? "Character"
-            : activeParagraph.element_type === "Character"
-            ? "SceneHeading"
-            : "Action";
-        onChangeParagraphType(selectedBlockIndex, nextType);
+      if (isEffectivelyEmpty) {
+        const curKey = elementTypeKey(activeParagraph.element_type);
+        const curIdx = availableElementOptions.findIndex((o) => o.value === curKey);
+        setElementPickerIndex(curIdx >= 0 ? curIdx : 0);
+        setElementPickerOpen(true);
         return;
       }
       if (selStart < activeText.length && selStart > 0) {
@@ -1387,13 +1453,40 @@ export const PageEditor: React.FC<PageEditorProps> = ({
                       }}
                     />
 
+                    {/* Keyboard Element Picker Popup (Enter on empty line, Final Draft style) */}
+                    {elementPickerOpen && availableElementOptions.length > 0 && (
+                      <div className="floating-smarttype">
+                        <div className="floating-smarttype-title">
+                          {language === "it"
+                            ? "Elemento · ↑↓ / Tab · Invio scegli · Esc"
+                            : "Element · ↑↓ / Tab · Enter pick · Esc"}
+                        </div>
+                        {availableElementOptions.map((opt, idx) => (
+                          <button
+                            key={opt.value}
+                            className={`floating-smarttype-item ${
+                              idx === elementPickerIndex ? "active" : ""
+                            }`}
+                            onMouseEnter={() => setElementPickerIndex(idx)}
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              setElementPickerOpen(false);
+                              applyElementTypeSwitch(parseElementTypeKey(opt.value));
+                            }}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
                     {/* Floating SmartType Autocomplete Popup directly under active line */}
-                    {smartSuggestions.length > 0 && (
+                    {!elementPickerOpen && smartSuggestions.length > 0 && (
                       <div className="floating-smarttype">
                         <div className="floating-smarttype-title">
                           {activeText.trim().length > 0
-                            ? "SmartType · Tab to accept · Esc to hide"
-                            : "SmartType · Click to insert · Tab to switch element"}
+                            ? "SmartType · ↑↓ · Tab / Enter · Esc"
+                            : "SmartType · ↑↓ · Enter · Tab element · Esc"}
                         </div>
                         {smartSuggestions.map((sug, idx) => (
                           <button
@@ -1401,6 +1494,7 @@ export const PageEditor: React.FC<PageEditorProps> = ({
                             className={`floating-smarttype-item ${
                               idx === smartIndex ? "active" : ""
                             }`}
+                            onMouseEnter={() => setSmartIndex(idx)}
                             onMouseDown={(e) => {
                               e.preventDefault();
                               onUpdateParagraphText(selectedBlockIndex, sug);

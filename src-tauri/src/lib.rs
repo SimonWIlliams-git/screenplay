@@ -33,7 +33,7 @@ use screenplay_core::reports::{
     ProductionReports,
 };
 use serde::{Deserialize, Serialize};
-use spellcheck::{ScriptSpellIssue, SpellIssue};
+use spellcheck::{ScriptSpellIssue, SpellIssue, SpellLanguageInfo};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -554,12 +554,14 @@ fn init_app_data_dir(app: &tauri::App) {
         let legacy = PathBuf::from(local).join("Screenplay");
         if legacy.exists() {
             let _ = RESOLVED_APP_DATA_DIR.set(legacy);
+            spellcheck::set_dictionaries_dir(app_data_dir().join("dictionaries"));
             return;
         }
     }
     if let Ok(dir) = app.path().app_data_dir() {
         let _ = RESOLVED_APP_DATA_DIR.set(dir);
     }
+    spellcheck::set_dictionaries_dir(app_data_dir().join("dictionaries"));
 }
 
 fn app_data_dir() -> PathBuf {
@@ -2748,6 +2750,18 @@ async fn spellcheck_languages_cmd() -> Vec<String> {
         .unwrap_or_default()
 }
 
+#[tauri::command]
+async fn spellcheck_catalog_cmd() -> Vec<SpellLanguageInfo> {
+    tauri::async_runtime::spawn_blocking(spellcheck::language_catalog)
+        .await
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+async fn install_spellcheck_dictionary_cmd(language: String) -> Result<SpellLanguageInfo, String> {
+    spellcheck::install_dictionary(&language).await
+}
+
 fn get_or_build_spell_whitelist(
     state: &State<'_, AppRuntimeState>,
     custom_words: &[String],
@@ -3210,6 +3224,8 @@ pub fn run() {
             delete_text_range_cmd,
             spellcheck_available_cmd,
             spellcheck_languages_cmd,
+            spellcheck_catalog_cmd,
+            install_spellcheck_dictionary_cmd,
             spellcheck_text_cmd,
             spellcheck_document_cmd,
             add_custom_dictionary_word_cmd,

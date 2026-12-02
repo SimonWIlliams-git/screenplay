@@ -14,7 +14,7 @@ import {
   parseMultiLineScreenplayPaste,
   stepVisualCaretLine,
 } from "../src/layoutUtils";
-import { DocumentModel, LayoutDocument, TextRun, UI_LANGUAGES, isUiLanguage, resolveBlockIndex } from "../src/types";
+import { DocumentModel, ElementType, LayoutDocument, TextRun, UI_LANGUAGES, isUiLanguage, nextElementOnTab, resolveBlockIndex } from "../src/types";
 import { getAllI18nDictionaries, t } from "../src/i18n";
 
 function plainRun(text: string): TextRun {
@@ -350,6 +350,25 @@ export const frontendTestCases: { name: string; run: () => void }[] = [
       assertEq(t("fr", "scriptView"), "Scénario", "fr scriptView");
       assertEq(t("de", "scriptView"), "Drehbuch", "de scriptView");
       assertEq(t("pt", "scriptView"), "Roteiro", "pt scriptView");
+    },
+  },
+  {
+    name: "types: Tab / Shift+Tab cycles cleanly across all screenplay elements without trapping on Parenthetical/Dialogue",
+    run: () => {
+      const visited: ElementType[] = [];
+      let cur: ElementType = "SceneHeading";
+      for (let i = 0; i < 7; i++) {
+        visited.push(cur);
+        cur = nextElementOnTab(cur);
+      }
+      assertEq(
+        visited,
+        ["SceneHeading", "Action", "Character", "Parenthetical", "Dialogue", "Transition", "Shot"],
+        "forward Tab visits every standard element in order"
+      );
+      assertEq(cur, "SceneHeading", "wraps back to SceneHeading after Shot");
+      assertEq(nextElementOnTab("SceneHeading", true), "Shot", "Shift+Tab wraps backwards from SceneHeading");
+      assertEq(nextElementOnTab("Dialogue", true), "Parenthetical", "Shift+Tab steps back from Dialogue to Parenthetical");
     },
   },
 ];

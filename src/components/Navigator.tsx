@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -38,6 +38,17 @@ interface NavigatorProps {
 
 const OUTLINE_COLORS = ["#3B82F6", "#A855F7", "#10B981", "#F59E0B", "#EF4444", "#EC4899"];
 
+const SCENE_COLOR_OPTIONS: { hex: string; labelIt: string; labelEn: string }[] = [
+  { hex: "#3B82F6", labelIt: "Blu", labelEn: "Blue" },
+  { hex: "#06B6D4", labelIt: "Ciano", labelEn: "Cyan" },
+  { hex: "#10B981", labelIt: "Verde", labelEn: "Green" },
+  { hex: "#F59E0B", labelIt: "Ambra", labelEn: "Amber" },
+  { hex: "#F97316", labelIt: "Arancione", labelEn: "Orange" },
+  { hex: "#EF4444", labelIt: "Rosso", labelEn: "Red" },
+  { hex: "#EC4899", labelIt: "Rosa", labelEn: "Pink" },
+  { hex: "#A855F7", labelIt: "Viola", labelEn: "Purple" },
+];
+
 export const Navigator: React.FC<NavigatorProps> = React.memo(({
   doc,
   scenes,
@@ -59,6 +70,28 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
   const [newGroupTitle, setNewGroupTitle] = useState("");
   const [newGroupKind, setNewGroupKind] = useState<"act" | "sequence">("act");
   const [newGroupColor, setNewGroupColor] = useState(OUTLINE_COLORS[0]);
+  const [colorMenu, setColorMenu] = useState<{
+    blockIndex: number;
+    currentColor: string | null;
+    left: number;
+    top: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!colorMenu) return;
+    const close = () => setColorMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setColorMenu(null);
+    };
+    window.addEventListener("click", close);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("scroll", close, true);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", close, true);
+    };
+  }, [colorMenu]);
 
   const outlineGroups = doc.outline_groups ?? [];
   const bookmarks = doc.bookmarks ?? [];
@@ -235,16 +268,26 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
           </button>
           <button
             className="mini-icon-btn"
-            title={language === "it" ? "Cambia colore trama scena" : "Cycle scene storyline color"}
-            onClick={() => {
-              const idx = scColor ? OUTLINE_COLORS.indexOf(scColor) : -1;
-              const nextColor =
-                idx === -1
-                  ? OUTLINE_COLORS[0]
-                  : idx + 1 >= OUTLINE_COLORS.length
-                  ? null
-                  : OUTLINE_COLORS[idx + 1];
-              onSetSceneColor(sc.block_index, nextColor);
+            title={language === "it" ? "Scegli colore scena" : "Choose scene color"}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (colorMenu?.blockIndex === sc.block_index) {
+                setColorMenu(null);
+                return;
+              }
+              const rect = e.currentTarget.getBoundingClientRect();
+              const menuHeight = 250;
+              const top =
+                rect.bottom + 6 + menuHeight > window.innerHeight
+                  ? Math.max(8, rect.top - menuHeight - 6)
+                  : rect.bottom + 6;
+              const left = Math.max(8, Math.min(rect.left, window.innerWidth - 170));
+              setColorMenu({
+                blockIndex: sc.block_index,
+                currentColor: scColor,
+                left,
+                top,
+              });
             }}
           >
             <span
@@ -254,7 +297,7 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
                 height: 8,
                 borderRadius: "50%",
                 backgroundColor: scColor || "transparent",
-                border: "1px solid var(--text-muted)",
+                border: scColor ? `1px solid ${scColor}` : "1px solid var(--text-muted)",
               }}
             />
           </button>
@@ -488,6 +531,44 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
           ) : (
             filtered.map(({ scene: sc, ord }) => renderSceneCard(sc, ord, false))
           )}
+        </div>
+      )}
+      {colorMenu && (
+        <div
+          className="scene-color-dropdown"
+          style={{ left: colorMenu.left, top: colorMenu.top }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          {SCENE_COLOR_OPTIONS.map((opt) => {
+            const isActive = colorMenu.currentColor === opt.hex;
+            return (
+              <button
+                key={opt.hex}
+                className={`scene-color-option ${isActive ? "active" : ""}`}
+                onClick={() => {
+                  onSetSceneColor(colorMenu.blockIndex, opt.hex);
+                  setColorMenu(null);
+                }}
+              >
+                <span className="scene-color-swatch" style={{ backgroundColor: opt.hex }} />
+                <span>{language === "it" ? opt.labelIt : opt.labelEn}</span>
+              </button>
+            );
+          })}
+          <div className="scene-color-divider" />
+          <button
+            className={`scene-color-option ${colorMenu.currentColor === null ? "active" : ""}`}
+            onClick={() => {
+              onSetSceneColor(colorMenu.blockIndex, null);
+              setColorMenu(null);
+            }}
+          >
+            <span
+              className="scene-color-swatch"
+              style={{ backgroundColor: "transparent", border: "1px dashed var(--text-muted)" }}
+            />
+            <span>{language === "it" ? "Nessun colore" : "No color"}</span>
+          </button>
         </div>
       )}
     </aside>

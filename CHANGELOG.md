@@ -17,6 +17,11 @@ All notable changes to **Screenplay** will be documented in this file.
   - Added full **Spanish (`es`)**, **French (`fr`)**, **German (`de`)**, and **Portuguese (`pt`)** translations alongside English and Italian.
 - **Built-In Signed Auto-Updater (Tauri v2 Updater)**:
   - Offline-safe background update check against GitHub Releases with Ed25519 signature verification, download progress UI, and 1-click install & restart.
+- **41-Language Pure-Rust Hunspell Spellchecker (`spellbook`)**:
+  - Added a built-in pure-Rust Hunspell engine alongside native OS spellchecking with a 41-language catalog (grouped by *Ready / installed* vs *Auto-download* with human-readable names), automatic one-time download to local offline storage, and screenplay-aware ALL-CAPS, Romance elision, hyphenated compound, and UTF-16 offset handling.
+- **Keyboard-First Screenwriting Flow & Navigator Color Popover**:
+  - `Tab` / `Shift+Tab` now cleanly cycles all 7 screenplay elements without trapping between Parenthetical and Dialogue; `↑`/`↓` + `Enter` selects SmartType suggestions on empty and non-empty lines; pressing `Enter` on an empty line opens a Final Draft–style keyboard **Element Picker** (`↑↓`, `Tab`, single-letter shortcuts `S/A/C/P/D/T/H/G`, `Esc`).
+  - Scene color selector in the Navigator now opens a positioned color popover menu (8 named colors + *No color*) instead of click-cycling.
 
 ### Performance
 - **Rust Pagination Engine (`screenplay-core::paginator`)**:
@@ -32,6 +37,7 @@ All notable changes to **Screenplay** will be documented in this file.
   - Made `flatVisualLines` lazy with O(log N) binary search, O(log P) `activeAnchor` lookup, rAF-gated viewport scroll & drag selection, `contain: layout style` on `.page-sheet`, simplified unstyled line spans, memoized `InspectorPanel`/`SplitViewPane`/`PageLinesLayer` props with `useDeferredValue`, progressive rendering in `SplitViewPane` and `DiffViewerModal`, and debounced `BeatBoardView` metadata sync.
 
 ### Fixed
+- Removed automatic `"()"` text injection when switching to `Parenthetical` (now shown as a clean visual placeholder only) and sanitized `refresh_smart_type` so stray parentheses never pollute SmartType character/location lists.
 - Hardened edge cases discovered in a full-stack audit across pagination (A-page alpha suffixes, `LockedPages` unlock serialization, sentence-split lookahead, `scenes_locked` A-scene numbering), `.fdx`/`.fountain`/`.docx`/`.pdf` importers & exporters, `rename_character` word boundaries, UTF-16 inline run styling, undo snapshot eviction integrity, cross-tab dirty guards, and React modal/editor synchronization.
 
 ## [0.1.1] - Encrypted PDF Import Fix
