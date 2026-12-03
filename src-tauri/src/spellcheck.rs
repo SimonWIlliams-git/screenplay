@@ -1,5 +1,6 @@
 use screenplay_core::model::{ContentBlock, Document};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
@@ -96,6 +97,7 @@ const MAX_DICTIONARY_FILE_BYTES: usize = 25 * 1024 * 1024;
 
 static DICTIONARIES_DIR: OnceLock<PathBuf> = OnceLock::new();
 static LOCAL_DICTS: OnceLock<Mutex<HashMap<String, Arc<spellbook::Dictionary>>>> = OnceLock::new();
+static DICT_INSTALL_SERIALIZE: OnceLock<Mutex<()>> = OnceLock::new();
 
 pub fn set_dictionaries_dir(dir: PathBuf) {
     let _ = DICTIONARIES_DIR.set(dir);
@@ -105,11 +107,46 @@ fn dictionaries_dir() -> PathBuf {
     if let Some(d) = DICTIONARIES_DIR.get() {
         return d.clone();
     }
-    let base = std::env::var("LOCALAPPDATA")
-        .or_else(|_| std::env::var("XDG_DATA_HOME"))
-        .or_else(|_| std::env::var("HOME"))
-        .unwrap_or_else(|_| ".".to_string());
-    PathBuf::from(base).join("Screenplay").join("dictionaries")
+    #[cfg(windows)]
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        return PathBuf::from(local).join("Screenplay").join("dictionaries");
+    }
+    #[cfg(target_os = "macos")]
+    if let Ok(home) = std::env::var("HOME") {
+        return PathBuf::from(home)
+            .join("Library")
+            .join("Application Support")
+            .join("com.screenplay.app")
+            .join("dictionaries");
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+            if !xdg.trim().is_empty() {
+                return PathBuf::from(xdg)
+                    .join("com.screenplay.app")
+                    .join("dictionaries");
+            }
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("com.screenplay.app")
+                .join("dictionaries");
+        }
+    }
+    PathBuf::from(".").join(".screenplay").join("dictionaries")
+}
+
+fn is_safe_lang_tag(tag: &str) -> bool {
+    tag.len() >= 2
+        && tag.len() <= 32
+        && !tag.starts_with('-')
+        && !tag.ends_with('-')
+        && tag
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 fn local_dicts_cache() -> &'static Mutex<HashMap<String, Arc<spellbook::Dictionary>>> {
@@ -182,13 +219,14 @@ fn find_catalog_entry(requested: &str) -> Option<&'static CatalogEntry> {
 }
 
 fn friendly_label_for_tag(tag: &str) -> String {
-    let norm = tag.replace('_', "-");
+    let canon = canonicalize_lang_tag(tag);
     if let Some(entry) = DICTIONARY_CATALOG
         .iter()
-        .find(|e| e.tag.eq_ignore_ascii_case(&norm))
+        .find(|e| e.tag.eq_ignore_ascii_case(&canon))
     {
         return entry.label.to_string();
     }
+    let norm = tag.replace('_', "-");
     match norm.to_lowercase().as_str() {
         "it-ch" => "Italiano (Svizzera)".to_string(),
         "en-ph" => "English (Philippines)".to_string(),
@@ -210,10 +248,18 @@ fn friendly_label_for_tag(tag: &str) -> String {
     }
 }
 
-fn normalize_word(w: &str) -> String {
-    w.trim()
-        .trim_matches(|c: char| !c.is_alphanumeric() && c != '\'' && c != '’')
-        .to_lowercase()
+fn normalize_word(w: &str) -> Cow<'_, str> {
+    let trimmed = w
+        .trim()
+        .trim_matches(|c: char| !c.is_alphanumeric() && c != '\'' && c != '’');
+    if trimmed
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'\'')
+    {
+        Cow::Borrowed(trimmed)
+    } else {
+        Cow::Owned(trimmed.to_lowercase())
+    }
 }
 
 fn base_whitelist() -> &'static HashSet<String> {
@@ -235,14 +281,14 @@ pub fn build_extra_whitelist(
     for w in custom_words {
         let n = normalize_word(w);
         if !n.is_empty() {
-            set.insert(n);
+            set.insert(n.into_owned());
         }
     }
     for w in extra_ignore {
         for tok in w.split(|c: char| !c.is_alphabetic() && c != '\'' && c != '’') {
             let n = normalize_word(tok);
             if n.len() >= 2 {
-                set.insert(n);
+                set.insert(n.into_owned());
             }
         }
     }
@@ -251,7 +297,7 @@ pub fn build_extra_whitelist(
             for tok in c.split(|ch: char| !ch.is_alphabetic() && ch != '\'' && ch != '’') {
                 let n = normalize_word(tok);
                 if n.len() >= 2 {
-                    set.insert(n);
+                    set.insert(n.into_owned());
                 }
             }
         }
@@ -259,7 +305,7 @@ pub fn build_extra_whitelist(
             for tok in l.split(|ch: char| !ch.is_alphabetic() && ch != '\'' && ch != '’') {
                 let n = normalize_word(tok);
                 if n.len() >= 2 {
-                    set.insert(n);
+                    set.insert(n.into_owned());
                 }
             }
         }
@@ -269,15 +315,16 @@ pub fn build_extra_whitelist(
 
 fn is_whitelisted_word(word: &str, extra_wl: &HashSet<String>) -> bool {
     let norm = normalize_word(word);
-    norm.len() <= 1
-        || norm.chars().all(|c| c.is_ascii_digit())
-        || base_whitelist().contains(&norm)
-        || extra_wl.contains(&norm)
+    let s = norm.as_ref();
+    s.chars().count() <= 1
+        || s.bytes().any(|b| b.is_ascii_digit())
+        || base_whitelist().contains(s)
+        || extra_wl.contains(s)
 }
 
 fn sort_languages(langs: &mut [String]) {
     langs.sort_by(|a, b| {
-        let rank = |s: &str| match s.to_lowercase().replace('_', "-").as_str() {
+        let rank = |s: &str| match canonicalize_lang_tag(s).to_lowercase().as_str() {
             "en-us" => 0,
             "en-gb" => 1,
             "it-it" => 2,
@@ -299,7 +346,9 @@ fn find_exact_lang_tag(langs: &[String], requested: &str) -> Option<String> {
         .iter()
         .find(|l| {
             let ln = l.replace('_', "-");
-            ln.eq_ignore_ascii_case(&canon) || ln.eq_ignore_ascii_case(&raw)
+            ln.eq_ignore_ascii_case(&canon)
+                || ln.eq_ignore_ascii_case(&raw)
+                || canonicalize_lang_tag(l).eq_ignore_ascii_case(&canon)
         })
         .cloned()
 }
@@ -323,17 +372,15 @@ fn find_prefix_lang_tag(langs: &[String], requested: &str) -> Option<String> {
         .cloned()
 }
 
-fn local_dict_paths(canonical_tag: &str) -> (PathBuf, PathBuf) {
+fn local_dict_paths(canonical_tag: &str) -> Option<(PathBuf, PathBuf)> {
+    if !is_safe_lang_tag(canonical_tag) {
+        return None;
+    }
     let dir = dictionaries_dir();
-    (
+    Some((
         dir.join(format!("{}.aff", canonical_tag)),
         dir.join(format!("{}.dic", canonical_tag)),
-    )
-}
-
-fn is_local_dictionary_installed(canonical_tag: &str) -> bool {
-    let (aff, dic) = local_dict_paths(canonical_tag);
-    aff.is_file() && dic.is_file()
+    ))
 }
 
 fn list_local_dictionary_tags() -> Vec<String> {
@@ -346,7 +393,7 @@ fn list_local_dictionary_tags() -> Vec<String> {
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) == Some("dic") {
             if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                if dir.join(format!("{}.aff", stem)).is_file() {
+                if is_safe_lang_tag(stem) && dir.join(format!("{}.aff", stem)).is_file() {
                     let tag = canonicalize_lang_tag(stem);
                     if !tags.contains(&tag) {
                         tags.push(tag);
@@ -360,13 +407,21 @@ fn list_local_dictionary_tags() -> Vec<String> {
 }
 
 fn load_local_dictionary_by_tag(canonical_tag: &str) -> Option<Arc<spellbook::Dictionary>> {
+    if !is_safe_lang_tag(canonical_tag) {
+        return None;
+    }
     if let Ok(cache) = local_dicts_cache().lock() {
         if let Some(dict) = cache.get(canonical_tag) {
             return Some(Arc::clone(dict));
         }
     }
-    let (aff_path, dic_path) = local_dict_paths(canonical_tag);
+    let (aff_path, dic_path) = local_dict_paths(canonical_tag)?;
     if !aff_path.is_file() || !dic_path.is_file() {
+        return None;
+    }
+    let aff_len = fs::metadata(&aff_path).ok()?.len() as usize;
+    let dic_len = fs::metadata(&dic_path).ok()?.len() as usize;
+    if aff_len > MAX_DICTIONARY_FILE_BYTES || dic_len > MAX_DICTIONARY_FILE_BYTES {
         return None;
     }
     let aff = fs::read_to_string(&aff_path).ok()?;
@@ -393,19 +448,23 @@ fn check_single_word_in_dict(dict: &spellbook::Dictionary, word: &str) -> bool {
     if dict.check(word) {
         return true;
     }
-    // Normalize typographic apostrophe to ASCII apostrophe
-    if word.contains('’') {
-        let ascii = word.replace('’', "'");
-        if dict.check(&ascii) {
+    // Always normalize typographic apostrophe to ASCII before checking or case-folding
+    let ascii_owned;
+    let candidate = if word.contains('’') {
+        ascii_owned = word.replace('’', "'");
+        if dict.check(&ascii_owned) {
             return true;
         }
-    }
+        ascii_owned.as_str()
+    } else {
+        word
+    };
     // Screenplays use ALL-CAPS for Scene Headings, Characters, Transitions, and emphasis.
     // Check lowercase and Title Case variants when the token is uppercase.
-    if word.chars().any(|c| c.is_alphabetic())
-        && word.chars().all(|c| !c.is_lowercase())
+    if candidate.chars().any(|c| c.is_alphabetic())
+        && candidate.chars().all(|c| !c.is_lowercase())
     {
-        let lower = word.to_lowercase();
+        let lower = candidate.to_lowercase();
         if dict.check(&lower) {
             return true;
         }
@@ -420,7 +479,13 @@ fn check_single_word_in_dict(dict: &spellbook::Dictionary, word: &str) -> bool {
     false
 }
 
-fn is_valid_in_spellbook(
+const KNOWN_ELISION_PREFIXES: &[&str] = &[
+    "l", "d", "c", "j", "n", "m", "t", "s", "qu", "un", "dell", "all", "nell", "sull", "dall",
+    "gl", "quest", "quell", "cent", "sant", "anch", "com", "dov", "cos", "jusqu", "lorsqu",
+    "puisqu", "quoiqu", "quelqu", "presqu", "aujourd", "entr",
+];
+
+fn is_valid_single_or_elision(
     dict: &spellbook::Dictionary,
     word: &str,
     extra_wl: &HashSet<String>,
@@ -432,29 +497,40 @@ fn is_valid_in_spellbook(
         return true;
     }
 
-    // Handle Romance-language elisions (e.g. Italian `l'uomo`, `dell'arte`, French `c'est`, `qu'il`)
+    // Handle Romance-language elisions (e.g. Italian `l'uomo`, `dell'arte`, French `c'est`, `qu'il`,
+    // and chained elisions like `d'un'altra`) without blindly accepting arbitrary gibberish.
     let norm_apos = word.replace('’', "'");
     if let Some((left, right)) = norm_apos.split_once('\'') {
-        if !left.is_empty() && !right.is_empty() && left.chars().count() <= 5 {
+        if !left.is_empty() && !right.is_empty() && left.chars().count() <= 8 {
+            let left_lower = left.to_lowercase();
             let left_with_apos = format!("{}'", left);
-            let left_ok = check_single_word_in_dict(dict, &left_with_apos)
-                || check_single_word_in_dict(dict, left)
-                || left.chars().count() <= 2;
-            if left_ok
-                && (is_whitelisted_word(right, extra_wl) || check_single_word_in_dict(dict, right))
-            {
+            let left_ok = KNOWN_ELISION_PREFIXES.contains(&left_lower.as_str())
+                || check_single_word_in_dict(dict, &left_with_apos)
+                || check_single_word_in_dict(dict, left);
+            if left_ok && is_valid_single_or_elision(dict, right, extra_wl) {
                 return true;
             }
         }
     }
+    false
+}
 
-    // Handle hyphenated compounds (e.g. `well-known`, `semi-darkness`)
+fn is_valid_in_spellbook(
+    dict: &spellbook::Dictionary,
+    word: &str,
+    extra_wl: &HashSet<String>,
+) -> bool {
+    if is_valid_single_or_elision(dict, word, extra_wl) {
+        return true;
+    }
+
+    // Handle hyphenated compounds including elided parts (e.g. `well-known`, `c'est-à-dire`, `l'arc-en-ciel`)
     if word.contains('-') {
         let parts: Vec<&str> = word.split('-').filter(|p| !p.is_empty()).collect();
         if parts.len() >= 2
             && parts
                 .iter()
-                .all(|p| is_whitelisted_word(p, extra_wl) || check_single_word_in_dict(dict, p))
+                .all(|p| is_valid_single_or_elision(dict, p, extra_wl))
         {
             return true;
         }
@@ -469,6 +545,16 @@ fn check_with_spellbook(
     extra_wl: &HashSet<String>,
     max_suggestions: usize,
 ) -> Vec<SpellIssue> {
+    check_with_spellbook_cached(dict, text, extra_wl, max_suggestions, None)
+}
+
+fn check_with_spellbook_cached(
+    dict: &spellbook::Dictionary,
+    text: &str,
+    extra_wl: &HashSet<String>,
+    max_suggestions: usize,
+    mut doc_cache: Option<&mut HashMap<String, Option<Vec<String>>>>,
+) -> Vec<SpellIssue> {
     if text.trim().is_empty() {
         return Vec::new();
     }
@@ -476,13 +562,25 @@ fn check_with_spellbook(
     let mut token_start_byte: Option<usize> = None;
     let mut token_start_utf16: usize = 0;
     let mut utf16_pos: usize = 0;
+    let mut prev_was_hyphen = false;
 
-    let is_word_char = |c: char| c.is_alphabetic() || c == '\'' || c == '’' || c == '-';
+    let is_combining_mark = |c: char| {
+        matches!(
+            c,
+            '\u{0300}'..='\u{036F}'
+                | '\u{1AB0}'..='\u{1AFF}'
+                | '\u{1DC0}'..='\u{1DFF}'
+                | '\u{20D0}'..='\u{20FF}'
+                | '\u{FE20}'..='\u{FE2F}'
+        )
+    };
+    let is_word_char =
+        |c: char| c.is_alphanumeric() || is_combining_mark(c) || c == '\'' || c == '’' || c == '-';
 
-    let flush_token = |issues: &mut Vec<SpellIssue>,
-                       start_byte: usize,
-                       end_byte: usize,
-                       start_utf16: usize| {
+    let mut flush_token = |issues: &mut Vec<SpellIssue>,
+                           start_byte: usize,
+                           end_byte: usize,
+                           start_utf16: usize| {
         let raw = &text[start_byte..end_byte];
         let mut lead_trim_bytes = 0usize;
         let mut lead_trim_utf16 = 0usize;
@@ -507,23 +605,43 @@ fn check_with_spellbook(
         }
         let word = &raw[lead_trim_bytes..raw.len() - tail_trim_bytes];
         let word_utf16_len = word.encode_utf16().count();
-        if word_utf16_len <= 1 {
+        if word_utf16_len <= 1 || word.chars().any(|c| c.is_ascii_digit()) {
             return;
         }
+        if let Some(cache) = doc_cache.as_deref_mut() {
+            if let Some(cached) = cache.get(word) {
+                if let Some(sugs) = cached {
+                    issues.push(SpellIssue {
+                        start: start_utf16 + lead_trim_utf16,
+                        length: word_utf16_len,
+                        word: word.to_string(),
+                        suggestions: sugs.clone(),
+                    });
+                }
+                return;
+            }
+        }
         if is_valid_in_spellbook(dict, word, extra_wl) {
+            if let Some(cache) = doc_cache.as_deref_mut() {
+                cache.insert(word.to_string(), None);
+            }
             return;
         }
         let mut suggestions = Vec::new();
         if max_suggestions > 0 {
-            let lookup = if word.chars().any(|c| c.is_alphabetic())
-                && word.chars().all(|c| !c.is_lowercase())
+            let norm = word.replace('’', "'");
+            let lookup = if norm.chars().any(|c| c.is_alphabetic())
+                && norm.chars().all(|c| !c.is_lowercase())
             {
-                word.to_lowercase()
+                norm.to_lowercase()
             } else {
-                word.replace('’', "'")
+                norm
             };
             dict.suggest(&lookup, &mut suggestions);
             suggestions.truncate(max_suggestions);
+        }
+        if let Some(cache) = doc_cache.as_deref_mut() {
+            cache.insert(word.to_string(), Some(suggestions.clone()));
         }
         issues.push(SpellIssue {
             start: start_utf16 + lead_trim_utf16,
@@ -534,13 +652,26 @@ fn check_with_spellbook(
     };
 
     for (byte_idx, ch) in text.char_indices() {
+        // Split screenplay em-dash / double-hyphen `--` into separate words
+        if ch == '-' && prev_was_hyphen {
+            if let Some(start_b) = token_start_byte.take() {
+                flush_token(&mut issues, start_b, byte_idx, token_start_utf16);
+            }
+            prev_was_hyphen = true;
+            utf16_pos += ch.len_utf16();
+            continue;
+        }
         if is_word_char(ch) {
             if token_start_byte.is_none() {
                 token_start_byte = Some(byte_idx);
                 token_start_utf16 = utf16_pos;
             }
-        } else if let Some(start_b) = token_start_byte.take() {
-            flush_token(&mut issues, start_b, byte_idx, token_start_utf16);
+            prev_was_hyphen = ch == '-';
+        } else {
+            if let Some(start_b) = token_start_byte.take() {
+                flush_token(&mut issues, start_b, byte_idx, token_start_utf16);
+            }
+            prev_was_hyphen = false;
         }
         utf16_pos += ch.len_utf16();
     }
@@ -557,6 +688,7 @@ fn check_document_with_spellbook(
     custom_words: &[String],
 ) -> Vec<ScriptSpellIssue> {
     let extra_wl = build_extra_whitelist(custom_words, &[], Some(doc));
+    let mut word_cache: HashMap<String, Option<Vec<String>>> = HashMap::with_capacity(1024);
     let mut results = Vec::new();
     for (block_idx, blk) in doc.blocks.iter().enumerate() {
         if results.len() >= 300 {
@@ -567,14 +699,19 @@ fn check_document_with_spellbook(
             if txt.trim().is_empty() {
                 continue;
             }
-            for iss in check_with_spellbook(dict, &txt, &extra_wl, 5) {
-                let preview: String = txt.chars().take(90).collect();
+            let para_issues =
+                check_with_spellbook_cached(dict, &txt, &extra_wl, 5, Some(&mut word_cache));
+            if para_issues.is_empty() {
+                continue;
+            }
+            let preview: String = txt.chars().take(90).collect();
+            for iss in para_issues {
                 results.push(ScriptSpellIssue {
                     block_index: block_idx,
                     start: iss.start,
                     length: iss.length,
                     word: iss.word,
-                    context: preview,
+                    context: preview.clone(),
                     suggestions: iss.suggestions,
                 });
                 if results.len() >= 300 {
@@ -641,21 +778,27 @@ mod platform_impl {
 
     fn drain_enum_string(en: &IEnumString, limit: usize) -> Vec<String> {
         let mut out = Vec::new();
-        let mut buf = [PWSTR::null(); 1];
+        let mut buf = [PWSTR::null(); 8];
         let mut fetched = 0u32;
         while out.len() < limit {
-            let hr = unsafe { en.Next(&mut buf, Some(&mut fetched)) };
+            let want = (limit - out.len()).min(buf.len());
+            let hr = unsafe { en.Next(&mut buf[..want], Some(&mut fetched)) };
             if hr.is_err() || fetched == 0 {
                 break;
             }
-            if !buf[0].is_null() {
-                if let Ok(s) = unsafe { buf[0].to_string() } {
-                    if !s.is_empty() && !out.contains(&s) {
-                        out.push(s);
+            for slot in buf.iter_mut().take(fetched as usize) {
+                if !slot.is_null() {
+                    if let Ok(s) = unsafe { slot.to_string() } {
+                        if !s.is_empty() && !out.contains(&s) && out.len() < limit {
+                            out.push(s);
+                        }
                     }
+                    unsafe { CoTaskMemFree(Some(slot.0 as *const _)) };
+                    *slot = PWSTR::null();
                 }
-                unsafe { CoTaskMemFree(Some(buf[0].0 as *const _)) };
-                buf[0] = PWSTR::null();
+            }
+            if (fetched as usize) < want {
+                break;
             }
         }
         out
@@ -675,6 +818,7 @@ mod platform_impl {
         text: &str,
         extra_wl: &HashSet<String>,
         max_suggestions: usize,
+        mut suggest_cache: Option<&mut HashMap<String, Vec<String>>>,
     ) -> Vec<SpellIssue> {
         if text.trim().is_empty() {
             return Vec::new();
@@ -703,32 +847,42 @@ mod platform_impl {
                 continue;
             }
 
-            let mut suggestions = Vec::new();
-            if let Ok(action) = unsafe { err.CorrectiveAction() } {
-                if action == CORRECTIVE_ACTION_REPLACE {
-                    if let Ok(rep) = unsafe { err.Replacement() } {
-                        if !rep.is_null() {
-                            if let Ok(s) = unsafe { rep.to_string() } {
-                                if !s.is_empty() {
-                                    suggestions.push(s);
+            let suggestions = if let Some(cached) =
+                suggest_cache.as_deref().and_then(|c| c.get(&word))
+            {
+                cached.clone()
+            } else {
+                let mut sugs = Vec::new();
+                if let Ok(action) = unsafe { err.CorrectiveAction() } {
+                    if action == CORRECTIVE_ACTION_REPLACE {
+                        if let Ok(rep) = unsafe { err.Replacement() } {
+                            if !rep.is_null() {
+                                if let Ok(s) = unsafe { rep.to_string() } {
+                                    if !s.is_empty() {
+                                        sugs.push(s);
+                                    }
                                 }
+                                unsafe { CoTaskMemFree(Some(rep.0 as *const _)) };
                             }
-                            unsafe { CoTaskMemFree(Some(rep.0 as *const _)) };
                         }
                     }
                 }
-            }
 
-            if max_suggestions > 0 {
-                let hword = HSTRING::from(word.as_str());
-                if let Ok(sug_enum) = unsafe { checker.Suggest(PCWSTR(hword.as_ptr())) } {
-                    for s in drain_enum_string(&sug_enum, max_suggestions) {
-                        if !suggestions.contains(&s) && suggestions.len() < max_suggestions {
-                            suggestions.push(s);
+                if max_suggestions > 0 {
+                    let hword = HSTRING::from(word.as_str());
+                    if let Ok(sug_enum) = unsafe { checker.Suggest(PCWSTR(hword.as_ptr())) } {
+                        for s in drain_enum_string(&sug_enum, max_suggestions) {
+                            if !sugs.contains(&s) && sugs.len() < max_suggestions {
+                                sugs.push(s);
+                            }
                         }
                     }
                 }
-            }
+                if let Some(cache) = suggest_cache.as_deref_mut() {
+                    cache.insert(word.clone(), sugs.clone());
+                }
+                sugs
+            };
 
             issues.push(SpellIssue {
                 start,
@@ -807,7 +961,13 @@ mod platform_impl {
                                 let out = if let Some(checker) =
                                     get_checker(&factory, &mut checker_cache, &lang)
                                 {
-                                    check_with_checker(&checker, &text, &extra_wl, max_suggestions)
+                                    check_with_checker(
+                                        &checker,
+                                        &text,
+                                        &extra_wl,
+                                        max_suggestions,
+                                        None,
+                                    )
                                 } else {
                                     Vec::new()
                                 };
@@ -825,6 +985,8 @@ mod platform_impl {
                                 {
                                     let extra_wl =
                                         build_extra_whitelist(&custom_words, &[], Some(&doc));
+                                    let mut suggest_cache: HashMap<String, Vec<String>> =
+                                        HashMap::with_capacity(256);
                                     for (block_idx, blk) in doc.blocks.iter().enumerate() {
                                         if results.len() >= 300 {
                                             break;
@@ -834,20 +996,24 @@ mod platform_impl {
                                             if txt.trim().is_empty() {
                                                 continue;
                                             }
-                                            for iss in check_with_checker(
+                                            let para_issues = check_with_checker(
                                                 &checker,
                                                 &txt,
                                                 &extra_wl,
                                                 5,
-                                            ) {
-                                                let preview: String =
-                                                    txt.chars().take(90).collect();
+                                                Some(&mut suggest_cache),
+                                            );
+                                            if para_issues.is_empty() {
+                                                continue;
+                                            }
+                                            let preview: String = txt.chars().take(90).collect();
+                                            for iss in para_issues {
                                                 results.push(ScriptSpellIssue {
                                                     block_index: block_idx,
                                                     start: iss.start,
                                                     length: iss.length,
                                                     word: iss.word,
-                                                    context: preview,
+                                                    context: preview.clone(),
                                                     suggestions: iss.suggestions,
                                                 });
                                                 if results.len() >= 300 {
@@ -867,15 +1033,20 @@ mod platform_impl {
     }
 
     pub fn os_supported_languages() -> Vec<String> {
-        let (reply, rx) = mpsc::sync_channel(1);
-        if worker_tx()
-            .send(WorkerReq::SupportedLanguages(reply))
-            .is_ok()
-        {
-            rx.recv().unwrap_or_default()
-        } else {
-            Vec::new()
-        }
+        static CACHED_OS_LANGS: OnceLock<Vec<String>> = OnceLock::new();
+        CACHED_OS_LANGS
+            .get_or_init(|| {
+                let (reply, rx) = mpsc::sync_channel(1);
+                if worker_tx()
+                    .send(WorkerReq::SupportedLanguages(reply))
+                    .is_ok()
+                {
+                    rx.recv().unwrap_or_default()
+                } else {
+                    Vec::new()
+                }
+            })
+            .clone()
     }
 
     pub fn check_text_os(
@@ -1647,10 +1818,17 @@ pub fn is_available() -> bool {
 }
 
 pub fn supported_languages() -> Vec<String> {
-    let mut langs = platform_impl::os_supported_languages();
+    let mut langs: Vec<String> = Vec::new();
+    for raw in platform_impl::os_supported_languages() {
+        let canon = canonicalize_lang_tag(&raw);
+        if !langs.iter().any(|l| l.eq_ignore_ascii_case(&canon)) {
+            langs.push(canon);
+        }
+    }
     for local in list_local_dictionary_tags() {
-        if !langs.iter().any(|l| l.eq_ignore_ascii_case(&local)) {
-            langs.push(local);
+        let canon = canonicalize_lang_tag(&local);
+        if !langs.iter().any(|l| l.eq_ignore_ascii_case(&canon)) {
+            langs.push(canon);
         }
     }
     if langs.is_empty() {
@@ -1673,11 +1851,10 @@ pub fn language_catalog() -> Vec<SpellLanguageInfo> {
         seen.insert(lower_key);
         let in_os = os_langs
             .iter()
-            .any(|l| l.replace('_', "-").eq_ignore_ascii_case(entry.tag));
+            .any(|l| canonicalize_lang_tag(l).eq_ignore_ascii_case(entry.tag));
         let in_local = local_tags
             .iter()
-            .any(|l| l.eq_ignore_ascii_case(entry.tag))
-            || is_local_dictionary_installed(entry.tag);
+            .any(|l| l.eq_ignore_ascii_case(entry.tag));
         let (installed, source) = if in_os {
             (true, "system")
         } else if in_local {
@@ -1695,12 +1872,12 @@ pub fn language_catalog() -> Vec<SpellLanguageInfo> {
 
     // 2. Any extra OS-installed languages not in our curated catalog (e.g. it-CH, en-PH, fi-FI)
     for os_lang in &os_langs {
-        let norm = os_lang.replace('_', "-");
-        let lower_key = norm.to_lowercase();
+        let canon = canonicalize_lang_tag(os_lang);
+        let lower_key = canon.to_lowercase();
         if seen.insert(lower_key) {
             out.push(SpellLanguageInfo {
-                tag: norm.clone(),
-                label: friendly_label_for_tag(&norm),
+                tag: canon.clone(),
+                label: friendly_label_for_tag(&canon),
                 installed: true,
                 source: "system".to_string(),
             });
@@ -1747,7 +1924,7 @@ pub fn check_document(
 }
 
 async fn download_text_file(client: &reqwest::Client, url: &str) -> Result<String, String> {
-    let resp = client
+    let mut resp = client
         .get(url)
         .send()
         .await
@@ -1764,15 +1941,18 @@ async fn download_text_file(client: &reqwest::Client, url: &str) -> Result<Strin
             return Err("Dictionary file exceeds maximum allowed size (25 MB).".to_string());
         }
     }
-    let bytes = resp
-        .bytes()
+    let mut buf: Vec<u8> = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
         .await
-        .map_err(|e| format!("Failed reading dictionary payload: {}", e))?;
-    if bytes.len() > MAX_DICTIONARY_FILE_BYTES {
-        return Err("Dictionary file exceeds maximum allowed size (25 MB).".to_string());
+        .map_err(|e| format!("Failed reading dictionary payload: {}", e))?
+    {
+        if buf.len().saturating_add(chunk.len()) > MAX_DICTIONARY_FILE_BYTES {
+            return Err("Dictionary file exceeds maximum allowed size (25 MB).".to_string());
+        }
+        buf.extend_from_slice(&chunk);
     }
-    String::from_utf8(bytes.to_vec())
-        .map_err(|e| format!("Dictionary file is not valid UTF-8: {}", e))
+    String::from_utf8(buf).map_err(|e| format!("Dictionary file is not valid UTF-8: {}", e))
 }
 
 /// Download, validate, persist, and cache a Hunspell dictionary from the curated catalog.
@@ -1784,13 +1964,13 @@ pub async fn install_dictionary(requested_lang: &str) -> Result<SpellLanguageInf
         )
     })?;
 
-    // If OS already natively supports this exact tag, no download is needed.
+    // If OS already natively supports this exact canonical tag (including macOS 2-letter tags), no download needed.
     let os_langs = tauri::async_runtime::spawn_blocking(platform_impl::os_supported_languages)
         .await
         .unwrap_or_default();
     if os_langs
         .iter()
-        .any(|l| l.replace('_', "-").eq_ignore_ascii_case(entry.tag))
+        .any(|l| canonicalize_lang_tag(l).eq_ignore_ascii_case(entry.tag))
     {
         return Ok(SpellLanguageInfo {
             tag: entry.tag.to_string(),
@@ -1823,6 +2003,7 @@ pub async fn install_dictionary(requested_lang: &str) -> Result<SpellLanguageInf
     }
 
     let client = reqwest::Client::builder()
+        .https_only(true)
         .timeout(Duration::from_secs(25))
         .user_agent(concat!("Screenplay/", env!("CARGO_PKG_VERSION")))
         .build()
@@ -1837,32 +2018,53 @@ pub async fn install_dictionary(requested_lang: &str) -> Result<SpellLanguageInf
         entry.wooorm_dir
     );
 
-    let aff = download_text_file(&client, &aff_url).await?;
+    let client_for_aff = client.clone();
+    let aff_task =
+        tauri::async_runtime::spawn(async move { download_text_file(&client_for_aff, &aff_url).await });
     let dic = download_text_file(&client, &dic_url).await?;
+    let aff = aff_task
+        .await
+        .map_err(|e| format!("Dictionary download task failed: {}", e))??;
 
-    // Parse & validate on a blocking thread, then save atomically and warm cache.
+    // Parse & validate on a blocking thread, then save atomically under a lock with unique temp paths.
     let tag_for_save = entry.tag.to_string();
     tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
         let parsed = Arc::new(
             spellbook::Dictionary::new(&aff, &dic)
                 .map_err(|e| format!("Invalid Hunspell dictionary '{}': {:?}", tag_for_save, e))?,
         );
+        let _guard = DICT_INSTALL_SERIALIZE
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .map_err(|e| e.to_string())?;
         let dir = dictionaries_dir();
         fs::create_dir_all(&dir)
             .map_err(|e| format!("Failed to create dictionaries folder: {}", e))?;
-        let (aff_path, dic_path) = local_dict_paths(&tag_for_save);
-        let aff_tmp = dir.join(format!("{}.aff.tmp", tag_for_save));
-        let dic_tmp = dir.join(format!("{}.dic.tmp", tag_for_save));
-        fs::write(&aff_tmp, aff.as_bytes())
-            .map_err(|e| format!("Failed writing .aff file: {}", e))?;
-        fs::write(&dic_tmp, dic.as_bytes())
-            .map_err(|e| format!("Failed writing .dic file: {}", e))?;
-        let _ = fs::remove_file(&aff_path);
-        fs::rename(&aff_tmp, &aff_path)
-            .map_err(|e| format!("Failed saving .aff file: {}", e))?;
-        let _ = fs::remove_file(&dic_path);
-        fs::rename(&dic_tmp, &dic_path)
-            .map_err(|e| format!("Failed saving .dic file: {}", e))?;
+        let (aff_path, dic_path) = local_dict_paths(&tag_for_save)
+            .ok_or_else(|| format!("Invalid dictionary tag '{}'", tag_for_save))?;
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let aff_tmp = dir.join(format!("{}.{}.{}.aff.tmp", tag_for_save, std::process::id(), nonce));
+        let dic_tmp = dir.join(format!("{}.{}.{}.dic.tmp", tag_for_save, std::process::id(), nonce));
+
+        let save_res = (|| -> Result<(), String> {
+            fs::write(&aff_tmp, aff.as_bytes())
+                .map_err(|e| format!("Failed writing .aff file: {}", e))?;
+            fs::write(&dic_tmp, dic.as_bytes())
+                .map_err(|e| format!("Failed writing .dic file: {}", e))?;
+            fs::rename(&aff_tmp, &aff_path)
+                .map_err(|e| format!("Failed saving .aff file: {}", e))?;
+            fs::rename(&dic_tmp, &dic_path)
+                .map_err(|e| format!("Failed saving .dic file: {}", e))?;
+            Ok(())
+        })();
+        if let Err(err) = save_res {
+            let _ = fs::remove_file(&aff_tmp);
+            let _ = fs::remove_file(&dic_tmp);
+            return Err(err);
+        }
         if let Ok(mut cache) = local_dicts_cache().lock() {
             cache.insert(tag_for_save, parsed);
         }
@@ -1942,5 +2144,43 @@ mod tests {
         assert_eq!(canonicalize_lang_tag("de"), "de-DE");
         assert_eq!(canonicalize_lang_tag("pt"), "pt-BR");
         assert_eq!(canonicalize_lang_tag("en_gb"), "en-GB");
+    }
+
+    #[test]
+    fn spellcheck_audit_security_canonicalization_and_tokens() {
+        // 1. Path traversal & Windows UNC / slash injection MUST be rejected
+        assert!(!is_safe_lang_tag("../../evil"));
+        assert!(!is_safe_lang_tag(r"\\attacker\share"));
+        assert!(!is_safe_lang_tag("en/US"));
+        assert!(!is_safe_lang_tag("a"));
+        assert!(is_safe_lang_tag("en-US"));
+        assert!(is_safe_lang_tag("sr-Latn"));
+        assert!(local_dict_paths("../../evil").is_none());
+
+        // 2. Two-letter OS tags canonicalize cleanly to standard dialect tags
+        assert_eq!(canonicalize_lang_tag("en"), "en-US");
+        assert_eq!(canonicalize_lang_tag("it"), "it-IT");
+        assert_eq!(canonicalize_lang_tag("EN_US"), "en-US");
+
+        // 3. Spellbook tokenizer: curly apostrophes, alphanumeric lens/ordinal tokens (35mm, 2nd),
+        // double-dash splits, and bogus multi-letter apostrophe prefixes
+        let aff = "SET UTF-8\nTRY esianrtolcdugmphbyfvkwz\n";
+        let dic = "6\nwouldn't\nhouse\nfast\nrun\nl'homme\nhomme\n";
+        let dict = spellbook::Dictionary::new(aff, dic).expect("parse mini dict");
+        let extra_wl = HashSet::new();
+
+        let issues = check_with_spellbook(
+            &dict,
+            "WOULDN\u{2019}T 35mm 2nd fast--run l\u{2019}homme xyz'house",
+            &extra_wl,
+            3,
+        );
+        assert_eq!(
+            issues.len(),
+            1,
+            "expected only bogus 'xyz\\'house' flagged, got: {:?}",
+            issues
+        );
+        assert_eq!(issues[0].word, "xyz'house");
     }
 }

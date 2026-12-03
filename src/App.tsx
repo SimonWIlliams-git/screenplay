@@ -1,16 +1,16 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { Minimize2, Search, X } from "lucide-react";
+import { Minimize2, Search, Upload, X } from "lucide-react";
 import { Navigator } from "./components/Navigator";
 import { PageEditor, PaperTheme } from "./components/PageEditor";
-import { InspectorPanel } from "./components/InspectorPanel";
 import { StudioHeader } from "./components/StudioHeader";
-import { SplitViewPane } from "./components/SplitViewPane";
 import { RightToolRail } from "./components/RightToolRail";
 import { StatusBar } from "./components/StatusBar";
 import { TabBar, TabBarItem } from "./components/TabBar";
+import { WelcomeHub } from "./components/WelcomeHub";
 import type {
   AppUpdateInfo,
   PaletteCommand,
@@ -29,12 +29,22 @@ import {
 import { useUserSettings } from "./hooks/useUserSettings";
 import { useAutoSave } from "./hooks/useAutoSave";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
+import { useTableRead } from "./hooks/useTableRead";
 
 const IndexCardsView = lazy(() =>
   import("./components/IndexCardsView").then((m) => ({ default: m.IndexCardsView }))
 );
 const BeatBoardView = lazy(() =>
   import("./components/BeatBoardView").then((m) => ({ default: m.BeatBoardView }))
+);
+const InspectorPanel = lazy(() =>
+  import("./components/InspectorPanel").then((m) => ({ default: m.InspectorPanel }))
+);
+const SplitViewPane = lazy(() =>
+  import("./components/SplitViewPane").then((m) => ({ default: m.SplitViewPane }))
+);
+const TableReadBar = lazy(() =>
+  import("./components/TableReadBar").then((m) => ({ default: m.TableReadBar }))
 );
 const TitlePageModal = lazy(() =>
   import("./components/modals/DocumentModals").then((m) => ({ default: m.TitlePageModal }))
@@ -92,6 +102,8 @@ import {
 } from "./richRuns";
 import {
   BackupEntry,
+  BatchCastSidesExportResult,
+  BatchCastSidesRequest,
   BatchPdfExportRequest,
   BatchPdfExportResult,
   BeatBoardTemplate,
@@ -135,6 +147,22 @@ function countBlockWords(blk: ContentBlock): number {
   for (const p of blk.data.left) total += countTextWords(paragraphPlainText(p));
   for (const p of blk.data.right) total += countTextWords(paragraphPlainText(p));
   return total;
+}
+
+function isSupportedScriptPath(filePath: string): boolean {
+  const lower = filePath.toLowerCase();
+  return (
+    lower.endsWith(".fdx") ||
+    lower.endsWith(".fdr") ||
+    lower.endsWith(".fdt") ||
+    lower.endsWith(".fadein") ||
+    lower.endsWith(".osf") ||
+    lower.endsWith(".highland") ||
+    lower.endsWith(".fountain") ||
+    lower.endsWith(".pdf") ||
+    lower.endsWith(".docx") ||
+    lower.endsWith(".rtf")
+  );
 }
 
 function resolveImportCommand(filePath: string): string {
@@ -249,6 +277,9 @@ export const App: React.FC = () => {
   const [showBackupsModal, setShowBackupsModal] = useState(false);
   const [recentFiles, setRecentFiles] = useState<string[]>([]);
   const [backups, setBackups] = useState<BackupEntry[]>([]);
+  const [showWelcomeHub, setShowWelcomeHub] = useState(false);
+  const [isDragOver, setIsDragOver] = useState(false);
+  const [showTableRead, setShowTableRead] = useState(false);
   const [showUpdateModal, setShowUpdateModal] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
@@ -269,6 +300,7 @@ export const App: React.FC = () => {
   // 1-frame (20 ms) coalescing queue for rapid key-repeat bursts (e.g. holding Backspace at 30 chars/sec)
   const pendingDeltaRef = useRef<{
     timer: number | null;
+    inFlight: Promise<void> | null;
     payload: {
       seq: number;
       nextDoc: DocumentModel;
@@ -278,10 +310,39 @@ export const App: React.FC = () => {
       revisionId: number | null;
       coalesce: boolean;
     } | null;
-  }>({ timer: null, payload: null });
+  }>({ timer: null, inFlight: null, payload: null });
+
+  const undoRedoInFlightRef = useRef(false);
 
   const docRef = useRef<DocumentModel | null>(doc);
   docRef.current = doc;
+
+  const latestRef = useRef({
+    doc,
+    layout,
+    activeTabId,
+    filePath,
+    dirty,
+    selectedBlockIndex,
+    currentWords,
+    language,
+    updateInfo,
+  });
+  latestRef.current = {
+    doc,
+    layout,
+    activeTabId,
+    filePath,
+    dirty,
+    selectedBlockIndex,
+    currentWords,
+    language,
+    updateInfo,
+  };
+
+  // Structural version counters so PageEditor/InspectorPanel/Navigator skip 3,000-block scans on plain typing!
+  const [notesVersion, setNotesVersion] = useState(0);
+  const [sceneColorsVersion, setSceneColorsVersion] = useState(0);
 
   // Debounced BeatBoard metadata sync queue (250ms) — flushed automatically before save/undo/tab switch!
   const pendingBeatsMetaRef = useRef<{ timer: number | null; beats: BeatCard[] | null }>({
@@ -310,6 +371,8 @@ export const App: React.FC = () => {
       paginationSeqRef.current += 1;
       setDoc(bundle.document);
       setLayout(bundle.layout);
+      setNotesVersion((v) => v + 1);
+      setSceneColorsVersion((v) => v + 1);
       const totalW = countDocWords(bundle.document);
       setCurrentWords(totalW);
       if (initialWordsRef.current === null) {
@@ -324,6 +387,8 @@ export const App: React.FC = () => {
       cancelPendingDelta();
       const seq = ++paginationSeqRef.current;
       setDoc(nextDoc);
+      setNotesVersion((v) => v + 1);
+      setSceneColorsVersion((v) => v + 1);
       setCurrentWords(countDocWords(nextDoc));
       setDirty(true);
       if (recordUndo) {
@@ -338,6 +403,8 @@ export const App: React.FC = () => {
         if (seq !== paginationSeqRef.current) return;
         setDoc(bundle.document);
         setLayout(bundle.layout);
+        setNotesVersion((v) => v + 1);
+        setSceneColorsVersion((v) => v + 1);
       } catch (err) {
         setStatusMessage(`Pagination error: ${String(err)}`);
       }
@@ -370,25 +437,39 @@ export const App: React.FC = () => {
       window.clearTimeout(slot.timer);
       slot.timer = null;
     }
-    const p = slot.payload;
-    if (!p) return;
-    slot.payload = null;
-    // Discard stale delta BEFORE mutating Rust TabCache!
-    if (p.seq !== paginationSeqRef.current) return;
-    try {
-      const delta = await invoke<LayoutDelta>("update_paragraph_delta", {
-        blockIndex: p.blockIndex,
-        runs: p.runs,
-        elementType: p.elementType,
-        revisionId: p.revisionId,
-        coalesce: p.coalesce,
-      });
-      if (p.seq !== paginationSeqRef.current) return;
-      setLayout((prevLayout) => applyLayoutDelta(prevLayout, delta));
-    } catch {
-      if (p.seq !== paginationSeqRef.current) return;
-      // Fallback cleanly to full repagination if Rust cache was uninitialized
-      repaginate(p.nextDoc, false, false);
+    if (slot.inFlight) {
+      await slot.inFlight.catch(() => {});
+    }
+    while (slot.payload) {
+      const p = slot.payload;
+      slot.payload = null;
+      // Discard stale delta BEFORE mutating Rust TabCache!
+      if (p.seq !== paginationSeqRef.current) continue;
+      const run = (async () => {
+        try {
+          const delta = await invoke<LayoutDelta>("update_paragraph_delta", {
+            blockIndex: p.blockIndex,
+            runs: p.runs,
+            elementType: p.elementType,
+            revisionId: p.revisionId,
+            coalesce: p.coalesce,
+          });
+          if (p.seq !== paginationSeqRef.current) return;
+          setLayout((prevLayout) => applyLayoutDelta(prevLayout, delta));
+        } catch {
+          if (p.seq !== paginationSeqRef.current) return;
+          // Fallback cleanly to full repagination if Rust cache was uninitialized
+          await repaginate(p.nextDoc, false, false);
+        }
+      })();
+      slot.inFlight = run;
+      try {
+        await run;
+      } finally {
+        if (slot.inFlight === run) {
+          slot.inFlight = null;
+        }
+      }
     }
   }, [repaginate]);
 
@@ -421,6 +502,8 @@ export const App: React.FC = () => {
       await flushPendingDelta();
       const seq = ++paginationSeqRef.current;
       setDoc(nextDoc);
+      setNotesVersion((v) => v + 1);
+      setSceneColorsVersion((v) => v + 1);
       setDirty(true);
       setCanUndo(true);
       setCanRedo(false);
@@ -576,9 +659,11 @@ export const App: React.FC = () => {
           setCanUndo(false);
           setCanRedo(false);
           invoke("register_active_tab_id_cmd", { tabId }).catch(() => {});
+          setShowWelcomeHub(true);
         });
       })
       .catch((err) => setStatusMessage(`Init error: ${String(err)}`));
+    invoke<string[]>("list_recent_files").then(setRecentFiles).catch(() => {});
   }, [applyBundle]);
 
   // Uniform Escape-to-close across all modals
@@ -599,6 +684,7 @@ export const App: React.FC = () => {
       showCalibration ||
       showBackupsModal ||
       showUpdateModal ||
+      showWelcomeHub ||
       !!reports;
     if (!anyModalOpen) return;
     const onEsc = (e: KeyboardEvent) => {
@@ -619,6 +705,7 @@ export const App: React.FC = () => {
       else if (showCalibration) setShowCalibration(false);
       else if (showBackupsModal) setShowBackupsModal(false);
       else if (showUpdateModal && !installingUpdate) setShowUpdateModal(false);
+      else if (showWelcomeHub) setShowWelcomeHub(false);
       else if (reports) setReports(null);
     };
     window.addEventListener("keydown", onEsc);
@@ -639,6 +726,7 @@ export const App: React.FC = () => {
     showCalibration,
     showBackupsModal,
     showUpdateModal,
+    showWelcomeHub,
     installingUpdate,
     reports,
   ]);
@@ -732,10 +820,13 @@ export const App: React.FC = () => {
             smart_type: p.smart_type ?? prev.smart_type,
           };
         });
+        setNotesVersion((v) => v + 1);
+        setSceneColorsVersion((v) => v + 1);
         setLayout((prevLayout) => applyLayoutDelta(prevLayout, p.layout_delta));
       }
       if (res.selected_block_index !== null) {
         setSelectedBlockIndex(res.selected_block_index);
+        setFocusCaretSignal({ blockIndex: res.selected_block_index, nonce: Date.now() });
       }
       setCanUndo(res.can_undo);
       setCanRedo(res.can_redo);
@@ -746,7 +837,8 @@ export const App: React.FC = () => {
   );
 
   const handleUndo = useCallback(async () => {
-    if (!canUndo || !docRef.current) return;
+    if (!canUndo || !docRef.current || undoRedoInFlightRef.current) return;
+    undoRedoInFlightRef.current = true;
     try {
       await flushPendingDelta();
       const res = await invoke<UndoRedoDeltaResult | null>("undo_delta_cmd");
@@ -757,11 +849,14 @@ export const App: React.FC = () => {
       applyUndoRedoResult(res, "Undid last edit.");
     } catch (err) {
       setStatusMessage(`Undo failed: ${String(err)}`);
+    } finally {
+      undoRedoInFlightRef.current = false;
     }
   }, [canUndo, flushPendingDelta, applyUndoRedoResult]);
 
   const handleRedo = useCallback(async () => {
-    if (!canRedo || !docRef.current) return;
+    if (!canRedo || !docRef.current || undoRedoInFlightRef.current) return;
+    undoRedoInFlightRef.current = true;
     try {
       await flushPendingDelta();
       const res = await invoke<UndoRedoDeltaResult | null>("redo_delta_cmd");
@@ -772,28 +867,28 @@ export const App: React.FC = () => {
       applyUndoRedoResult(res, "Redid edit.");
     } catch (err) {
       setStatusMessage(`Redo failed: ${String(err)}`);
+    } finally {
+      undoRedoInFlightRef.current = false;
     }
   }, [canRedo, flushPendingDelta, applyUndoRedoResult]);
 
-  const snapshotCurrentIntoTabs = useCallback(
-    (sourceTabs: ScriptTab[]): ScriptTab[] => {
-      if (!doc || !layout || !activeTabId) return sourceTabs;
-      const exists = sourceTabs.some((t) => t.id === activeTabId);
-      const currentEntry: ScriptTab = {
-        id: activeTabId,
-        doc,
-        layout,
-        filePath,
-        dirty,
-        selectedBlockIndex,
-        initialWords: initialWordsRef.current ?? currentWords,
-        currentWords,
-      };
-      if (!exists) return [...sourceTabs, currentEntry];
-      return sourceTabs.map((t) => (t.id === activeTabId ? currentEntry : t));
-    },
-    [doc, layout, activeTabId, filePath, dirty, selectedBlockIndex, currentWords]
-  );
+  const snapshotCurrentIntoTabs = useCallback((sourceTabs: ScriptTab[]): ScriptTab[] => {
+    const cur = latestRef.current;
+    if (!cur.doc || !cur.layout || !cur.activeTabId) return sourceTabs;
+    const exists = sourceTabs.some((t) => t.id === cur.activeTabId);
+    const currentEntry: ScriptTab = {
+      id: cur.activeTabId,
+      doc: cur.doc,
+      layout: cur.layout,
+      filePath: cur.filePath,
+      dirty: cur.dirty,
+      selectedBlockIndex: cur.selectedBlockIndex,
+      initialWords: initialWordsRef.current ?? cur.currentWords,
+      currentWords: cur.currentWords,
+    };
+    if (!exists) return [...sourceTabs, currentEntry];
+    return sourceTabs.map((t) => (t.id === cur.activeTabId ? currentEntry : t));
+  }, []);
 
   const tabSwitchSeqRef = useRef(0);
   const tabsRef = useRef(tabs);
@@ -808,6 +903,8 @@ export const App: React.FC = () => {
       setActiveTabId(target.id);
       setDoc(target.doc);
       setLayout(target.layout);
+      setNotesVersion((v) => v + 1);
+      setSceneColorsVersion((v) => v + 1);
       setFilePath(target.filePath);
       setDirty(target.dirty);
       setSelectedBlockIndex(target.selectedBlockIndex);
@@ -844,19 +941,20 @@ export const App: React.FC = () => {
 
   const handleSelectTab = useCallback(
     async (targetId: string) => {
-      if (targetId === activeTabId) return;
+      if (targetId === latestRef.current.activeTabId) return;
       await flushPendingDelta();
-      const updated = snapshotCurrentIntoTabs(tabs);
+      const updated = snapshotCurrentIntoTabs(tabsRef.current);
       const target = updated.find((t) => t.id === targetId);
       if (!target) return;
       activateTabEntry(target, updated);
     },
-    [activeTabId, tabs, flushPendingDelta, snapshotCurrentIntoTabs, activateTabEntry]
+    [flushPendingDelta, snapshotCurrentIntoTabs, activateTabEntry]
   );
 
   const handleNewTab = useCallback(async () => {
     await flushPendingDelta();
-    const updated = snapshotCurrentIntoTabs(tabs);
+    const curActiveId = latestRef.current.activeTabId;
+    const updated = snapshotCurrentIntoTabs(tabsRef.current);
     const newTabId = crypto.randomUUID();
     try {
       await invoke("register_active_tab_id_cmd", { tabId: newTabId }).catch(() => {});
@@ -874,13 +972,13 @@ export const App: React.FC = () => {
       };
       activateTabEntry(newTab, [...updated, newTab]);
       setStatusMessage(
-        language === "it" ? "Nuova scheda copione creata." : "Created new script tab."
+        latestRef.current.language === "it" ? "Nuova scheda copione creata." : "Created new script tab."
       );
     } catch (err) {
-      await invoke("register_active_tab_id_cmd", { tabId: activeTabId }).catch(() => {});
+      await invoke("register_active_tab_id_cmd", { tabId: curActiveId }).catch(() => {});
       setStatusMessage(`New tab failed: ${String(err)}`);
     }
-  }, [tabs, activeTabId, flushPendingDelta, snapshotCurrentIntoTabs, activateTabEntry, language]);
+  }, [flushPendingDelta, snapshotCurrentIntoTabs, activateTabEntry]);
 
   const handleOpenInNewTab = useCallback(async () => {
     const picked = await open({
@@ -906,7 +1004,8 @@ export const App: React.FC = () => {
     if (!picked || typeof picked !== "string") return;
 
     await flushPendingDelta();
-    const updated = snapshotCurrentIntoTabs(tabs);
+    const curActiveId = latestRef.current.activeTabId;
+    const updated = snapshotCurrentIntoTabs(tabsRef.current);
     // If already open in another tab, jump straight to it!
     const existing = updated.find(
       (t) => t.filePath && t.filePath.toLowerCase() === picked.toLowerCase()
@@ -938,10 +1037,10 @@ export const App: React.FC = () => {
       setStatusMessage(`Opened in new tab: ${picked} (${bundle.layout.total_pages} pages).`);
       invoke<string[]>("list_recent_files").then(setRecentFiles).catch(() => {});
     } catch (err) {
-      await invoke("register_active_tab_id_cmd", { tabId: activeTabId }).catch(() => {});
+      await invoke("register_active_tab_id_cmd", { tabId: curActiveId }).catch(() => {});
       setStatusMessage(`Open in new tab failed: ${String(err)}`);
     }
-  }, [tabs, activeTabId, flushPendingDelta, snapshotCurrentIntoTabs, activateTabEntry]);
+  }, [flushPendingDelta, snapshotCurrentIntoTabs, activateTabEntry]);
 
   const performCloseTab = useCallback(
     (tabId: string, baseTabs: ScriptTab[]) => {
@@ -950,29 +1049,30 @@ export const App: React.FC = () => {
       if (idx === -1) return;
       const remaining = baseTabs.filter((t) => t.id !== tabId);
       invoke("close_cached_tab_cmd", { tabId }).catch(() => {});
-      if (tabId === activeTabId) {
+      if (tabId === latestRef.current.activeTabId) {
         const nextActive = remaining[Math.max(0, idx - 1)] ?? remaining[0];
         activateTabEntry(nextActive, remaining);
       } else {
         setTabs(remaining);
       }
     },
-    [activeTabId, activateTabEntry]
+    [activateTabEntry]
   );
 
   const handleCloseTab = useCallback(
     async (tabId: string) => {
       await flushPendingDelta();
-      const updated = snapshotCurrentIntoTabs(tabs);
+      const curActiveId = latestRef.current.activeTabId;
+      const updated = snapshotCurrentIntoTabs(tabsRef.current);
       if (updated.length <= 1) return;
       const target = updated.find((t) => t.id === tabId);
       if (!target) return;
       if (target.dirty) {
-        if (tabId !== activeTabId) {
+        if (tabId !== curActiveId) {
           activateTabEntry(target, updated);
         }
         setPendingUnsavedAction({
-          label: language === "it" ? "chiudere questa scheda" : "closing this tab",
+          label: latestRef.current.language === "it" ? "chiudere questa scheda" : "closing this tab",
           run: () => {
             const cur = tabsRef.current;
             const idx = cur.findIndex((t) => t.id === tabId);
@@ -991,7 +1091,7 @@ export const App: React.FC = () => {
       }
       performCloseTab(tabId, updated);
     },
-    [tabs, activeTabId, flushPendingDelta, snapshotCurrentIntoTabs, activateTabEntry, performCloseTab, language]
+    [flushPendingDelta, snapshotCurrentIntoTabs, activateTabEntry, performCloseTab]
   );
 
   const handleNew = () => {
@@ -1000,6 +1100,7 @@ export const App: React.FC = () => {
 
   const handleNewFromTemplate = (templateId: string) => {
     guardUnsaved("creare un nuovo copione", "creating a new script", async () => {
+      tableRead.stop();
       try {
         const bundle = await invoke<DocumentBundle>("new_document_from_template", { templateId });
         applyBundle(bundle);
@@ -1039,6 +1140,7 @@ export const App: React.FC = () => {
   };
 
   const openFromPath = async (picked: string) => {
+    tableRead.stop();
     try {
       const lower = picked.toLowerCase();
       const cmd = resolveImportCommand(picked);
@@ -1060,6 +1162,189 @@ export const App: React.FC = () => {
       setStatusMessage(`Open failed: ${String(err)}`);
     }
   };
+
+  // Native Tauri v2 OS Drag & Drop (and macOS Finder Open With) across the entire studio window
+  const dropHandlerRef = useRef<(paths: string[]) => Promise<void>>(async () => {});
+  dropHandlerRef.current = async (paths: string[]) => {
+    const valid = paths.filter(isSupportedScriptPath);
+    if (valid.length === 0) {
+      setStatusMessage(
+        language === "it"
+          ? "Formato file non supportato. Trascina .fdx, .fdr, .fadein, .osf, .highland, .fountain, .pdf, .docx o .rtf."
+          : "Unsupported file format. Drop .fdx, .fdr, .fadein, .osf, .highland, .fountain, .pdf, .docx, or .rtf."
+      );
+      return;
+    }
+    await flushPendingDelta();
+    tableRead.stop();
+    setShowWelcomeHub(false);
+
+    // Only replace the current tab when it is truly clean & untitled — NEVER discard unsaved edits!
+    const replaceCurrent = !dirty && !filePath;
+    let workingTabs = snapshotCurrentIntoTabs(tabsRef.current);
+    let lastActivatedTab: ScriptTab | null = null;
+    let currentRustTabId = activeTabId;
+
+    for (let i = 0; i < valid.length; i++) {
+      const picked = valid[i];
+      const existing = workingTabs.find(
+        (t) => t.filePath && t.filePath.toLowerCase() === picked.toLowerCase()
+      );
+      if (existing) {
+        lastActivatedTab = existing;
+        continue;
+      }
+
+      const lower = picked.toLowerCase();
+      const cmd = resolveImportCommand(picked);
+      const isFdx = lower.endsWith(".fdx");
+
+      if (i === 0 && replaceCurrent && activeTabId) {
+        try {
+          const bundle = await invoke<DocumentBundle>(cmd, { path: picked });
+          const words = countDocWords(bundle.document);
+          const replacedTab: ScriptTab = {
+            id: activeTabId,
+            doc: bundle.document,
+            layout: bundle.layout,
+            filePath: isFdx ? picked : null,
+            dirty: !isFdx,
+            selectedBlockIndex: 0,
+            initialWords: words,
+            currentWords: words,
+          };
+          workingTabs = workingTabs.map((t) => (t.id === activeTabId ? replacedTab : t));
+          if (!workingTabs.some((t) => t.id === activeTabId)) {
+            workingTabs = [...workingTabs, replacedTab];
+          }
+          lastActivatedTab = replacedTab;
+          currentRustTabId = activeTabId;
+          setStatusMessage(
+            `${isFdx ? "Opened" : "Imported"} ${picked} (${bundle.layout.total_pages} pages).`
+          );
+        } catch (err) {
+          setStatusMessage(`Open failed: ${String(err)}`);
+        }
+      } else {
+        const newTabId = crypto.randomUUID();
+        try {
+          await invoke("register_active_tab_id_cmd", { tabId: newTabId }).catch(() => {});
+          const bundle = await invoke<DocumentBundle>(cmd, { path: picked });
+          const words = countDocWords(bundle.document);
+          const newTab: ScriptTab = {
+            id: newTabId,
+            doc: bundle.document,
+            layout: bundle.layout,
+            filePath: isFdx ? picked : null,
+            dirty: !isFdx,
+            selectedBlockIndex: 0,
+            initialWords: words,
+            currentWords: words,
+          };
+          workingTabs = [...workingTabs, newTab];
+          lastActivatedTab = newTab;
+          currentRustTabId = newTabId;
+          setStatusMessage(`Opened in new tab: ${picked} (${bundle.layout.total_pages} pages).`);
+        } catch (err) {
+          await invoke("register_active_tab_id_cmd", { tabId: currentRustTabId }).catch(() => {});
+          setStatusMessage(`Open in new tab failed: ${String(err)}`);
+        }
+      }
+    }
+
+    if (lastActivatedTab) {
+      tabsRef.current = workingTabs;
+      activateTabEntry(lastActivatedTab, workingTabs);
+      invoke<string[]>("list_recent_files").then(setRecentFiles).catch(() => {});
+    }
+  };
+
+  useEffect(() => {
+    let disposed = false;
+    let unlistenDrop: (() => void) | null = null;
+    let unlistenOsOpen: (() => void) | null = null;
+    const clearDragOverlay = () => setIsDragOver(false);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setIsDragOver(false);
+    };
+    window.addEventListener("blur", clearDragOverlay);
+    window.addEventListener("keydown", onKeyDown);
+
+    try {
+      const webview = getCurrentWebview();
+      webview
+        .onDragDropEvent((event) => {
+          if (disposed) return;
+          if (event.payload.type === "enter" || event.payload.type === "over") {
+            setIsDragOver(true);
+          } else if (event.payload.type === "leave") {
+            setIsDragOver(false);
+          } else if (event.payload.type === "drop") {
+            setIsDragOver(false);
+            if (event.payload.paths && event.payload.paths.length > 0) {
+              void dropHandlerRef.current(event.payload.paths);
+            }
+          }
+        })
+        .then((fn) => {
+          if (disposed) {
+            fn();
+          } else {
+            unlistenDrop = fn;
+          }
+        })
+        .catch(() => {});
+
+      listen<string[]>("os-open-files", (event) => {
+        if (disposed) return;
+        if (Array.isArray(event.payload) && event.payload.length > 0) {
+          void dropHandlerRef.current(event.payload);
+        }
+      })
+        .then((fn) => {
+          if (disposed) {
+            fn();
+          } else {
+            unlistenOsOpen = fn;
+          }
+        })
+        .catch(() => {});
+    } catch {
+      // Browser preview without Tauri webview
+    }
+    return () => {
+      disposed = true;
+      window.removeEventListener("blur", clearDragOverlay);
+      window.removeEventListener("keydown", onKeyDown);
+      if (unlistenDrop) unlistenDrop();
+      if (unlistenOsOpen) unlistenOsOpen();
+    };
+  }, []);
+
+  // Per-Character Table Read (local OS TTS with live block highlight & auto-scroll)
+  // Keep selectedBlockIndex decoupled so PageLinesLayer's .table-read-active-para stays at opacity: 1
+  // Gate on `showTableRead && !focusMode` so closing Table Read does ZERO full-script cue scans on typing!
+  const handleTableReadBlockChange = useCallback((_blockIndex: number) => {
+    setViewMode("script");
+  }, []);
+  const tableRead = useTableRead(
+    doc,
+    spellcheckLanguage || language,
+    handleTableReadBlockChange,
+    showTableRead && !focusMode
+  );
+
+  useEffect(() => {
+    tableRead.stop();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTabId]);
+
+  useEffect(() => {
+    if (!showTableRead || focusMode) {
+      tableRead.stop();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showTableRead, focusMode]);
 
   const handleOpenFdx = () => {
     guardUnsaved("aprire un altro file", "opening another file", async () => {
@@ -1107,19 +1392,24 @@ export const App: React.FC = () => {
 
   const handleSaveFdx = useCallback(
     async (forceSaveAs = false): Promise<boolean> => {
-      if (!doc) return false;
+      const curDoc = latestRef.current.doc;
+      if (!curDoc) return false;
       try {
-        let target = forceSaveAs ? null : filePath;
+        let target = forceSaveAs ? null : latestRef.current.filePath;
         if (!target) {
           const picked = await save({
-            defaultPath: safeDefaultFilename(doc.title_page.title, ".fdx"),
+            defaultPath: safeDefaultFilename(curDoc.title_page.title, ".fdx"),
             filters: [{ name: "Screenplay (.fdx)", extensions: ["fdx"] }],
           });
           if (!picked) return false;
           target = picked;
         }
         await flushPendingDelta();
-        await invoke("save_fdx", { path: target, doc: null });
+        await invoke("save_fdx", {
+          path: target,
+          doc: null,
+          tabId: latestRef.current.activeTabId || null,
+        });
         setFilePath(target);
         setDirty(false);
         setStatusMessage(`Saved lossless .fdx to ${target}`);
@@ -1130,11 +1420,11 @@ export const App: React.FC = () => {
         return false;
       }
     },
-    [doc, filePath, flushPendingDelta]
+    [flushPendingDelta]
   );
 
   const handleExportPdfWithOptions = useCallback(
-    async (options: PdfExportOptions): Promise<boolean> => {
+    async (options: PdfExportOptions): Promise<boolean | string> => {
       if (!doc) return false;
       if (options.watermark_text !== null) {
         setDefaultWatermark(options.watermark_text);
@@ -1159,15 +1449,16 @@ export const App: React.FC = () => {
         );
         return true;
       } catch (err) {
-        setStatusMessage(`PDF export failed: ${String(err)}`);
-        return false;
+        const msg = typeof err === "string" ? err : String(err);
+        setStatusMessage(`PDF export failed: ${msg}`);
+        return msg;
       }
     },
     [doc, flushPendingDelta, setDefaultWatermark, setDefaultEmbedUnicodePdf]
   );
 
   const handleBatchExportPdf = useCallback(
-    async (req: BatchPdfExportRequest): Promise<boolean> => {
+    async (req: BatchPdfExportRequest): Promise<boolean | string> => {
       if (!doc || req.recipients.length === 0) return false;
       if (req.watermarkTemplate.trim()) {
         setDefaultBatchWatermarkTemplate(req.watermarkTemplate.trim());
@@ -1199,11 +1490,51 @@ export const App: React.FC = () => {
         );
         return true;
       } catch (err) {
-        setStatusMessage(`Batch PDF export failed: ${String(err)}`);
-        return false;
+        const msg = typeof err === "string" ? err : String(err);
+        setStatusMessage(`Batch PDF export failed: ${msg}`);
+        return msg;
       }
     },
     [doc, language, flushPendingDelta, setDefaultBatchWatermarkTemplate, setDefaultEmbedUnicodePdf]
+  );
+
+  const handleBatchCastSidesExport = useCallback(
+    async (req: BatchCastSidesRequest): Promise<boolean | string> => {
+      if (!doc || req.characters.length === 0) return false;
+      setDefaultEmbedUnicodePdf(req.options.embed_unicode_font);
+      try {
+        const pickedDir = await open({
+          directory: true,
+          multiple: false,
+          title:
+            language === "it"
+              ? "Scegli cartella per le Sides del Cast"
+              : "Choose output folder for Batch Cast Sides PDFs",
+        });
+        if (!pickedDir || Array.isArray(pickedDir)) return false;
+        await flushPendingDelta();
+        const res = await invoke<BatchCastSidesExportResult>("export_batch_cast_sides_cmd", {
+          outputDir: pickedDir,
+          characters: req.characters,
+          watermarkTemplate: req.watermarkTemplate,
+          dateStamp: req.dateStamp,
+          highlightActorDialogue: req.highlightActorDialogue,
+          doc: null,
+          options: req.options,
+        });
+        setStatusMessage(
+          language === "it"
+            ? `Esportate ${res.exportedCount} Sides PDF per il cast in ${res.outputDir}`
+            : `Exported ${res.exportedCount} Cast Sides PDFs to ${res.outputDir}`
+        );
+        return true;
+      } catch (err) {
+        const msg = typeof err === "string" ? err : String(err);
+        setStatusMessage(`Batch Cast Sides export failed: ${msg}`);
+        return msg;
+      }
+    },
+    [doc, language, flushPendingDelta, setDefaultEmbedUnicodePdf]
   );
 
   const handleSaveCurrentAsPreset = useCallback(
@@ -1324,21 +1655,19 @@ export const App: React.FC = () => {
     };
   }, [showFindBar, doc, searchQuery, caseSensitive, flushPendingDelta]);
 
-  const jumpToBlock = useCallback(
-    (blockIndex: number, caretPos?: number) => {
-      setSelectedBlockIndex(blockIndex);
-      if (layout) {
-        for (const pg of layout.pages) {
-          if (pg.lines.some((l) => l.block_index === blockIndex)) {
-            setScrollToPageSignal({ pageLabel: pg.label, nonce: Date.now() });
-            break;
-          }
+  const jumpToBlock = useCallback((blockIndex: number, caretPos?: number) => {
+    setSelectedBlockIndex(blockIndex);
+    const curLayout = latestRef.current.layout;
+    if (curLayout) {
+      for (const pg of curLayout.pages) {
+        if (pg.lines.some((l) => l.block_index === blockIndex)) {
+          setScrollToPageSignal({ pageLabel: pg.label, nonce: Date.now() });
+          break;
         }
       }
-      setFocusCaretSignal({ blockIndex, caretPos, nonce: Date.now() });
-    },
-    [layout]
-  );
+    }
+    setFocusCaretSignal({ blockIndex, caretPos, nonce: Date.now() });
+  }, []);
 
   const jumpToSearchMatch = (delta: number) => {
     if (searchMatches.length === 0) return;
@@ -1554,12 +1883,16 @@ export const App: React.FC = () => {
     repaginateSpliceDelta({ ...doc, blocks }, blockIndex + 1, 0, [inserted], false);
   };
 
-  const handleSplitParagraphAt = (blockIndex: number, splitPos: number) => {
+  const handleSplitParagraphAt = (blockIndex: number, splitPos: number, splitEnd?: number) => {
     if (!doc) return;
     const blocks = [...doc.blocks];
     const blk = blocks[blockIndex];
     if (!blk || blk.kind !== "Paragraph") return;
-    const [leftRuns, rightRuns] = splitRunsAt(blk.data.runs, splitPos);
+    const [leftRuns, afterStartRuns] = splitRunsAt(blk.data.runs, splitPos);
+    const rightRuns =
+      splitEnd !== undefined && splitEnd > splitPos
+        ? splitRunsAt(afterStartRuns, splitEnd - splitPos)[1]
+        : afterStartRuns;
     const leftBlk: ContentBlock = {
       kind: "Paragraph",
       data: { ...blk.data, runs: leftRuns },
@@ -2014,18 +2347,16 @@ export const App: React.FC = () => {
   };
 
   const handleSetCharacterHighlight = (character: string, colorHex: string | null) => {
+    const curDoc = docRef.current;
+    if (!curDoc) return;
     const key = character.toUpperCase();
-    let nextMap: Record<string, string> = {};
-    setDoc((prev) => {
-      if (!prev) return prev;
-      nextMap = { ...(prev.character_highlights ?? {}) };
-      if (colorHex) {
-        nextMap[key] = colorHex;
-      } else {
-        delete nextMap[key];
-      }
-      return { ...prev, character_highlights: nextMap };
-    });
+    const nextMap: Record<string, string> = { ...(curDoc.character_highlights ?? {}) };
+    if (colorHex) {
+      nextMap[key] = colorHex;
+    } else {
+      delete nextMap[key];
+    }
+    setDoc((prev) => (prev ? { ...prev, character_highlights: nextMap } : prev));
     pushMetaUndo();
     setDirty(true);
     invoke("update_doc_meta", {
@@ -2105,6 +2436,7 @@ export const App: React.FC = () => {
       return { ...prev, blocks };
     });
     pushMetaUndo();
+    setSceneColorsVersion((v) => v + 1);
     setDirty(true);
     invoke("set_scene_color_cmd", { blockIndex, color: colorHex }).catch(() => {});
   };
@@ -2502,16 +2834,31 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleSelectScene = (sc: SceneLayoutSummary) => {
+  const handleSelectScene = useCallback((sc: SceneLayoutSummary) => {
     setViewMode("script");
     setSelectedBlockIndex(sc.block_index);
     setScrollToPageSignal({ pageLabel: sc.start_page, nonce: Date.now() });
     setFocusCaretSignal({ blockIndex: sc.block_index, caretPos: 0, nonce: Date.now() });
-  };
+  }, []);
 
-  const cyclePaperTheme = () => {
+  const cyclePaperTheme = useCallback(() => {
     setPaperTheme((t) => (t === "white" ? "warm" : t === "warm" ? "night" : "white"));
-  };
+  }, [setPaperTheme]);
+
+  // Stable scene-color map for React.memo(Navigator) — only recomputes when scene colors or scene list change!
+  const sceneColorsMap = useMemo(() => {
+    const map: Record<number, string> = {};
+    const curDoc = docRef.current;
+    const scList = layout?.scenes;
+    if (!curDoc || !scList) return map;
+    for (const sc of scList) {
+      const blk = curDoc.blocks[sc.block_index];
+      const col = blk?.kind === "Paragraph" ? blk.data.scene_properties?.color : null;
+      if (col) map[sc.block_index] = col;
+    }
+    return map;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sceneColorsVersion, layout?.scenes]);
 
   const allSpeakingCharacters = useMemo(() => {
     if (!doc || !showPdfModal) return [];
@@ -2558,6 +2905,22 @@ export const App: React.FC = () => {
             ? "Cambia Modello di Formattazione (Film / TV Drama / Sitcom / Teatro...)"
             : "Switch Format Template (Feature / 1-Hour TV Drama / Sitcom / Stageplay...)",
         run: () => setTemplateModalMode("apply"),
+      },
+      {
+        id: "welcomehub",
+        label: language === "it" ? "Apri Welcome Hub" : "Open Welcome Hub",
+        run: () => setShowWelcomeHub(true),
+      },
+      {
+        id: "tableread",
+        label:
+          language === "it"
+            ? "Table Read (Lettura vocale per personaggio)"
+            : "Table Read (Per-Character Voice Cast)",
+        run: () => {
+          setViewMode("script");
+          setShowTableRead((v) => !v);
+        },
       },
       {
         id: "newtab",
@@ -2761,6 +3124,121 @@ export const App: React.FC = () => {
 
   const handleCloseSplitPane = useCallback(() => setSplitMode("none"), []);
 
+  // Ref-bridged stable callbacks so React.memo(StudioHeader) & React.memo(Navigator) skip 100% of typing re-renders!
+  const uiHandlersRef = useRef({
+    handleNew,
+    handleOpenFdx,
+    handleOpenBackups,
+    handleExportDocx,
+    handleExportFountain,
+    handleToggleRevisionMode,
+    handleCompareDraft,
+    handleToggleLockPages,
+    handleLockScenes,
+    handleOpenReports,
+    handleExportBreakdown,
+    handleCheckForUpdates,
+    handleReorderScene,
+    handleToggleOmitScene,
+    handleSetSceneColor,
+    handleUpdateOutlineGroups,
+    handleUpdateBookmarks,
+  });
+  uiHandlersRef.current = {
+    handleNew,
+    handleOpenFdx,
+    handleOpenBackups,
+    handleExportDocx,
+    handleExportFountain,
+    handleToggleRevisionMode,
+    handleCompareDraft,
+    handleToggleLockPages,
+    handleLockScenes,
+    handleOpenReports,
+    handleExportBreakdown,
+    handleCheckForUpdates,
+    handleReorderScene,
+    handleToggleOmitScene,
+    handleSetSceneColor,
+    handleUpdateOutlineGroups,
+    handleUpdateBookmarks,
+  };
+
+  const stableUi = useMemo(
+    () => ({
+      toggleNavigator: () => setShowNavigator((v) => !v),
+      cycleSplitMode: () => {
+        setViewMode("script");
+        setSplitMode((m) =>
+          m === "none" ? "script" : m === "script" ? "beats" : m === "beats" ? "cards" : "none"
+        );
+      },
+      selectActiveRevisionSet: (setId: number) => {
+        const curDoc = docRef.current;
+        if (!curDoc) return;
+        repaginate({
+          ...curDoc,
+          revisions: { ...curDoc.revisions, active_set_id: setId },
+        });
+      },
+      toggleFindBar: () => {
+        setShowFindBar((v) => !v);
+        requestAnimationFrame(() => findInputRef.current?.focus());
+      },
+      openFindBar: () => {
+        setShowFindBar(true);
+        requestAnimationFrame(() => findInputRef.current?.focus());
+      },
+      onNew: () => uiHandlersRef.current.handleNew(),
+      onOpenFdx: () => uiHandlersRef.current.handleOpenFdx(),
+      onOpenBackups: () => void uiHandlersRef.current.handleOpenBackups(),
+      onExportDocx: () => void uiHandlersRef.current.handleExportDocx(),
+      onExportFountain: () => void uiHandlersRef.current.handleExportFountain(),
+      openSpellcheck: () => setShowSpellcheckModal(true),
+      openSmartType: () => setShowSmartTypeModal(true),
+      openTitlePage: () => setShowTitleModal(true),
+      openFormatTemplates: () => setTemplateModalMode("apply"),
+      openPageLayout: () => setShowLayoutModal(true),
+      openElementSettings: () => setShowElementSettingsModal(true),
+      openHeaderFooter: () => setShowHeaderFooterModal(true),
+      onToggleRevisionMode: () => uiHandlersRef.current.handleToggleRevisionMode(),
+      openRevisionManager: () => setShowRevisionModal(true),
+      onCompareDraft: () => void uiHandlersRef.current.handleCompareDraft(),
+      onToggleLockPages: () => void uiHandlersRef.current.handleToggleLockPages(),
+      onLockScenes: () => void uiHandlersRef.current.handleLockScenes(),
+      openBreakdown: () => setInspectorTab("breakdown"),
+      onOpenReports: () => void uiHandlersRef.current.handleOpenReports(),
+      onExportBreakdown: (fmt: "csv" | "sex") => void uiHandlersRef.current.handleExportBreakdown(fmt),
+      openCalibration: () => setShowCalibration(true),
+      openCommandPalette: () => setShowCommandPalette(true),
+      toggleTheme: () => setUiTheme((u) => (u === "dark" ? "light" : "dark")),
+      enterFocusMode: () => setFocusMode(true),
+      checkForUpdates: () => {
+        if (latestRef.current.updateInfo?.available) {
+          setShowUpdateModal(true);
+        } else {
+          void uiHandlersRef.current.handleCheckForUpdates(false);
+        }
+      },
+      toggleTableRead: () => {
+        setViewMode("script");
+        setShowTableRead((v) => !v);
+      },
+      openWelcomeHub: () => {
+        invoke<string[]>("list_recent_files").then(setRecentFiles).catch(() => {});
+        setShowWelcomeHub(true);
+      },
+      onReorderScene: (a: number, b: number) => void uiHandlersRef.current.handleReorderScene(a, b),
+      onToggleOmitScene: (bi: number) => void uiHandlersRef.current.handleToggleOmitScene(bi),
+      onSetSceneColor: (bi: number, c: string | null) =>
+        uiHandlersRef.current.handleSetSceneColor(bi, c),
+      onUpdateOutlineGroups: (g: OutlineGroup[]) =>
+        uiHandlersRef.current.handleUpdateOutlineGroups(g),
+      onUpdateBookmarks: (bm: Bookmark[]) => uiHandlersRef.current.handleUpdateBookmarks(bm),
+    }),
+    [repaginate, setShowNavigator, setUiTheme]
+  );
+
   const handleJumpToBlockInScript = useCallback(
     (idx: number) => {
       setViewMode("script");
@@ -2816,7 +3294,10 @@ export const App: React.FC = () => {
       {/* Clean Cinema Studio Header */}
       {!focusMode && (
         <StudioHeader
-          doc={doc}
+          revisionsActive={doc.revisions.active}
+          activeRevisionSetId={doc.revisions.active_set_id}
+          revisionSets={doc.revisions.sets}
+          pagesLocked={doc.locked_pages.pages_locked}
           language={language}
           uiTheme={uiTheme}
           dirty={dirty}
@@ -2827,72 +3308,50 @@ export const App: React.FC = () => {
           showFindBar={showFindBar}
           canUndo={canUndo}
           canRedo={canRedo}
-          onToggleNavigator={() => setShowNavigator((v) => !v)}
+          onToggleNavigator={stableUi.toggleNavigator}
           onSetOpenMenu={setOpenMenu}
           onSetViewMode={setViewMode}
-          onCycleSplitMode={() => {
-            setViewMode("script");
-            setSplitMode((m) =>
-              m === "none" ? "script" : m === "script" ? "beats" : m === "beats" ? "cards" : "none"
-            );
-          }}
-          onSelectActiveRevisionSet={(setId) =>
-            repaginate({
-              ...doc,
-              revisions: {
-                ...doc.revisions,
-                active_set_id: setId,
-              },
-            })
-          }
-          onToggleFindBar={() => {
-            setShowFindBar((v) => !v);
-            requestAnimationFrame(() => findInputRef.current?.focus());
-          }}
-          onOpenFindBar={() => {
-            setShowFindBar(true);
-            requestAnimationFrame(() => findInputRef.current?.focus());
-          }}
-          onNew={handleNew}
+          onCycleSplitMode={stableUi.cycleSplitMode}
+          onSelectActiveRevisionSet={stableUi.selectActiveRevisionSet}
+          onToggleFindBar={stableUi.toggleFindBar}
+          onOpenFindBar={stableUi.openFindBar}
+          onNew={stableUi.onNew}
           onNewTab={handleNewTab}
-          onOpenFdx={handleOpenFdx}
+          onOpenFdx={stableUi.onOpenFdx}
           onOpenInNewTab={handleOpenInNewTab}
-          onOpenBackups={handleOpenBackups}
+          onOpenBackups={stableUi.onOpenBackups}
           onSave={handleSaveFdx}
           onExportPdf={handleExportPdf}
-          onExportDocx={handleExportDocx}
-          onExportFountain={handleExportFountain}
+          onExportDocx={stableUi.onExportDocx}
+          onExportFountain={stableUi.onExportFountain}
           onPrint={handlePrint}
           onUndo={handleUndo}
           onRedo={handleRedo}
-          onOpenSpellcheck={() => setShowSpellcheckModal(true)}
-          onOpenSmartType={() => setShowSmartTypeModal(true)}
-          onOpenTitlePage={() => setShowTitleModal(true)}
-          onOpenFormatTemplates={() => setTemplateModalMode("apply")}
-          onOpenPageLayout={() => setShowLayoutModal(true)}
-          onOpenElementSettings={() => setShowElementSettingsModal(true)}
-          onOpenHeaderFooter={() => setShowHeaderFooterModal(true)}
-          onToggleRevisionMode={handleToggleRevisionMode}
-          onOpenRevisionManager={() => setShowRevisionModal(true)}
-          onCompareDraft={handleCompareDraft}
-          onToggleLockPages={handleToggleLockPages}
-          onLockScenes={handleLockScenes}
-          onOpenBreakdown={() => setInspectorTab("breakdown")}
-          onOpenReports={handleOpenReports}
-          onExportBreakdown={handleExportBreakdown}
-          onOpenCalibration={() => setShowCalibration(true)}
-          onOpenCommandPalette={() => setShowCommandPalette(true)}
-          onToggleTheme={() => setUiTheme((u) => (u === "dark" ? "light" : "dark"))}
-          onEnterFocusMode={() => setFocusMode(true)}
+          onOpenSpellcheck={stableUi.openSpellcheck}
+          onOpenSmartType={stableUi.openSmartType}
+          onOpenTitlePage={stableUi.openTitlePage}
+          onOpenFormatTemplates={stableUi.openFormatTemplates}
+          onOpenPageLayout={stableUi.openPageLayout}
+          onOpenElementSettings={stableUi.openElementSettings}
+          onOpenHeaderFooter={stableUi.openHeaderFooter}
+          onToggleRevisionMode={stableUi.onToggleRevisionMode}
+          onOpenRevisionManager={stableUi.openRevisionManager}
+          onCompareDraft={stableUi.onCompareDraft}
+          onToggleLockPages={stableUi.onToggleLockPages}
+          onLockScenes={stableUi.onLockScenes}
+          onOpenBreakdown={stableUi.openBreakdown}
+          onOpenReports={stableUi.onOpenReports}
+          onExportBreakdown={stableUi.onExportBreakdown}
+          onOpenCalibration={stableUi.openCalibration}
+          onOpenCommandPalette={stableUi.openCommandPalette}
+          onToggleTheme={stableUi.toggleTheme}
+          onEnterFocusMode={stableUi.enterFocusMode}
           onSelectLanguage={setLanguage}
           availableUpdateVersion={updateInfo?.available && updateInfo.version ? updateInfo.version : null}
-          onCheckForUpdates={() => {
-            if (updateInfo?.available) {
-              setShowUpdateModal(true);
-            } else {
-              void handleCheckForUpdates(false);
-            }
-          }}
+          onCheckForUpdates={stableUi.checkForUpdates}
+          showTableRead={showTableRead}
+          onToggleTableRead={stableUi.toggleTableRead}
+          onOpenWelcomeHub={stableUi.openWelcomeHub}
         />
       )}
 
@@ -2991,17 +3450,21 @@ export const App: React.FC = () => {
       <div className="workspace">
         {!focusMode && showNavigator && (
           <Navigator
-            doc={doc}
+            activeTabId={activeTabId}
+            docRef={docRef}
             scenes={layout.scenes}
+            sceneColors={sceneColorsMap}
+            outlineGroups={doc.outline_groups}
+            bookmarks={doc.bookmarks}
             language={language}
             selectedBlockIndex={selectedBlockIndex}
             onSelectScene={handleSelectScene}
             onJumpToBlock={handleJumpToBlockInScript}
-            onReorderScene={handleReorderScene}
-            onToggleOmitScene={handleToggleOmitScene}
-            onSetSceneColor={handleSetSceneColor}
-            onUpdateOutlineGroups={handleUpdateOutlineGroups}
-            onUpdateBookmarks={handleUpdateBookmarks}
+            onReorderScene={stableUi.onReorderScene}
+            onToggleOmitScene={stableUi.onToggleOmitScene}
+            onSetSceneColor={stableUi.onSetSceneColor}
+            onUpdateOutlineGroups={stableUi.onUpdateOutlineGroups}
+            onUpdateBookmarks={stableUi.onUpdateBookmarks}
           />
         )}
 
@@ -3059,7 +3522,7 @@ export const App: React.FC = () => {
             onSplitDualDialogue={handleSplitDualDialogue}
             onUpdateDualDialogue={handleUpdateDualDialogue}
             onOpenNotesForBlock={handleOpenNotesForBlock}
-            spellcheckEnabled={spellcheckAvailable && spellcheckEnabled}
+            spellcheckEnabled={spellcheckAvailable && spellcheckEnabled && !showWelcomeHub}
             spellcheckLanguage={spellcheckLanguage}
             customDictionary={customDictionary}
             onDeleteTextRange={handleDeleteTextRange}
@@ -3074,48 +3537,56 @@ export const App: React.FC = () => {
             onZoomDelta={handleZoomDelta}
             scrollToPageSignal={scrollToPageSignal}
             focusCaretSignal={focusCaretSignal}
+            tableReadBlockIndex={tableRead.activeBlockIndex}
+            notesVersion={notesVersion}
           />
         )}
 
         {/* Split View Secondary Pane (Script Reference / Beat Board / Index Cards) */}
         {!focusMode && viewMode === "script" && splitMode !== "none" && (
-          <SplitViewPane
-            doc={doc}
-            layout={layout}
-            language={language}
-            splitMode={splitMode}
-            splitPageFilter={splitPageFilter}
-            onChangeSplitPageFilter={setSplitPageFilter}
-            onCycleSplitMode={handleCycleSplitPaneMode}
-            onClose={handleCloseSplitPane}
-            onUpdateBeats={handleUpdateBeats}
-            onUpdateBeatConnections={handleUpdateBeatConnections}
-            onUpdateBeatTemplate={handleUpdateBeatTemplate}
-            onOpenSceneInScript={handleSelectScene}
-            onReorderScene={handleReorderScene}
-            onJumpToBlock={jumpToBlock}
-          />
+          <Suspense fallback={null}>
+            <SplitViewPane
+              doc={doc}
+              layout={layout}
+              language={language}
+              splitMode={splitMode}
+              splitPageFilter={splitPageFilter}
+              onChangeSplitPageFilter={setSplitPageFilter}
+              onCycleSplitMode={handleCycleSplitPaneMode}
+              onClose={handleCloseSplitPane}
+              onUpdateBeats={handleUpdateBeats}
+              onUpdateBeatConnections={handleUpdateBeatConnections}
+              onUpdateBeatTemplate={handleUpdateBeatTemplate}
+              onOpenSceneInScript={handleSelectScene}
+              onReorderScene={handleReorderScene}
+              onJumpToBlock={jumpToBlock}
+            />
+          </Suspense>
         )}
 
         {!focusMode && inspectorTab !== null && (
-          <InspectorPanel
-            doc={doc}
-            layout={layout}
-            language={language}
-            selectedBlockIndex={selectedBlockIndex}
-            initialTab={inspectorTab}
-            prefillTagText={prefillTagText}
-            onClose={handleCloseInspector}
-            onSelectBlock={handleJumpToBlockInScript}
-            onAddNote={handleAddNote}
-            onDeleteNote={handleDeleteNote}
-            onUpdateParagraphText={handleUpdateParagraphText}
-            onSetCharacterHighlight={handleSetCharacterHighlight}
-            onUpdateTags={handleUpdateTags}
-            onExportBreakdown={handleExportBreakdown}
-            showTagHighlights={showTagHighlights}
-            onToggleTagHighlights={setShowTagHighlights}
-          />
+          <Suspense fallback={null}>
+            <InspectorPanel
+              doc={doc}
+              layout={layout}
+              language={language}
+              selectedBlockIndex={selectedBlockIndex}
+              initialTab={inspectorTab}
+              prefillTagText={prefillTagText}
+              onClose={handleCloseInspector}
+              onSelectBlock={handleJumpToBlockInScript}
+              onAddNote={handleAddNote}
+              onDeleteNote={handleDeleteNote}
+              onUpdateParagraphText={handleUpdateParagraphText}
+              onUpdateDualDialogue={handleUpdateDualDialogue}
+              onSetCharacterHighlight={handleSetCharacterHighlight}
+              onUpdateTags={handleUpdateTags}
+              onExportBreakdown={handleExportBreakdown}
+              showTagHighlights={showTagHighlights}
+              onToggleTagHighlights={setShowTagHighlights}
+              notesVersion={notesVersion}
+            />
+          </Suspense>
         )}
 
         {/* Right Dockable Studio Tool Rail */}
@@ -3131,8 +3602,10 @@ export const App: React.FC = () => {
       {/* Bottom Studio Status Bar (with Paper Tint, Typewriter & Zoom Controls) */}
       {!focusMode && (
         <StatusBar
-          doc={doc}
-          layout={layout}
+          pagesLocked={doc.locked_pages.pages_locked}
+          paperPreset={doc.page_layout.preset}
+          totalPages={layout.total_pages}
+          estimatedMinutes={layout.estimated_minutes}
           language={language}
           statusMessage={statusMessage}
           lastBackupLabel={lastBackupLabel}
@@ -3222,6 +3695,7 @@ export const App: React.FC = () => {
           characters={allSpeakingCharacters}
           onExport={handleExportPdfWithOptions}
           onBatchExport={handleBatchExportPdf}
+          onBatchCastSidesExport={handleBatchCastSidesExport}
           onClose={() => setShowPdfModal(false)}
         />
       )}
@@ -3352,6 +3826,7 @@ export const App: React.FC = () => {
                   await invoke("save_fdx", {
                     path: targetPath,
                     doc: tab.id === activeTabId ? null : tab.doc,
+                    tabId: tab.id,
                   });
                 } catch (err) {
                   setStatusMessage(`Save failed: ${String(err)}`);
@@ -3381,6 +3856,95 @@ export const App: React.FC = () => {
         />
       )}
       </Suspense>
+
+      {showTableRead && !focusMode && (
+        <Suspense fallback={null}>
+          <TableReadBar
+            language={language}
+            supported={tableRead.supported}
+            voices={tableRead.voices}
+            characters={tableRead.characters}
+            effectiveCast={tableRead.effectiveCast}
+            isPlaying={tableRead.isPlaying}
+            isPaused={tableRead.isPaused}
+            rate={tableRead.rate}
+            includeAction={tableRead.includeAction}
+            includeParentheticals={tableRead.includeParentheticals}
+            currentCueIdx={tableRead.currentCueIdx}
+            totalCues={tableRead.cues.length}
+            activeCue={tableRead.activeCue}
+            selectedBlockIndex={selectedBlockIndex}
+            onPlay={() => tableRead.playFromBlock(selectedBlockIndex)}
+            onPause={tableRead.pause}
+            onStop={tableRead.stop}
+            onPrev={tableRead.stepPrev}
+            onNext={tableRead.stepNext}
+            onChangeRate={tableRead.setRate}
+            onToggleAction={tableRead.setIncludeAction}
+            onToggleParentheticals={tableRead.setIncludeParentheticals}
+            onUpdateVoice={tableRead.updateCharacterVoice}
+            onPreviewVoice={tableRead.previewVoice}
+            onClose={() => setShowTableRead(false)}
+          />
+        </Suspense>
+      )}
+
+      {showWelcomeHub && (
+        <WelcomeHub
+          language={language}
+          recentFiles={recentFiles}
+          customPresets={customPresets}
+          defaultTemplateId={defaultTemplateId}
+          isDragOver={isDragOver}
+          onContinueToEditor={() => setShowWelcomeHub(false)}
+          onNewDefault={() => {
+            setShowWelcomeHub(false);
+            if (!dirty && !filePath) {
+              // Startup document was already initialized by Rust's new_document using user_settings.default_template_id
+              return;
+            }
+            handleNewFromTemplate(defaultTemplateId);
+          }}
+          onNewFromTemplate={(tplId) => {
+            setShowWelcomeHub(false);
+            handleNewFromTemplate(tplId);
+          }}
+          onOpenFilePicker={() => {
+            setShowWelcomeHub(false);
+            handleOpenFdx();
+          }}
+          onOpenRecentPath={(p) => {
+            setShowWelcomeHub(false);
+            guardUnsaved("aprire questo file", "opening this file", () => openFromPath(p));
+          }}
+          onOpenBackups={() => {
+            setShowWelcomeHub(false);
+            void handleOpenBackups();
+          }}
+        />
+      )}
+
+      {isDragOver && !showWelcomeHub && (
+        <div className="drop-zone-overlay">
+          <div className="drop-zone-card">
+            <Upload size={34} />
+            <h2>
+              {language === "it"
+                ? "Rilascia per aprire o importare"
+                : language === "es"
+                ? "Suelta para abrir o importar"
+                : language === "fr"
+                ? "Déposez pour ouvrir ou importer"
+                : language === "de"
+                ? "Loslassen zum Öffnen oder Importieren"
+                : language === "pt"
+                ? "Solte para abrir ou importar"
+                : "Drop to Open or Import"}
+            </h2>
+            <p>.fdx · .fdr · .fadein · .osf · .highland · .fountain · .pdf · .docx · .rtf</p>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

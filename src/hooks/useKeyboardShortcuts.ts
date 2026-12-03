@@ -46,7 +46,9 @@ export function useKeyboardShortcuts({
       if ((e.ctrlKey || e.metaKey) && !e.altKey) {
         const k = e.key.toLowerCase();
         const target = e.target as HTMLElement | null;
-        const isModalOpen = Boolean(document.querySelector(".modal-backdrop"));
+        const isModalOpen = Boolean(
+          document.querySelector(".modal-backdrop, .welcome-hub-backdrop")
+        );
         const isAuxiliaryInput =
           Boolean(target) &&
           (target!.tagName === "INPUT" ||
@@ -57,15 +59,19 @@ export function useKeyboardShortcuts({
           !target!.closest(".dual-inline-overlay");
 
         if (k === "s") {
+          if (isModalOpen) return;
           e.preventDefault();
           onSave(e.shiftKey);
         } else if (k === "e") {
+          if (isModalOpen) return;
           e.preventDefault();
           onExportPdf();
         } else if (k === "p") {
+          if (isModalOpen) return;
           e.preventDefault();
           onPrint();
         } else if (k === "k") {
+          if (document.querySelector(".welcome-hub-backdrop")) return;
           e.preventDefault();
           onToggleCommandPalette();
         } else if (k === "z" && !e.shiftKey) {
@@ -77,14 +83,17 @@ export function useKeyboardShortcuts({
           e.preventDefault();
           onRedo();
         } else if (k === "f") {
+          if (isModalOpen) return;
           e.preventDefault();
           onOpenFind(false);
           requestAnimationFrame(() => findInputRef.current?.focus());
         } else if (k === "h") {
+          if (isModalOpen) return;
           e.preventDefault();
           onOpenFind(true);
           requestAnimationFrame(() => findInputRef.current?.focus());
         } else if (e.key === "0") {
+          if (isModalOpen) return;
           e.preventDefault();
           onResetZoom();
         } else if (k === "t") {

@@ -21,11 +21,12 @@ use screenplay_core::ops::{
 };
 use screenplay_core::osf_highland_import::{import_fadein, import_highland};
 use screenplay_core::paginator::{
-    diff_layout, lock_pages, number_and_lock_scenes, paginate_with_cache, unlock_pages,
-    LayoutDelta, LayoutDocument, PaginationWrapCache,
+    diff_layout, lock_pages, number_and_lock_scenes, paginate_with_cache,
+    paginate_with_cache_dirty, unlock_pages, LayoutDelta, LayoutDocument, PaginationWrapCache,
 };
 use screenplay_core::pdf::{
-    export_batch_watermarked_pdfs_with, export_pdf_with_options, PdfExportOptions,
+    export_batch_cast_sides_with, export_batch_watermarked_pdfs_with, export_pdf_with_options,
+    CastSideSummary, PdfExportOptions,
 };
 use screenplay_core::pdf_import::import_pdf;
 use screenplay_core::reports::{
@@ -40,6 +41,7 @@ use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, Manager, State, WindowEvent};
@@ -142,11 +144,14 @@ fn push_bounded_history(stack: &mut Vec<HistoryEntry>, entry: HistoryEntry) {
     *stack = kept;
 }
 
+static NEXT_DOC_SESSION_ID: AtomicU64 = AtomicU64::new(1);
+
 pub struct TabCache {
     pub doc: Arc<Document>,
     pub layout: Arc<LayoutDocument>,
     pub wrap_cache: PaginationWrapCache,
     pub dirty: bool,
+    pub doc_session_id: u64,
     pub edit_revision: u64,
     pub last_autosaved_revision: u64,
     pub undo_stack: Vec<HistoryEntry>,
@@ -168,6 +173,7 @@ impl TabCache {
             layout,
             wrap_cache,
             dirty,
+            doc_session_id: NEXT_DOC_SESSION_ID.fetch_add(1, Ordering::Relaxed),
             edit_revision: initial_rev,
             last_autosaved_revision: 0,
             undo_stack: Vec::new(),
@@ -291,6 +297,7 @@ pub struct AppRuntimeState {
     pub spell_whitelist_cache: Mutex<Option<SpellWhitelistCacheEntry>>,
     pub dirty: Mutex<bool>,
     pub allow_close: Mutex<bool>,
+    pub pending_open_file: Mutex<Option<String>>,
 }
 
 impl Default for AppRuntimeState {
@@ -301,6 +308,7 @@ impl Default for AppRuntimeState {
             spell_whitelist_cache: Mutex::new(None),
             dirty: Mutex::new(false),
             allow_close: Mutex::new(false),
+            pending_open_file: Mutex::new(None),
         }
     }
 }
@@ -458,14 +466,6 @@ pub struct PasteResult {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct HistoryState {
-    pub can_undo: bool,
-    pub can_redo: bool,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct UndoRedoResult {
-    pub bundle: DocumentBundle,
-    pub selected_block_index: Option<usize>,
     pub can_undo: bool,
     pub can_redo: bool,
 }
@@ -855,25 +855,38 @@ fn get_cached_settings(state: &State<'_, AppRuntimeState>) -> Arc<UserSettings> 
     Arc::new(read_settings_from_disk())
 }
 
-/// Atomic read-modify-write for `UserSettings`: holds `state.settings` across disk persistence
-/// and only updates the in-memory cache AFTER `write_bytes_atomic` succeeds!
-fn mutate_settings<F>(
+/// Async atomic read-modify-write for `UserSettings`: updates in-memory cache immediately
+/// under `state.settings.lock()`, then offloads `write_bytes_atomic` (`fsync`) onto a blocking
+/// thread serialized by `SETTINGS_IO_LOCK` so the UI thread never stalls on disk flushes!
+async fn mutate_settings_async<F>(
     state: &State<'_, AppRuntimeState>,
     f: F,
 ) -> Result<Arc<UserSettings>, String>
 where
     F: FnOnce(&mut UserSettings) -> Result<(), String>,
 {
-    let mut guard = state.settings.lock().map_err(|e| e.to_string())?;
-    let mut next = guard
-        .as_ref()
-        .map(|s| (**s).clone())
-        .unwrap_or_else(read_settings_from_disk);
-    f(&mut next)?;
-    let json = serde_json::to_string_pretty(&next).map_err(|e| e.to_string())?;
-    write_bytes_atomic(&settings_json_path(), json.as_bytes())?;
-    let arc = Arc::new(next);
-    *guard = Some(Arc::clone(&arc));
+    static SETTINGS_IO_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    let (arc, json) = {
+        let mut guard = state.settings.lock().map_err(|e| e.to_string())?;
+        let mut next = guard
+            .as_ref()
+            .map(|s| (**s).clone())
+            .unwrap_or_else(read_settings_from_disk);
+        f(&mut next)?;
+        let json = serde_json::to_string_pretty(&next).map_err(|e| e.to_string())?;
+        let arc = Arc::new(next);
+        *guard = Some(Arc::clone(&arc));
+        (arc, json)
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let _io_guard = SETTINGS_IO_LOCK
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .map_err(|e| e.to_string())?;
+        write_bytes_atomic(&settings_json_path(), json.as_bytes())
+    })
+    .await
+    .map_err(|e| format!("Settings save task failed: {}", e))??;
     Ok(arc)
 }
 
@@ -974,33 +987,58 @@ fn update_paragraph_delta(
         .tabs
         .get_mut(&key)
         .ok_or_else(|| "No active document cached in Rust state".to_string())?;
+    let is_coalesced = coalesce.unwrap_or(true);
+    let element_type_changed = element_type.is_some();
     let (before_para, after_para) = {
         let doc = Arc::make_mut(&mut tab.doc);
-        let blk = doc
-            .blocks
-            .get_mut(block_index)
-            .ok_or_else(|| format!("Block index {} out of range", block_index))?;
-        match blk {
-            ContentBlock::Paragraph(p) => {
-                let before = p.clone();
-                p.runs = runs;
-                if let Some(et) = element_type {
-                    p.element_type = et;
+        let (before, after, needs_st) = {
+            let blk = doc
+                .blocks
+                .get_mut(block_index)
+                .ok_or_else(|| format!("Block index {} out of range", block_index))?;
+            match blk {
+                ContentBlock::Paragraph(p) => {
+                    let before = p.clone();
+                    let old_affects_st = matches!(
+                        p.element_type,
+                        ElementType::Character | ElementType::SceneHeading
+                    );
+                    p.runs = runs;
+                    if let Some(et) = element_type {
+                        p.element_type = et;
+                    }
+                    let new_affects_st = matches!(
+                        p.element_type,
+                        ElementType::Character | ElementType::SceneHeading
+                    );
+                    p.revision_id = revision_id;
+                    if !p.alternates.is_empty() && p.active_alternate < p.alternates.len() {
+                        p.alternates[p.active_alternate] = p.plain_text();
+                    }
+                    // Skip full-document refresh_smart_type during live coalesced typing so we neither
+                    // scan 3,000 blocks per keystroke nor pollute SmartType / thrash spell_whitelist_cache
+                    // with partial prefixes ("J", "JO", "JOH").
+                    let should_refresh_st =
+                        (old_affects_st || new_affects_st) && (!is_coalesced || element_type_changed);
+                    (before, p.clone(), should_refresh_st)
                 }
-                p.revision_id = revision_id;
-                if !p.alternates.is_empty() && p.active_alternate < p.alternates.len() {
-                    p.alternates[p.active_alternate] = p.plain_text();
+                ContentBlock::DualDialogue(_) => {
+                    return Err("Delta update targets DualDialogue block".to_string());
                 }
-                (before, p.clone())
             }
-            ContentBlock::DualDialogue(_) => {
-                return Err("Delta update targets DualDialogue block".to_string());
-            }
+        };
+        if needs_st {
+            doc.refresh_smart_type();
         }
+        (before, after)
     };
-    tab.record_paragraph_undo(block_index, before_para, after_para, coalesce.unwrap_or(true));
+    tab.record_paragraph_undo(block_index, before_para, after_para, is_coalesced);
     let prev_layout = Arc::clone(&tab.layout);
-    let next_layout = Arc::new(paginate_with_cache(&tab.doc, &mut tab.wrap_cache));
+    let next_layout = Arc::new(paginate_with_cache_dirty(
+        &tab.doc,
+        &mut tab.wrap_cache,
+        Some(block_index),
+    ));
     tab.layout = Arc::clone(&next_layout);
     tab.bump_edit_revision();
     drop(store);
@@ -1052,8 +1090,10 @@ fn splice_blocks_delta_cmd(
             .blocks
             .splice(start_index..end, insert_blocks.clone())
             .collect();
-        let needs_smart_type = removed.iter().any(block_affects_smart_type)
-            || insert_blocks.iter().any(block_affects_smart_type);
+        let is_coalesced_splice = coalesce.unwrap_or(false);
+        let needs_smart_type = !is_coalesced_splice
+            && (removed.iter().any(block_affects_smart_type)
+                || insert_blocks.iter().any(block_affects_smart_type));
         let st = if needs_smart_type {
             doc.refresh_smart_type();
             Some(doc.smart_type.clone())
@@ -1063,9 +1103,14 @@ fn splice_blocks_delta_cmd(
         (removed, st)
     };
 
+    let single_block_replaced = remove_count == 1 && insert_blocks.len() == 1;
     tab.record_splice_undo(start_index, removed, insert_blocks, coalesce.unwrap_or(false));
     let prev_layout = Arc::clone(&tab.layout);
-    let next_layout = Arc::new(paginate_with_cache(&tab.doc, &mut tab.wrap_cache));
+    let next_layout = Arc::new(if single_block_replaced {
+        paginate_with_cache_dirty(&tab.doc, &mut tab.wrap_cache, Some(start_index))
+    } else {
+        paginate_with_cache(&tab.doc, &mut tab.wrap_cache)
+    });
     tab.layout = Arc::clone(&next_layout);
     tab.bump_edit_revision();
     let can_undo = !tab.undo_stack.is_empty();
@@ -1273,6 +1318,30 @@ fn switch_cached_tab_inner(
             if prev_id != tab_id && store.tabs.len() > 2 {
                 if let Some(prev_tab) = store.tabs.get_mut(&prev_id) {
                     prev_tab.wrap_cache.clear();
+                    // Trim heavy Snapshot entries on inactive background tabs (cap at 10) to keep multi-tab RAM lean
+                    const BG_SNAPSHOT_CAP: usize = 10;
+                    for stack in [&mut prev_tab.undo_stack, &mut prev_tab.redo_stack] {
+                        let snap_count = stack
+                            .iter()
+                            .filter(|e| matches!(e, HistoryEntry::Snapshot { .. }))
+                            .count();
+                        if snap_count > BG_SNAPSHOT_CAP {
+                            let mut to_drop = snap_count - BG_SNAPSHOT_CAP;
+                            let mut first_kept = 0usize;
+                            for (idx, e) in stack.iter().enumerate() {
+                                if matches!(e, HistoryEntry::Snapshot { .. }) {
+                                    if to_drop == 0 {
+                                        first_kept = idx;
+                                        break;
+                                    }
+                                    to_drop -= 1;
+                                }
+                            }
+                            if first_kept > 0 {
+                                stack.drain(0..first_kept);
+                            }
+                        }
+                    }
                 }
             }
             store.active_tab_id = tab_id.clone();
@@ -1287,19 +1356,8 @@ fn switch_cached_tab_inner(
     None
 }
 
-/// Zero-payload O(1) tab switch in Rust RAM cache. Returns `true` if `tab_id` was already
-/// cached in Rust; `false` if the frontend should hydrate it via `restore_cached_doc_cmd`.
-#[tauri::command]
-fn switch_cached_tab_cmd(
-    tab_id: String,
-    any_dirty: bool,
-    state: State<'_, AppRuntimeState>,
-) -> bool {
-    switch_cached_tab_inner(tab_id, any_dirty, &state).is_some()
-}
-
-/// Zero-payload O(1) tab switch that also returns the target tab's `HistoryState`,
-/// eliminating the follow-up `get_history_state_cmd` IPC round-trip.
+/// Zero-payload O(1) tab switch in Rust RAM cache returning the target tab's `HistoryState`.
+/// Returns `None` if the frontend should hydrate the tab via `restore_cached_doc_cmd`.
 #[tauri::command]
 fn switch_cached_tab_with_history_cmd(
     tab_id: String,
@@ -1359,9 +1417,19 @@ fn restore_cached_doc_cmd(
 
 #[tauri::command]
 fn set_dirty_state(dirty: bool, state: State<'_, AppRuntimeState>) {
-    if let Ok(mut d) = state.dirty.lock() {
-        *d = dirty;
+    if let Ok(mut store) = state.tab_store.lock() {
+        if dirty {
+            let key = store.active_tab_id.clone();
+            if let Some(tab) = store.tabs.get_mut(&key) {
+                tab.dirty = true;
+            }
+        } else {
+            for tab in store.tabs.values_mut() {
+                tab.dirty = false;
+            }
+        }
     }
+    set_global_dirty(&state, dirty);
 }
 
 #[tauri::command]
@@ -1374,22 +1442,33 @@ fn confirm_close_window(app: tauri::AppHandle, state: State<'_, AppRuntimeState>
     }
 }
 
+fn is_supported_startup_script_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    (lower.ends_with(".fdx")
+        || lower.ends_with(".fdr")
+        || lower.ends_with(".fdt")
+        || lower.ends_with(".fadein")
+        || lower.ends_with(".osf")
+        || lower.ends_with(".highland")
+        || lower.ends_with(".fountain")
+        || lower.ends_with(".pdf")
+        || lower.ends_with(".docx")
+        || lower.ends_with(".rtf"))
+        && PathBuf::from(path).exists()
+}
+
 #[tauri::command]
-fn get_startup_file() -> Option<String> {
-    std::env::args().skip(1).find(|arg| {
-        let lower = arg.to_ascii_lowercase();
-        (lower.ends_with(".fdx")
-            || lower.ends_with(".fdr")
-            || lower.ends_with(".fdt")
-            || lower.ends_with(".fadein")
-            || lower.ends_with(".osf")
-            || lower.ends_with(".highland")
-            || lower.ends_with(".fountain")
-            || lower.ends_with(".pdf")
-            || lower.ends_with(".docx")
-            || lower.ends_with(".rtf"))
-            && PathBuf::from(arg).exists()
-    })
+fn get_startup_file(state: State<'_, AppRuntimeState>) -> Option<String> {
+    if let Ok(mut pending) = state.pending_open_file.lock() {
+        if let Some(p) = pending.take() {
+            if is_supported_startup_script_path(&p) {
+                return Some(p);
+            }
+        }
+    }
+    std::env::args()
+        .skip(1)
+        .find(|arg| is_supported_startup_script_path(arg))
 }
 
 #[tauri::command]
@@ -1639,43 +1718,77 @@ async fn open_fdx(
 async fn save_fdx(
     path: String,
     doc: Option<Document>,
+    tab_id: Option<String>,
     state: State<'_, AppRuntimeState>,
 ) -> Result<(), String> {
     validate_ipc_path_ext(Path::new(&path), &["fdx", "xml"])?;
     let explicit = doc.is_some();
-    let (target_key, doc_arc) = resolve_doc_arc_with_key(doc, &state)?;
-    let doc_for_write = Arc::clone(&doc_arc);
+    let (target_key, doc_arc, saved_session, saved_rev) = if let Some(d) = doc {
+        (tab_id.unwrap_or_default(), Arc::new(d), 0u64, 0u64)
+    } else if let Some(tid) = tab_id {
+        let store = state.tab_store.lock().map_err(|e| e.to_string())?;
+        let t = store
+            .tabs
+            .get(&tid)
+            .ok_or_else(|| "Requested tab not found in Rust state".to_string())?;
+        (tid, Arc::clone(&t.doc), t.doc_session_id, t.edit_revision)
+    } else {
+        let store = state.tab_store.lock().map_err(|e| e.to_string())?;
+        let key = store.active_tab_id.clone();
+        let t = store
+            .tabs
+            .get(&key)
+            .ok_or_else(|| "No active document cached in Rust state".to_string())?;
+        (key, Arc::clone(&t.doc), t.doc_session_id, t.edit_revision)
+    };
     let path_for_write = path.clone();
+    let should_repaginate = explicit && !target_key.is_empty();
+    // Move `doc_arc` into `spawn_blocking` and drop it BEFORE slow `write_bytes_atomic` (`fsync`)
+    // so typing right after Ctrl+S doesn't trigger `Arc::make_mut` full-document deep clones!
+    let explicit_doc_out = if should_repaginate {
+        Some(Arc::clone(&doc_arc))
+    } else {
+        None
+    };
 
     let repaginated_explicit = tauri::async_runtime::spawn_blocking(move || {
-        let xml = serialize_fdx(&doc_for_write)
+        let xml = serialize_fdx(&doc_arc)
             .map_err(|e| format!("Failed to serialize FDX: {}", e))?;
+        let repag = if should_repaginate {
+            let mut wc = PaginationWrapCache::new();
+            let layout = Arc::new(paginate_with_cache(&doc_arc, &mut wc));
+            Some((layout, wc))
+        } else {
+            None
+        };
+        drop(doc_arc);
         write_bytes_atomic(Path::new(&path_for_write), xml.as_bytes())?;
         let _ = remember_recent_file(path_for_write);
-        if explicit {
-            let mut wc = PaginationWrapCache::new();
-            let layout = Arc::new(paginate_with_cache(&doc_for_write, &mut wc));
-            Ok::<_, String>(Some((layout, wc)))
-        } else {
-            Ok::<_, String>(None)
-        }
+        Ok::<_, String>(repag)
     })
     .await
     .map_err(|e| format!("Save FDX task failed: {}", e))??;
 
-    // Only clear dirty on the exact tab that was saved — and only if no new edits landed
-    // while disk I/O was in flight!
+    // Only clear dirty on the exact tab that was saved — NEVER mutate active_tab_id when saving
+    // an explicit payload for an inactive/untargeted tab!
     let any_dirty = if let Ok(mut store) = state.tab_store.lock() {
-        if let Some(tab) = store.tabs.get_mut(&target_key) {
-            if let Some((layout, wc)) = repaginated_explicit {
-                tab.doc = doc_arc;
-                tab.layout = layout;
-                tab.wrap_cache = wc;
-                tab.dirty = false;
-                tab.last_autosaved_revision = tab.edit_revision;
-            } else if Arc::ptr_eq(&tab.doc, &doc_arc) {
-                tab.dirty = false;
-                tab.last_autosaved_revision = tab.edit_revision;
+        if !target_key.is_empty() {
+            if let Some(tab) = store.tabs.get_mut(&target_key) {
+                if let (Some((layout, wc)), Some(new_doc)) = (repaginated_explicit, explicit_doc_out) {
+                    tab.doc = new_doc;
+                    tab.layout = layout;
+                    tab.wrap_cache = wc;
+                    tab.undo_stack.clear();
+                    tab.redo_stack.clear();
+                    tab.dirty = false;
+                    tab.last_autosaved_revision = tab.edit_revision;
+                } else if !explicit
+                    && tab.doc_session_id == saved_session
+                    && tab.edit_revision == saved_rev
+                {
+                    tab.dirty = false;
+                    tab.last_autosaved_revision = tab.edit_revision;
+                }
             }
         }
         store.tabs.values().any(|t| t.dirty)
@@ -1774,11 +1887,14 @@ async fn export_batch_watermarked_pdfs_cmd(
     options: PdfExportOptions,
     state: State<'_, AppRuntimeState>,
 ) -> Result<BatchPdfExportResult, String> {
-    let dir_path = PathBuf::from(output_dir.trim());
-    if dir_path.as_os_str().is_empty()
-        || dir_path
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir))
+    let dir_raw = output_dir.trim();
+    if dir_raw.is_empty() || dir_raw.contains('\0') {
+        return Err("Invalid output directory path.".to_string());
+    }
+    let dir_path = PathBuf::from(dir_raw);
+    if dir_path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
     {
         return Err("Invalid output directory path.".to_string());
     }
@@ -1825,6 +1941,94 @@ async fn export_batch_watermarked_pdfs_cmd(
     })
     .await
     .map_err(|e| format!("Batch PDF export task failed: {}", e))?
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BatchCastSidesExportResult {
+    exported_count: usize,
+    output_dir: String,
+    sides: Vec<CastSideSummary>,
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+async fn export_batch_cast_sides_cmd(
+    output_dir: String,
+    characters: Vec<String>,
+    watermark_template: Option<String>,
+    date_stamp: Option<String>,
+    highlight_actor_dialogue: bool,
+    doc: Option<Document>,
+    options: PdfExportOptions,
+    state: State<'_, AppRuntimeState>,
+) -> Result<BatchCastSidesExportResult, String> {
+    let dir_raw = output_dir.trim();
+    if dir_raw.is_empty() || dir_raw.contains('\0') {
+        return Err("Invalid output directory path.".to_string());
+    }
+    let dir_path = PathBuf::from(dir_raw);
+    if dir_path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("Invalid output directory path.".to_string());
+    }
+    let had_explicit_chars = !characters.is_empty();
+    let cleaned_chars: Vec<String> = characters
+        .into_iter()
+        .map(|c| c.trim().to_string())
+        .filter(|c| !c.is_empty())
+        .take(250)
+        .collect();
+    if had_explicit_chars && cleaned_chars.is_empty() {
+        return Err("Please select at least one speaking character.".to_string());
+    }
+    let (doc_arc, cached_layout) = resolve_doc_and_layout_arcs(doc, &state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        if !dir_path.is_dir() {
+            return Err("Selected output path is not an existing directory.".to_string());
+        }
+        let layout_arc = cached_layout.unwrap_or_else(|| {
+            let mut wc = PaginationWrapCache::new();
+            Arc::new(paginate_with_cache(&doc_arc, &mut wc))
+        });
+        let target_chars: Vec<String> = if cleaned_chars.is_empty() {
+            screenplay_core::pdf::speaking_characters_in_layout(&layout_arc)
+                .into_iter()
+                .take(250)
+                .collect()
+        } else {
+            cleaned_chars
+        };
+        let sides = export_batch_cast_sides_with(
+            &doc_arc,
+            &layout_arc,
+            &target_chars,
+            watermark_template.as_deref(),
+            date_stamp.as_deref(),
+            highlight_actor_dialogue,
+            &options,
+            |filename, bytes| {
+                let target = dir_path.join(&filename);
+                write_bytes_atomic_opts(&target, &bytes, false)?;
+                Ok::<(), String>(())
+            },
+        )?;
+        if sides.is_empty() {
+            return Err(
+                "No matching pages found for the selected cast and filters (0 Sides PDFs exported)."
+                    .to_string(),
+            );
+        }
+        Ok(BatchCastSidesExportResult {
+            exported_count: sides.len(),
+            output_dir: dir_path.to_string_lossy().into_owned(),
+            sides,
+        })
+    })
+    .await
+    .map_err(|e| format!("Batch Cast Sides export task failed: {}", e))?
 }
 
 #[tauri::command]
@@ -1972,24 +2176,6 @@ where
         },
         res,
     ))
-}
-
-#[tauri::command]
-fn get_history_state_cmd(state: State<'_, AppRuntimeState>) -> HistoryState {
-    state
-        .tab_store
-        .lock()
-        .ok()
-        .and_then(|store| {
-            store.tabs.get(&store.active_tab_id).map(|t| HistoryState {
-                can_undo: !t.undo_stack.is_empty(),
-                can_redo: !t.redo_stack.is_empty(),
-            })
-        })
-        .unwrap_or(HistoryState {
-            can_undo: false,
-            can_redo: false,
-        })
 }
 
 fn apply_history_step_delta(
@@ -2226,45 +2412,6 @@ fn apply_history_step_delta(
     }))
 }
 
-fn apply_history_step(
-    state: &State<'_, AppRuntimeState>,
-    is_undo: bool,
-) -> Result<Option<UndoRedoResult>, String> {
-    let Some(delta_res) = apply_history_step_delta(state, is_undo)? else {
-        return Ok(None);
-    };
-    let bundle = match delta_res.patch {
-        UndoRedoPatch::FullBundle { bundle } => bundle,
-        _ => {
-            let store = state.tab_store.lock().map_err(|e| e.to_string())?;
-            let tab = store
-                .tabs
-                .get(&store.active_tab_id)
-                .ok_or_else(|| "No active document cached in Rust state".to_string())?;
-            DocumentBundle {
-                document: Arc::clone(&tab.doc),
-                layout: Arc::clone(&tab.layout),
-            }
-        }
-    };
-    Ok(Some(UndoRedoResult {
-        bundle,
-        selected_block_index: delta_res.selected_block_index,
-        can_undo: delta_res.can_undo,
-        can_redo: delta_res.can_redo,
-    }))
-}
-
-#[tauri::command]
-fn undo_cmd(state: State<'_, AppRuntimeState>) -> Result<Option<UndoRedoResult>, String> {
-    apply_history_step(&state, true)
-}
-
-#[tauri::command]
-fn redo_cmd(state: State<'_, AppRuntimeState>) -> Result<Option<UndoRedoResult>, String> {
-    apply_history_step(&state, false)
-}
-
 #[tauri::command]
 fn undo_delta_cmd(state: State<'_, AppRuntimeState>) -> Result<Option<UndoRedoDeltaResult>, String> {
     apply_history_step_delta(&state, true)
@@ -2447,19 +2594,20 @@ fn load_user_settings(state: State<'_, AppRuntimeState>) -> Arc<UserSettings> {
 }
 
 #[tauri::command]
-fn save_user_settings(
+async fn save_user_settings(
     settings: UserSettings,
     state: State<'_, AppRuntimeState>,
 ) -> Result<(), String> {
-    mutate_settings(&state, |s| {
+    mutate_settings_async(&state, |s| {
         *s = settings;
         Ok(())
-    })?;
+    })
+    .await?;
     Ok(())
 }
 
 #[tauri::command]
-fn save_current_as_preset_cmd(
+async fn save_current_as_preset_cmd(
     name: String,
     set_as_default: bool,
     doc: Option<Document>,
@@ -2472,7 +2620,7 @@ fn save_current_as_preset_cmd(
     let capped_name: String = trimmed.chars().take(64).collect();
     let doc_arc = resolve_doc_arc(doc, &state)?;
 
-    mutate_settings(&state, |settings| {
+    let res = mutate_settings_async(&state, |settings| {
         let preset_id = if let Some(existing) = settings
             .custom_presets
             .iter_mut()
@@ -2502,31 +2650,36 @@ fn save_current_as_preset_cmd(
         }
         Ok(())
     })
+    .await;
+    drop(doc_arc);
+    res
 }
 
 #[tauri::command]
-fn delete_custom_preset_cmd(
+async fn delete_custom_preset_cmd(
     preset_id: String,
     state: State<'_, AppRuntimeState>,
 ) -> Result<Arc<UserSettings>, String> {
-    mutate_settings(&state, |settings| {
+    mutate_settings_async(&state, |settings| {
         settings.custom_presets.retain(|p| p.id != preset_id);
         if settings.default_template_id == preset_id {
             settings.default_template_id = default_template_id_value();
         }
         Ok(())
     })
+    .await
 }
 
 #[tauri::command]
-fn set_default_template_cmd(
+async fn set_default_template_cmd(
     template_id: String,
     state: State<'_, AppRuntimeState>,
 ) -> Result<Arc<UserSettings>, String> {
-    mutate_settings(&state, |settings| {
+    mutate_settings_async(&state, |settings| {
         settings.default_template_id = template_id;
         Ok(())
     })
+    .await
 }
 
 #[tauri::command]
@@ -2535,7 +2688,7 @@ async fn autosave_backup(
     current_path: Option<String>,
     state: State<'_, AppRuntimeState>,
 ) -> Result<String, String> {
-    let (target_key, doc_arc, target_rev) = if let Some(d) = doc {
+    let (target_key, doc_arc, target_rev_session) = if let Some(d) = doc {
         (active_tab_key(&state), Arc::new(d), None)
     } else {
         let store = state.tab_store.lock().map_err(|e| e.to_string())?;
@@ -2547,7 +2700,11 @@ async fn autosave_backup(
         if tab.edit_revision == tab.last_autosaved_revision {
             return Ok("skipped".to_string());
         }
-        (key, Arc::clone(&tab.doc), Some(tab.edit_revision))
+        (
+            key,
+            Arc::clone(&tab.doc),
+            Some((tab.edit_revision, tab.doc_session_id)),
+        )
     };
 
     let saved_path = tauri::async_runtime::spawn_blocking(move || {
@@ -2605,10 +2762,13 @@ async fn autosave_backup(
     .await
     .map_err(|e| format!("Autosave backup task failed: {}", e))??;
 
-    if let Some(rev) = target_rev {
+    if let Some((rev, session_id)) = target_rev_session {
         if let Ok(mut store) = state.tab_store.lock() {
             if let Some(tab) = store.tabs.get_mut(&target_key) {
-                tab.last_autosaved_revision = rev;
+                if tab.doc_session_id == session_id {
+                    tab.last_autosaved_revision =
+                        tab.last_autosaved_revision.max(rev).min(tab.edit_revision);
+                }
             }
         }
     }
@@ -2737,10 +2897,8 @@ fn delete_text_range_cmd(
 }
 
 #[tauri::command]
-async fn spellcheck_available_cmd() -> bool {
-    tauri::async_runtime::spawn_blocking(spellcheck::is_available)
-        .await
-        .unwrap_or(false)
+fn spellcheck_available_cmd() -> bool {
+    spellcheck::is_available()
 }
 
 #[tauri::command]
@@ -2810,21 +2968,25 @@ async fn spellcheck_text_cmd(
     let extra = extra_ignore.unwrap_or_default();
     // Always merge active document SmartType (characters + locations) on the Rust side so the
     // frontend doesn't need to serialize hundreds of character/location names every 180 ms!
-    let active_doc = if extra.is_empty() {
-        state
-            .tab_store
-            .lock()
-            .ok()
-            .and_then(|store| store.tabs.get(&store.active_tab_id).map(|t| Arc::clone(&t.doc)))
-    } else {
-        None
+    let extra_wl = {
+        let active_doc = if extra.is_empty() {
+            state
+                .tab_store
+                .lock()
+                .ok()
+                .and_then(|store| store.tabs.get(&store.active_tab_id).map(|t| Arc::clone(&t.doc)))
+        } else {
+            None
+        };
+        get_or_build_spell_whitelist(
+            &state,
+            &settings.custom_dictionary,
+            &extra,
+            active_doc.as_deref(),
+        )
+        // `active_doc` MUST drop right here BEFORE `.await` so `Arc::make_mut(&mut tab.doc)`
+        // during live typing never sees refcount >= 2 and never deep-clones the entire Document!
     };
-    let extra_wl = get_or_build_spell_whitelist(
-        &state,
-        &settings.custom_dictionary,
-        &extra,
-        active_doc.as_deref(),
-    );
     tauri::async_runtime::spawn_blocking(move || {
         spellcheck::check_text(&text, &language, extra_wl, 6)
     })
@@ -2848,7 +3010,7 @@ async fn spellcheck_document_cmd(
 }
 
 #[tauri::command]
-fn add_custom_dictionary_word_cmd(
+async fn add_custom_dictionary_word_cmd(
     word: String,
     state: State<'_, AppRuntimeState>,
 ) -> Result<Vec<String>, String> {
@@ -2856,7 +3018,7 @@ fn add_custom_dictionary_word_cmd(
     if clean.is_empty() {
         return Ok(get_cached_settings(&state).custom_dictionary.clone());
     }
-    let updated = mutate_settings(&state, |settings| {
+    let updated = mutate_settings_async(&state, |settings| {
         if !settings
             .custom_dictionary
             .iter()
@@ -2866,22 +3028,24 @@ fn add_custom_dictionary_word_cmd(
             settings.custom_dictionary.sort_by_key(|w| w.to_lowercase());
         }
         Ok(())
-    })?;
+    })
+    .await?;
     Ok(updated.custom_dictionary.clone())
 }
 
 #[tauri::command]
-fn remove_custom_dictionary_word_cmd(
+async fn remove_custom_dictionary_word_cmd(
     word: String,
     state: State<'_, AppRuntimeState>,
 ) -> Result<Vec<String>, String> {
     let clean = word.trim().to_string();
-    let updated = mutate_settings(&state, |settings| {
+    let updated = mutate_settings_async(&state, |settings| {
         settings
             .custom_dictionary
             .retain(|w| !w.eq_ignore_ascii_case(&clean));
         Ok(())
-    })?;
+    })
+    .await?;
     Ok(updated.custom_dictionary.clone())
 }
 
@@ -3142,6 +3306,39 @@ async fn install_update_cmd(
         return Err(format!("Update installation failed: {e}"));
     }
 
+    // Flush emergency backups for all dirty tabs before the updater restarts the app.
+    let dirty_docs: Vec<Arc<Document>> = state
+        .tab_store
+        .lock()
+        .map(|store| {
+            store
+                .tabs
+                .values()
+                .filter(|t| t.dirty)
+                .map(|t| Arc::clone(&t.doc))
+                .collect()
+        })
+        .unwrap_or_default();
+    if !dirty_docs.is_empty() {
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            let dir = backups_dir();
+            if fs::create_dir_all(&dir).is_ok() {
+                let epoch = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                for (i, d) in dirty_docs.into_iter().enumerate() {
+                    if let Ok(xml) = serialize_fdx(&d) {
+                        let stem = sanitize_filename(&d.title_page.title);
+                        let p = dir.join(format!("{}_preupdate_{}_{}.fdx", stem, epoch, i));
+                        let _ = write_bytes_atomic(&p, xml.as_bytes());
+                    }
+                }
+            }
+        })
+        .await;
+    }
+
     if let Ok(mut allow) = state.allow_close.lock() {
         *allow = true;
     }
@@ -3150,7 +3347,7 @@ async fn install_update_cmd(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .manage(AppRuntimeState::default())
         .manage(PendingUpdateState::default())
         .plugin(tauri_plugin_dialog::init())
@@ -3179,15 +3376,11 @@ pub fn run() {
             update_paragraph_delta,
             splice_blocks_delta_cmd,
             update_doc_meta,
-            undo_cmd,
-            redo_cmd,
             undo_delta_cmd,
             redo_delta_cmd,
-            get_history_state_cmd,
             set_scene_color_cmd,
             set_paragraph_alternates_cmd,
             register_active_tab_id_cmd,
-            switch_cached_tab_cmd,
             switch_cached_tab_with_history_cmd,
             close_cached_tab_cmd,
             restore_cached_doc_cmd,
@@ -3207,6 +3400,7 @@ pub fn run() {
             export_docx_cmd,
             export_pdf_with_options_file,
             export_batch_watermarked_pdfs_cmd,
+            export_batch_cast_sides_cmd,
             get_reports,
             export_report_csv,
             export_breakdown_file,
@@ -3247,8 +3441,29 @@ pub fn run() {
             check_for_update_cmd,
             install_update_cmd,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Screenplay");
+        .build(tauri::generate_context!())
+        .expect("error while building Screenplay");
+
+    app.run(|_app_handle, _event| {
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Opened { urls } = _event {
+            let paths: Vec<String> = urls
+                .into_iter()
+                .filter_map(|u| u.to_file_path().ok())
+                .map(|p| p.to_string_lossy().into_owned())
+                .filter(|p| is_supported_startup_script_path(p))
+                .collect();
+            if let Some(first) = paths.first() {
+                let st = _app_handle.state::<AppRuntimeState>();
+                if let Ok(mut pending) = st.pending_open_file.lock() {
+                    if pending.is_none() {
+                        *pending = Some(first.clone());
+                    }
+                }
+                let _ = _app_handle.emit("os-open-files", paths);
+            }
+        }
+    });
 }
 
 #[cfg(test)]

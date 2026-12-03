@@ -88,7 +88,7 @@ pub fn generate_reports_from_layout(doc: &Document, layout: &LayoutDocument) -> 
                     .next()
                     .unwrap_or("")
                     .trim()
-                    .to_ascii_uppercase();
+                    .to_uppercase();
                 if !name.is_empty() {
                     *char_speeches.entry(name.clone()).or_insert(0) += 1;
                     char_scenes
@@ -226,7 +226,11 @@ fn parse_slugline(heading: &str) -> (String, String, String) {
             break;
         }
     }
-    let (loc, tod) = if let Some((l, t)) = rest.rsplit_once(" - ") {
+    let (loc, tod) = if let Some((l, t)) = rest
+        .rsplit_once(" - ")
+        .or_else(|| rest.rsplit_once(" — "))
+        .or_else(|| rest.rsplit_once(" – "))
+    {
         (l.trim().to_string(), t.trim().to_string())
     } else {
         (rest.trim().to_string(), String::new())
@@ -384,7 +388,7 @@ pub fn breakdown_to_csv(doc: &Document, layout: &LayoutDocument) -> String {
                         .next()
                         .unwrap_or("")
                         .trim()
-                        .to_ascii_uppercase();
+                        .to_uppercase();
                     if !name.is_empty() {
                         seen_cast.insert(name);
                     }
@@ -398,7 +402,7 @@ pub fn breakdown_to_csv(doc: &Document, layout: &LayoutDocument) -> String {
                                 .next()
                                 .unwrap_or("")
                                 .trim()
-                                .to_ascii_uppercase();
+                                .to_uppercase();
                             if !name.is_empty() {
                                 seen_cast.insert(name);
                             }
@@ -472,7 +476,7 @@ pub fn breakdown_to_movie_magic_sex(doc: &Document, layout: &LayoutDocument) -> 
                             .next()
                             .unwrap_or("")
                             .trim()
-                            .to_ascii_uppercase();
+                            .to_uppercase();
                         if !name.is_empty() {
                             by_cat.entry("Cast".to_string()).or_default().insert(name);
                         }
@@ -487,7 +491,7 @@ pub fn breakdown_to_movie_magic_sex(doc: &Document, layout: &LayoutDocument) -> 
                                 .next()
                                 .unwrap_or("")
                                 .trim()
-                                .to_ascii_uppercase();
+                                .to_uppercase();
                             if !name.is_empty() {
                                 by_cat.entry("Cast".to_string()).or_default().insert(name);
                             }

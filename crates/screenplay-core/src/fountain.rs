@@ -386,7 +386,7 @@ fn parse_fountain_inline_runs(input: &str) -> Vec<TextRun> {
     let flush = |buf: &mut String, style: &TextStyle, runs: &mut Vec<TextRun>| {
         if !buf.is_empty() {
             let mut r = TextRun::plain(std::mem::take(buf));
-            r.style = style.clone();
+            r.style = *style;
             runs.push(r);
         }
     };

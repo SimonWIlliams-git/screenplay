@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   BREAKDOWN_CATEGORIES,
@@ -18,7 +18,7 @@ import {
   parseElementTypeKey,
   resolveBlockIndex,
 } from "../types";
-import { ScriptContextMenu, ScriptContextMenuState } from "./ScriptContextMenu";
+import type { ScriptContextMenuState } from "./ScriptContextMenu";
 import {
   NormalizedCrossSel,
   PageLinesLayer,
@@ -33,6 +33,10 @@ import {
   useCrossSelection,
 } from "../hooks/useCrossSelection";
 import { findVisualLineIndex } from "../layoutUtils";
+
+const ScriptContextMenu = lazy(() =>
+  import("./ScriptContextMenu").then((m) => ({ default: m.ScriptContextMenu }))
+);
 
 export type PaperTheme = "white" | "warm" | "night";
 
@@ -67,7 +71,7 @@ interface PageEditorProps {
   onPasteRawText: (blockIndex: number, rawText: string) => void;
   onDeleteBlockRange: (startIndex: number, endIndex: number) => void;
   onMoveBlock: (blockIndex: number, delta: -1 | 1) => void;
-  onSplitParagraphAt: (blockIndex: number, splitPos: number) => void;
+  onSplitParagraphAt: (blockIndex: number, splitPos: number, splitEnd?: number) => void;
   onMergeWithPrevious: (blockIndex: number) => void;
   onDeleteParagraph: (blockIndex: number) => void;
   onTogglePageBreak: (blockIndex: number) => void;
@@ -101,6 +105,8 @@ interface PageEditorProps {
   onZoomDelta: (delta: number) => void;
   scrollToPageSignal: { pageLabel: string; nonce: number } | null;
   focusCaretSignal: { blockIndex: number; caretPos?: number; nonce: number } | null;
+  tableReadBlockIndex?: number | null;
+  notesVersion?: number;
 }
 
 const PT_TO_PX_BASE = 96 / 72;
@@ -188,6 +194,8 @@ export const PageEditor: React.FC<PageEditorProps> = ({
   onZoomDelta,
   scrollToPageSignal,
   focusCaretSignal,
+  tableReadBlockIndex = null,
+  notesVersion = 0,
 }) => {
   const inlineRef = useRef<HTMLTextAreaElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -237,7 +245,7 @@ export const PageEditor: React.FC<PageEditorProps> = ({
   const {
     crossSelection,
     setCrossSelection,
-    dragAnchorRef,
+    beginDragAnchor,
     preferredColRef,
     getFlatVisualLines,
     getCaretPointFromMouse,
@@ -280,11 +288,17 @@ export const PageEditor: React.FC<PageEditorProps> = ({
     });
   }, [updateVisibleRange]);
 
+  const updateVisibleRangeRef = useRef(updateVisibleRange);
+  updateVisibleRangeRef.current = updateVisibleRange;
+
   useEffect(() => {
     updateVisibleRange();
+  }, [updateVisibleRange]);
+
+  useEffect(() => {
     const sc = scrollContainerRef.current;
     if (!sc || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(() => updateVisibleRange());
+    const ro = new ResizeObserver(() => updateVisibleRangeRef.current());
     ro.observe(sc);
     return () => {
       ro.disconnect();
@@ -293,7 +307,7 @@ export const PageEditor: React.FC<PageEditorProps> = ({
         scrollRafRef.current = 0;
       }
     };
-  }, [updateVisibleRange, layout.pages.length, zoom]);
+  }, []);
 
   // Smooth Ctrl + Mouse Wheel zoom directly on the script canvas
   useEffect(() => {
@@ -403,6 +417,53 @@ export const PageEditor: React.FC<PageEditorProps> = ({
   useEffect(() => {
     setElementPickerOpen(false);
   }, [selectedBlockIndex, activeText]);
+
+  // Locate the page hosting the active Table Read block (even when virtualized off-screen on 16+ page scripts)
+  const tableReadPageInfo = useMemo(() => {
+    if (tableReadBlockIndex === null) return null;
+    for (const pg of layout.pages) {
+      if (pg.lines.some((l) => l.block_index === tableReadBlockIndex)) {
+        return { pageIndex: pg.index, pageLabel: pg.label };
+      }
+    }
+    return null;
+  }, [layout.pages, tableReadBlockIndex]);
+
+  // Auto-scroll active Table Read block smoothly into view (with page-sheet fallback if still mounting)
+  const tableReadPageLabel = tableReadPageInfo?.pageLabel ?? null;
+  useEffect(() => {
+    if (tableReadBlockIndex === null) return;
+    const container = scrollContainerRef.current;
+    if (!container) return;
+    const scrollNow = () => {
+      const target = container.querySelector<HTMLElement>(
+        `.script-line[data-block-index="${tableReadBlockIndex}"]`
+      );
+      if (target) {
+        target.scrollIntoView({ behavior: "smooth", block: "center" });
+        return true;
+      }
+      if (tableReadPageLabel) {
+        const escaped =
+          typeof CSS !== "undefined" && typeof CSS.escape === "function"
+            ? CSS.escape(tableReadPageLabel)
+            : tableReadPageLabel.replace(/["\\]/g, "\\$&");
+        const sheet = container.querySelector<HTMLElement>(
+          `.page-sheet[data-page-label="${escaped}"]`
+        );
+        if (sheet) {
+          sheet.scrollIntoView({ behavior: "smooth", block: "center" });
+        }
+      }
+      return false;
+    };
+    if (!scrollNow()) {
+      const raf = requestAnimationFrame(() => {
+        scrollNow();
+      });
+      return () => cancelAnimationFrame(raf);
+    }
+  }, [tableReadBlockIndex, tableReadPageLabel]);
   const activeElementTypeKey = activeParagraph
     ? elementTypeKey(activeParagraph.element_type)
     : null;
@@ -440,7 +501,14 @@ export const PageEditor: React.FC<PageEditorProps> = ({
     return opts;
   }, [doc.element_settings, activeElementTypeKey]);
 
-  const { smartIndex, setSmartIndex, setSmartDismissed, smartSuggestions } = useSmartType(
+  const {
+    smartIndex,
+    setSmartIndex,
+    setSmartDismissed,
+    smartUserNavigated,
+    setSmartUserNavigated,
+    smartSuggestions,
+  } = useSmartType(
     activeParagraph,
     activeText,
     selectedBlockIndex,
@@ -702,30 +770,48 @@ export const PageEditor: React.FC<PageEditorProps> = ({
       }
     }
 
-    // 2. SmartType popup keyboard navigation (works on BOTH empty and non-empty lines!)
+    // 2. SmartType popup keyboard navigation:
+    // - On empty lines, let ArrowUp/ArrowDown navigate paragraphs freely and Enter open the Element Picker!
+    // - On non-empty lines, ArrowUp/ArrowDown select suggestions; Enter accepts unless the typed text is
+    //   already an exact existing Character name (e.g. "MARCO" when "MARCO JR" also exists) and the user
+    //   did not explicitly arrow into the popup.
     if (smartSuggestions.length > 0) {
       if (e.key === "Escape") {
         e.preventDefault();
         setSmartDismissed(true);
         return;
       }
-      if (e.key === "ArrowDown" && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
-        e.preventDefault();
-        setSmartIndex((i) => (i + 1) % smartSuggestions.length);
-        return;
-      }
-      if (e.key === "ArrowUp" && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
-        e.preventDefault();
-        setSmartIndex((i) => (i - 1 + smartSuggestions.length) % smartSuggestions.length);
-        return;
-      }
-      // Enter accepts the highlighted SmartType suggestion immediately without touching the mouse!
-      if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        e.preventDefault();
-        const chosen = smartSuggestions[smartIndex] ?? smartSuggestions[0];
-        onUpdateParagraphText(selectedBlockIndex, chosen);
-        requestAnimationFrame(() => ta.setSelectionRange(chosen.length, chosen.length));
-        return;
+      if (!isEffectivelyEmpty) {
+        if (e.key === "ArrowDown" && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+          e.preventDefault();
+          setSmartUserNavigated(true);
+          setSmartIndex((i) => (i + 1) % smartSuggestions.length);
+          return;
+        }
+        if (e.key === "ArrowUp" && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+          e.preventDefault();
+          setSmartUserNavigated(true);
+          setSmartIndex((i) => (i - 1 + smartSuggestions.length) % smartSuggestions.length);
+          return;
+        }
+        const trimmedUpper = activeText.trim().toUpperCase();
+        const isExactExistingCharacter =
+          activeParagraph.element_type === "Character" &&
+          doc.smart_type.characters.some((c) => c.toUpperCase() === trimmedUpper);
+        if (
+          e.key === "Enter" &&
+          !e.shiftKey &&
+          !e.ctrlKey &&
+          !e.metaKey &&
+          !e.altKey &&
+          (!isExactExistingCharacter || smartUserNavigated)
+        ) {
+          e.preventDefault();
+          const chosen = smartSuggestions[smartIndex] ?? smartSuggestions[0];
+          onUpdateParagraphText(selectedBlockIndex, chosen);
+          requestAnimationFrame(() => ta.setSelectionRange(chosen.length, chosen.length));
+          return;
+        }
       }
     }
 
@@ -779,9 +865,9 @@ export const PageEditor: React.FC<PageEditorProps> = ({
     }
 
     // Enter (without Shift):
-    // - On an empty paragraph (with no SmartType popup active): open the keyboard Element Picker!
-    // - Mid-paragraph: split paragraph cleanly at caret
-    // - At end: insert next logical element
+    // - On an empty paragraph: open the keyboard Element Picker!
+    // - With selection or caret before end (including position 0): delete selection & split paragraph cleanly
+    // - At end (no selection): insert next logical element
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       if (isEffectivelyEmpty) {
@@ -791,8 +877,8 @@ export const PageEditor: React.FC<PageEditorProps> = ({
         setElementPickerOpen(true);
         return;
       }
-      if (selStart < activeText.length && selStart > 0) {
-        onSplitParagraphAt(selectedBlockIndex, selStart);
+      if (selStart < activeText.length || selEnd > selStart) {
+        onSplitParagraphAt(selectedBlockIndex, selStart, selEnd > selStart ? selEnd : undefined);
       } else {
         onInsertParagraphAfter(
           selectedBlockIndex,
@@ -968,22 +1054,33 @@ export const PageEditor: React.FC<PageEditorProps> = ({
     const pages = layout.pages;
     if (pages.length === 0) return null;
 
-    // Helper: max content block_index on a page
+    // Helper: max block_index on a page (includes DualDialogue so binary search stays monotonic!)
     const pageMaxBlock = (p: LayoutDocument["pages"][0]): number => {
       for (let i = p.lines.length - 1; i >= 0; i--) {
         const l = p.lines[i];
-        if (l.kind === "Content" && l.paragraph_id !== "") return l.block_index;
+        if (
+          (l.kind === "Content" ||
+            l.kind === "DualDialogueLeft" ||
+            l.kind === "DualDialogueRight") &&
+          l.paragraph_id !== ""
+        ) {
+          return l.block_index;
+        }
       }
       return -1;
     };
 
-    // Binary search for the first page whose max content block_index >= selectedBlockIndex
+    // Binary search for the first page whose max block_index >= selectedBlockIndex
     let lo = 0;
     let hi = pages.length - 1;
     while (lo < hi) {
       const mid = (lo + hi) >>> 1;
-      if (pageMaxBlock(pages[mid]) < selectedBlockIndex) {
+      const maxBlk = pageMaxBlock(pages[mid]);
+      if (maxBlk >= 0 && maxBlk < selectedBlockIndex) {
         lo = mid + 1;
+      } else if (maxBlk === -1) {
+        // Blank/synthetic-only page: scan forward linearly from lo to stay exact
+        break;
       } else {
         hi = mid;
       }
@@ -1079,6 +1176,8 @@ export const PageEditor: React.FC<PageEditorProps> = ({
   const notePinsCacheRef = useRef<Map<number, { page: LayoutDocument["pages"][0]; pins: PageNotePin[] }>>(
     new Map()
   );
+  // Keyed on `notesVersion` (incremented only on note/structural/document changes) so ordinary typing
+  // never linearly rescans all ~3,000 blocks just to rebuild ScriptNote pins!
   const noteMetaByBlock = useMemo(() => {
     const m = new Map<number, { count: number; color: string }>();
     for (let i = 0; i < doc.blocks.length; i++) {
@@ -1091,7 +1190,8 @@ export const PageEditor: React.FC<PageEditorProps> = ({
       }
     }
     return m;
-  }, [doc.blocks]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [notesVersion]);
   const noteMetaSignature = useMemo(() => {
     if (noteMetaByBlock.size === 0) return "";
     let sig = "";
@@ -1156,16 +1256,16 @@ export const PageEditor: React.FC<PageEditorProps> = ({
     (e: React.MouseEvent, line: PositionedLine) => {
       if (e.button === 0 && !e.shiftKey && line.kind === "Content") {
         const pt = getCaretPointFromMouse(e.clientX, e.clientY);
-        dragAnchorRef.current = {
+        beginDragAnchor({
           blockIndex: line.block_index,
           offset: pt ? pt.offset : line.char_start ?? 0,
           startX: e.clientX,
           startY: e.clientY,
           isCross: false,
-        };
+        });
       }
     },
-    [getCaretPointFromMouse]
+    [getCaretPointFromMouse, beginDragAnchor]
   );
 
   const handleLineClick = useCallback(
@@ -1253,10 +1353,11 @@ export const PageEditor: React.FC<PageEditorProps> = ({
 
           const isVirtualizedIn =
             isPrinting ||
-            layout.pages.length <= 16 ||
+            layout.pages.length <= 6 ||
             (pagePosIdx >= visiblePageRange[0] && pagePosIdx <= visiblePageRange[1]) ||
             activeAnchor?.pageIndex === page.index ||
             activeDualAnchor?.pageIndex === page.index ||
+            tableReadPageInfo?.pageIndex === page.index ||
             scrollToPageSignal?.pageLabel === page.label;
 
           if (!isVirtualizedIn) {
@@ -1264,7 +1365,7 @@ export const PageEditor: React.FC<PageEditorProps> = ({
               <div
                 key={`${page.index}-${page.label}`}
                 data-page-label={page.label}
-                className="page-sheet"
+                className="page-sheet page-sheet-placeholder"
                 style={{
                   width: pageWidthPx,
                   height: pageHeightPx,
@@ -1314,6 +1415,12 @@ export const PageEditor: React.FC<PageEditorProps> = ({
             activeSearchBlockIndex <= pageMaxBlk
               ? activeSearchBlockIndex
               : null;
+          const tableReadBlockOnThisPage =
+            tableReadBlockIndex !== null &&
+            tableReadBlockIndex >= pageMinBlk &&
+            tableReadBlockIndex <= pageMaxBlk
+              ? tableReadBlockIndex
+              : null;
 
           return (
             <div
@@ -1352,6 +1459,7 @@ export const PageEditor: React.FC<PageEditorProps> = ({
                 multiSelectOnThisPage={multiSelectOnThisPage}
                 crossSelectionOnThisPage={crossSelectionOnThisPage}
                 searchFocusOnThisPage={searchFocusOnThisPage}
+                tableReadBlockOnThisPage={tableReadBlockOnThisPage}
                 queryLower={queryLower}
                 tagsByBlock={tagsByBlock}
                 notePins={notePinsOnPage}
@@ -1367,7 +1475,9 @@ export const PageEditor: React.FC<PageEditorProps> = ({
                 activeAnchor.pageIndex === page.index &&
                 !crossSelection && (
                   <div
-                    className="inline-editor-anchor"
+                    className={`inline-editor-anchor ${
+                      tableReadBlockIndex === selectedBlockIndex ? "table-read-active-anchor" : ""
+                    }`}
                     style={{
                       left: activeAnchor.firstLine.x_pt * scale,
                       top:
@@ -1407,11 +1517,12 @@ export const PageEditor: React.FC<PageEditorProps> = ({
                       value={activeText}
                       onChange={(e) => handleInlineChange(e.target.value)}
                       onKeyDown={handleInlineKeyDown}
+                      onBlur={() => setElementPickerOpen(false)}
                       onPaste={handleInlinePaste}
                       onMouseDown={(e) => {
                         if (e.button === 0) {
                           const pt = getCaretPointFromMouse(e.clientX, e.clientY);
-                          dragAnchorRef.current = {
+                          beginDragAnchor({
                             blockIndex: selectedBlockIndex,
                             offset: pt && pt.blockIndex === selectedBlockIndex
                               ? pt.offset
@@ -1419,7 +1530,7 @@ export const PageEditor: React.FC<PageEditorProps> = ({
                             startX: e.clientX,
                             startY: e.clientY,
                             isCross: false,
-                          };
+                          });
                         }
                       }}
                       onContextMenu={(e) => {
@@ -1486,7 +1597,9 @@ export const PageEditor: React.FC<PageEditorProps> = ({
                         <div className="floating-smarttype-title">
                           {activeText.trim().length > 0
                             ? "SmartType · ↑↓ · Tab / Enter · Esc"
-                            : "SmartType · ↑↓ · Enter · Tab element · Esc"}
+                            : language === "it"
+                            ? "SmartType · Clicca o digita · Invio elemento · Esc"
+                            : "SmartType · Click or type · Enter element · Esc"}
                         </div>
                         {smartSuggestions.map((sug, idx) => (
                           <button
@@ -1575,70 +1688,72 @@ export const PageEditor: React.FC<PageEditorProps> = ({
 
       {/* Right-Click Context Menu */}
       {contextMenu && (
-        <ScriptContextMenu
-          contextMenu={contextMenu}
-          doc={doc}
-          language={language}
-          selectedBlockIndex={selectedBlockIndex}
-          selectionStart={inlineRef.current?.selectionStart ?? 0}
-          selectionEnd={inlineRef.current?.selectionEnd ?? 0}
-          activeSpellIssues={activeSpellIssues}
-          hasCrossSelection={!!crossSelection}
-          onClose={() => setContextMenu(null)}
-          onUpdateParagraphText={onUpdateParagraphText}
-          onAddCustomDictionaryWord={onAddCustomDictionaryWord}
-          onCutCrossSelection={() => {
-            if (!crossSelection) return;
-            const norm = normalizeCrossSelection(crossSelection);
-            const txt = extractCrossSelectionText(doc, crossSelection);
-            navigator.clipboard?.writeText(txt).catch(() => {});
-            onDeleteTextRange(norm.sb, norm.so, norm.eb, norm.eo);
-            setCrossSelection(null);
-          }}
-          onCopyCrossSelection={() => {
-            if (!crossSelection) return;
-            const txt = extractCrossSelectionText(doc, crossSelection);
-            navigator.clipboard?.writeText(txt).catch(() => {});
-          }}
-          onDeleteCrossSelection={() => {
-            if (!crossSelection) return;
-            const norm = normalizeCrossSelection(crossSelection);
-            onDeleteTextRange(norm.sb, norm.so, norm.eb, norm.eo);
-            setCrossSelection(null);
-          }}
-          onPasteClipboardAtBlock={async (blockIdx) => {
-            try {
-              const blk = doc.blocks[blockIdx];
-              const para = blk?.kind === "Paragraph" ? blk.data : null;
-              const txt = await navigator.clipboard.readText();
-              if (txt && para) {
-                const nonEmptyLines = txt
-                  .replace(/\r\n/g, "\n")
-                  .replace(/\r/g, "\n")
-                  .split("\n")
-                  .filter((l) => l.trim().length > 0);
-                if (nonEmptyLines.length > 1) {
-                  onPasteRawText(blockIdx, txt);
-                } else {
-                  const cur = paragraphPlainText(para);
-                  const pos = Math.max(0, Math.min(contextMenu.caretOffset, cur.length));
-                  onUpdateParagraphText(blockIdx, cur.slice(0, pos) + txt + cur.slice(pos));
+        <Suspense fallback={null}>
+          <ScriptContextMenu
+            contextMenu={contextMenu}
+            doc={doc}
+            language={language}
+            selectedBlockIndex={selectedBlockIndex}
+            selectionStart={inlineRef.current?.selectionStart ?? 0}
+            selectionEnd={inlineRef.current?.selectionEnd ?? 0}
+            activeSpellIssues={activeSpellIssues}
+            hasCrossSelection={!!crossSelection}
+            onClose={() => setContextMenu(null)}
+            onUpdateParagraphText={onUpdateParagraphText}
+            onAddCustomDictionaryWord={onAddCustomDictionaryWord}
+            onCutCrossSelection={() => {
+              if (!crossSelection) return;
+              const norm = normalizeCrossSelection(crossSelection);
+              const txt = extractCrossSelectionText(doc, crossSelection);
+              navigator.clipboard?.writeText(txt).catch(() => {});
+              onDeleteTextRange(norm.sb, norm.so, norm.eb, norm.eo);
+              setCrossSelection(null);
+            }}
+            onCopyCrossSelection={() => {
+              if (!crossSelection) return;
+              const txt = extractCrossSelectionText(doc, crossSelection);
+              navigator.clipboard?.writeText(txt).catch(() => {});
+            }}
+            onDeleteCrossSelection={() => {
+              if (!crossSelection) return;
+              const norm = normalizeCrossSelection(crossSelection);
+              onDeleteTextRange(norm.sb, norm.so, norm.eb, norm.eo);
+              setCrossSelection(null);
+            }}
+            onPasteClipboardAtBlock={async (blockIdx) => {
+              try {
+                const blk = doc.blocks[blockIdx];
+                const para = blk?.kind === "Paragraph" ? blk.data : null;
+                const txt = await navigator.clipboard.readText();
+                if (txt && para) {
+                  const nonEmptyLines = txt
+                    .replace(/\r\n/g, "\n")
+                    .replace(/\r/g, "\n")
+                    .split("\n")
+                    .filter((l) => l.trim().length > 0);
+                  if (nonEmptyLines.length > 1) {
+                    onPasteRawText(blockIdx, txt);
+                  } else {
+                    const cur = paragraphPlainText(para);
+                    const pos = Math.max(0, Math.min(contextMenu.caretOffset, cur.length));
+                    onUpdateParagraphText(blockIdx, cur.slice(0, pos) + txt + cur.slice(pos));
+                  }
                 }
+              } catch {
+                /* clipboard unavailable */
               }
-            } catch {
-              /* clipboard unavailable */
-            }
-          }}
-          onToggleStyle={onToggleStyle}
-          onChangeParagraphType={onChangeParagraphType}
-          onMergeDualDialogue={onMergeDualDialogue}
-          onSplitDualDialogue={onSplitDualDialogue}
-          onTogglePageBreak={onTogglePageBreak}
-          onOpenNotesForBlock={onOpenNotesForBlock}
-          onTagSelectionForBreakdown={onTagSelectionForBreakdown}
-          onAddBookmarkAtBlock={onAddBookmarkAtBlock}
-          onDeleteParagraph={onDeleteParagraph}
-        />
+            }}
+            onToggleStyle={onToggleStyle}
+            onChangeParagraphType={onChangeParagraphType}
+            onMergeDualDialogue={onMergeDualDialogue}
+            onSplitDualDialogue={onSplitDualDialogue}
+            onTogglePageBreak={onTogglePageBreak}
+            onOpenNotesForBlock={onOpenNotesForBlock}
+            onTagSelectionForBreakdown={onTagSelectionForBreakdown}
+            onAddBookmarkAtBlock={onAddBookmarkAtBlock}
+            onDeleteParagraph={onDeleteParagraph}
+          />
+        </Suspense>
       )}
     </div>
   );

@@ -239,6 +239,53 @@ fn replace_in_str_opts(
         return (haystack.replace(needle, replacement), n);
     }
 
+    // Zero-allocation ASCII fast path (covers ~98% of screenplay runs without 5 temporary Vecs!)
+    if haystack.is_ascii() && needle.is_ascii() {
+        let hb = haystack.as_bytes();
+        let nb = needle.as_bytes();
+        if nb.len() > hb.len() {
+            return (haystack.to_string(), 0);
+        }
+        let is_ascii_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+        let mut out: Option<String> = None;
+        let mut count = 0usize;
+        let mut last = 0usize;
+        let mut i = 0usize;
+        while i + nb.len() <= hb.len() {
+            let matches = if case_sensitive {
+                &hb[i..i + nb.len()] == nb
+            } else {
+                hb[i..i + nb.len()].eq_ignore_ascii_case(nb)
+            };
+            if matches {
+                let boundary_ok = if whole_word {
+                    let left_ok = i == 0 || !is_ascii_word(hb[i - 1]);
+                    let right_ok = i + nb.len() >= hb.len() || !is_ascii_word(hb[i + nb.len()]);
+                    left_ok && right_ok
+                } else {
+                    true
+                };
+                if boundary_ok {
+                    let buf = out.get_or_insert_with(|| String::with_capacity(haystack.len()));
+                    buf.push_str(&haystack[last..i]);
+                    buf.push_str(replacement);
+                    last = i + nb.len();
+                    count += 1;
+                    i += nb.len();
+                    continue;
+                }
+            }
+            i += 1;
+        }
+        return match out {
+            Some(mut buf) => {
+                buf.push_str(&haystack[last..]);
+                (buf, count)
+            }
+            None => (haystack.to_string(), 0),
+        };
+    }
+
     let is_word_char = |c: char| c.is_alphanumeric() || c == '_';
     let h_chars: Vec<char> = haystack.chars().collect();
     let lower_n: Vec<char> = if case_sensitive {
@@ -519,8 +566,8 @@ pub fn rename_character(
     new_name: &str,
     also_in_body: bool,
 ) -> usize {
-    let old_base = old_name.split('(').next().unwrap_or("").trim().to_ascii_uppercase();
-    let new_base = new_name.split('(').next().unwrap_or("").trim().to_ascii_uppercase();
+    let old_base = old_name.split('(').next().unwrap_or("").trim().to_uppercase();
+    let new_base = new_name.split('(').next().unwrap_or("").trim().to_uppercase();
     if old_base.is_empty() || new_base.is_empty() || old_base == new_base {
         return 0;
     }
@@ -541,7 +588,7 @@ pub fn rename_character(
                 .next()
                 .unwrap_or("")
                 .trim()
-                .to_ascii_uppercase();
+                .to_uppercase();
             if cur_base == old_base {
                 let ext = trimmed
                     .find('(')
@@ -597,8 +644,8 @@ pub fn rename_character(
 
 /// Rename a location across all `SceneHeading` sluglines (`INT. OLD LOC - DAY` -> `INT. NEW LOC - DAY`).
 pub fn rename_location(doc: &mut Document, old_loc: &str, new_loc: &str) -> usize {
-    let old_u = old_loc.trim().to_ascii_uppercase();
-    let new_u = new_loc.trim().to_ascii_uppercase();
+    let old_u = old_loc.trim().to_uppercase();
+    let new_u = new_loc.trim().to_uppercase();
     if old_u.is_empty() || new_u.is_empty() || old_u == new_u {
         return 0;
     }
@@ -652,7 +699,7 @@ fn slice_runs_utf16(runs: &[crate::model::TextRun], lo: usize, hi: usize) -> Vec
             }
             out.push(crate::model::TextRun {
                 text: kept,
-                style: r.style.clone(),
+                style: r.style,
                 revision_id: r.revision_id,
                 color: r.color.clone(),
                 font: r.font.clone(),
@@ -679,12 +726,14 @@ pub fn delete_text_range(
         return 0;
     }
     let last_idx = doc.blocks.len() - 1;
-    let (sb, so, eb, eo) = if start_block < end_block
-        || (start_block == end_block && start_utf16 <= end_utf16)
+    let clamped_start = start_block.min(last_idx);
+    let clamped_end = end_block.min(last_idx);
+    let (sb, so, eb, eo) = if clamped_start < clamped_end
+        || (clamped_start == clamped_end && start_utf16 <= end_utf16)
     {
-        (start_block.min(last_idx), start_utf16, end_block.min(last_idx), end_utf16)
+        (clamped_start, start_utf16, clamped_end, end_utf16)
     } else {
-        (end_block.min(last_idx), end_utf16, start_block.min(last_idx), start_utf16)
+        (clamped_end, end_utf16, clamped_start, start_utf16)
     };
 
     let active_rev = if doc.revisions.active {
@@ -773,30 +822,47 @@ pub fn search_blocks(doc: &Document, query: &str, case_sensitive: bool) -> Vec<u
     if query.trim().is_empty() {
         return Vec::new();
     }
-    let needle = if case_sensitive {
-        query.to_string()
+    let ascii_needle = query.is_ascii();
+    let needle_bytes = query.as_bytes();
+    let needle_lower = if case_sensitive {
+        String::new()
     } else {
         query.to_lowercase()
     };
+
+    let matches_para = |p: &Paragraph| -> bool {
+        if p.runs.len() == 1 {
+            let txt = p.runs[0].text.as_str();
+            if case_sensitive {
+                return txt.contains(query);
+            }
+            if ascii_needle && txt.is_ascii() {
+                return txt
+                    .as_bytes()
+                    .windows(needle_bytes.len())
+                    .any(|w| w.eq_ignore_ascii_case(needle_bytes));
+            }
+            return txt.to_lowercase().contains(&needle_lower);
+        }
+        let txt = p.plain_text();
+        if case_sensitive {
+            txt.contains(query)
+        } else if ascii_needle && txt.is_ascii() {
+            txt.as_bytes()
+                .windows(needle_bytes.len())
+                .any(|w| w.eq_ignore_ascii_case(needle_bytes))
+        } else {
+            txt.to_lowercase().contains(&needle_lower)
+        }
+    };
+
     let mut hits = Vec::new();
     for (idx, blk) in doc.blocks.iter().enumerate() {
         let matched = match blk {
-            ContentBlock::Paragraph(p) => {
-                let txt = p.plain_text();
-                if case_sensitive {
-                    txt.contains(&needle)
-                } else {
-                    txt.to_lowercase().contains(&needle)
-                }
+            ContentBlock::Paragraph(p) => matches_para(p),
+            ContentBlock::DualDialogue(dd) => {
+                dd.left.iter().chain(dd.right.iter()).any(matches_para)
             }
-            ContentBlock::DualDialogue(dd) => dd.left.iter().chain(dd.right.iter()).any(|p| {
-                let txt = p.plain_text();
-                if case_sensitive {
-                    txt.contains(&needle)
-                } else {
-                    txt.to_lowercase().contains(&needle)
-                }
-            }),
         };
         if matched {
             hits.push(idx);
@@ -940,7 +1006,7 @@ pub fn toggle_run_style_utf16(
             pos += ch.len_utf16();
             cells.push(StyleCell {
                 ch,
-                style: r.style.clone(),
+                style: r.style,
                 font: r.font.clone(),
                 size: r.size,
                 color: r.color.clone(),

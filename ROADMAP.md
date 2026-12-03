@@ -33,7 +33,18 @@ This roadmap tracks completed foundations and upcoming priorities for **Screenpl
 
 ---
 
-## v0.3.0 & Future Ideas
+## v0.3.0 — Welcome Hub, Per-Character Table Read, `screenplay-cli`, Batch Cast Sides & Full-Stack Optimization (Completed)
 
-- [ ] **CLI Companion (`screenplay-cli`)**: headless `.fdx` → `.pdf` / `.docx` / `.fountain` / breakdown export and pagination verification for production pipelines
+- [x] **Welcome Hub & Global OS Drag & Drop**: Studio start hub with recent scripts, templates, saved custom presets, auto-backups, and full-window OS Drag & Drop for all 9 supported script formats
+- [x] **Per-Character Table Read**: Built-in multi-voice read-through directly over the script with per-character voice & pitch casting, voice preview, speed control, Action/Parenthetical toggles, Dual Dialogue support, and live auto-scrolling highlight
+- [x] **Headless CLI Companion (`screenplay-cli`)**: Standalone pure-Rust binary (`info`, `export`, `batch-sides`, `batch-pdf`, `diff`) for production pipelines, CI checks, and automated batch exports, published alongside desktop installers
+- [x] **Batch Cast Sides (UI & CLI)**: Shared-stream 1-click generation of per-actor Production Sides PDFs with automatic yellow actor dialogue highlighting, scene filtering, preserved page numbering, and per-actor watermarks
+- [x] **Full-Stack Performance Pass**: `zlib-rs` compression, dirty-block pagination fast-path, O(1) TrueType ASCII glyph LUT & zero-copy bundled fonts, shared-stream Batch Cast Sides, non-blocking async settings I/O, per-document spellcheck caching + concurrent dictionary downloads, drag-scoped React listeners, stabilized memoized subtrees, and lazy-loaded UI panels (`InspectorPanel`, `TableReadBar`, `SplitViewPane`, `ScriptContextMenu`)
+
+---
+
+## v0.4.0 & Future Ideas
+
 - [ ] **Optional Code Signing**: signed macOS notarization and Windows Authenticode builds if sponsored by the community
+- [ ] **Real-Time Collaborative Sessions (Local / P2P)**: opt-in encrypted peer-to-peer co-writing sessions without central cloud accounts
+- [ ] **Production Stripboard & Shooting Schedule View**: drag-and-drop scene scheduling board linked directly to Breakdown tags and Batch Cast Sides

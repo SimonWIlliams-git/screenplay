@@ -369,7 +369,7 @@ fn build_screenplay_from_lines(lines: &[String]) -> Document {
         if trimmed.is_empty() {
             continue;
         }
-        let upper = trimmed.to_ascii_uppercase();
+        let upper = trimmed.to_uppercase();
 
         // Strip legacy synthetic page-break chrome so Screenplay repaginates cleanly
         if upper == "(MORE)" || upper == "(CONTINUED)" || upper.starts_with("CONTINUED:") {

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { DocumentModel, LayoutDocument, SceneLayoutSummary, paragraphPlainText } from "../types";
 
 interface IndexCardsViewProps {
@@ -16,6 +16,67 @@ export const IndexCardsView: React.FC<IndexCardsViewProps> = ({
 }) => {
   const [dragFrom, setDragFrom] = useState<number | null>(null);
   const [dragOver, setDragOver] = useState<number | null>(null);
+  const dragStateRef = useRef<{
+    fromOrd: number;
+    startX: number;
+    startY: number;
+    active: boolean;
+  } | null>(null);
+  const dragOverRef = useRef<number | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  const onReorderRef = useRef(onReorderScene);
+  onReorderRef.current = onReorderScene;
+
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
+    };
+  }, []);
+
+  const startCardDrag = (fromOrd: number, startX: number, startY: number) => {
+    dragCleanupRef.current?.();
+    dragStateRef.current = { fromOrd, startX, startY, active: false };
+    const onPointerMove = (e: PointerEvent) => {
+      const st = dragStateRef.current;
+      if (!st) return;
+      if (!st.active) {
+        if (Math.hypot(e.clientX - st.startX, e.clientY - st.startY) < 6) return;
+        st.active = true;
+        setDragFrom(st.fromOrd);
+      }
+      const hit = document.elementFromPoint(e.clientX, e.clientY);
+      const cardEl = hit?.closest<HTMLElement>("[data-index-card-ord]");
+      const overOrd = cardEl ? parseInt(cardEl.dataset.indexCardOrd || "", 10) : NaN;
+      const nextOver = Number.isFinite(overOrd) ? overOrd : null;
+      if (dragOverRef.current !== nextOver) {
+        dragOverRef.current = nextOver;
+        setDragOver(nextOver);
+      }
+    };
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", endDrag);
+      window.removeEventListener("pointercancel", endDrag);
+      if (dragCleanupRef.current === cleanup) dragCleanupRef.current = null;
+    };
+    const endDrag = () => {
+      const st = dragStateRef.current;
+      dragStateRef.current = null;
+      const targetOrd = dragOverRef.current;
+      dragOverRef.current = null;
+      setDragFrom(null);
+      setDragOver(null);
+      cleanup();
+      if (st?.active && targetOrd !== null && targetOrd !== st.fromOrd) {
+        onReorderRef.current(st.fromOrd, targetOrd);
+      }
+    };
+    dragCleanupRef.current = cleanup;
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", endDrag);
+    window.addEventListener("pointercancel", endDrag);
+  };
 
   const cards = useMemo(() => {
     return layout.scenes.map((scene, ord) => {
@@ -77,24 +138,18 @@ export const IndexCardsView: React.FC<IndexCardsViewProps> = ({
         {cards.map((card) => (
           <div
             key={card.scene.paragraph_id}
-            draggable
-            onDragStart={() => setDragFrom(card.ord)}
-            onDragOver={(e) => {
-              e.preventDefault();
-              setDragOver(card.ord);
-            }}
-            onDragLeave={() => setDragOver(null)}
-            onDrop={(e) => {
-              e.preventDefault();
-              if (dragFrom !== null && dragFrom !== card.ord) {
-                onReorderScene(dragFrom, card.ord);
-              }
-              setDragFrom(null);
-              setDragOver(null);
+            data-index-card-ord={card.ord}
+            onPointerDown={(e) => {
+              if (e.button !== 0) return;
+              startCardDrag(card.ord, e.clientX, e.clientY);
             }}
             onDoubleClick={() => onOpenSceneInScript(card.scene)}
-            className={`index-card ${dragOver === card.ord ? "drag-over" : ""}`}
-            style={{ borderTopColor: card.accent }}
+            className={`index-card ${dragOver === card.ord && dragFrom !== card.ord ? "drag-over" : ""}`}
+            style={{
+              borderTopColor: card.accent,
+              opacity: dragFrom === card.ord ? 0.55 : 1,
+              userSelect: "none",
+            }}
           >
             <div className="index-card-top">
               <span className="scene-num">SCENE #{card.scene.number}</span>

@@ -57,6 +57,7 @@ interface PageLinesLayerProps {
   multiSelectOnThisPage: [number, number] | null;
   crossSelectionOnThisPage: NormalizedCrossSel | null;
   searchFocusOnThisPage: number | null;
+  tableReadBlockOnThisPage: number | null;
   queryLower: string;
   tagsByBlock: Map<number, BlockTagMark[]>;
   notePins: PageNotePin[];
@@ -173,6 +174,7 @@ export const PageLinesLayer: React.FC<PageLinesLayerProps> = React.memo(
     multiSelectOnThisPage,
     crossSelectionOnThisPage,
     searchFocusOnThisPage,
+    tableReadBlockOnThisPage,
     queryLower,
     tagsByBlock,
     notePins,
@@ -323,6 +325,10 @@ export const PageLinesLayer: React.FC<PageLinesLayerProps> = React.memo(
             !isSynthetic &&
             searchFocusOnThisPage !== null &&
             searchFocusOnThisPage === line.block_index;
+          const isTableReadActive =
+            !isSynthetic &&
+            tableReadBlockOnThisPage !== null &&
+            tableReadBlockOnThisPage === line.block_index;
 
           const textAlign: React.CSSProperties["textAlign"] =
             line.alignment === "Right"
@@ -407,6 +413,8 @@ export const PageLinesLayer: React.FC<PageLinesLayerProps> = React.memo(
                 className={`script-line ${isSelected ? "selected-para" : ""} ${
                   isMultiSelected ? "multi-selected-para" : ""
                 } ${isSearchFocus ? "search-active-para" : ""} ${
+                  isTableReadActive ? "table-read-active-para" : ""
+                } ${
                   isSynthetic ? "synthetic" : ""
                 }`}
                 data-block-index={!isSynthetic ? line.block_index : undefined}

@@ -1,5 +1,6 @@
 ﻿import React, { useEffect, useMemo, useState } from "react";
 import {
+  BatchCastSidesRequest,
   BatchPdfExportRequest,
   CalibrationReport,
   DocumentModel,
@@ -288,6 +289,102 @@ export const CalibrationModal: React.FC<{
 };
 
 
+const CAST_SIDES_COPY: Record<
+  UiLanguage,
+  {
+    tab: string;
+    heading: (sel: number, total: number) => string;
+    all: string;
+    none: string;
+    noChars: string;
+    highlight: string;
+    watermarkToggle: string;
+    appendDate: (d: string) => string;
+    hint: string;
+    exporting: string;
+    exportBtn: (n: number) => string;
+  }
+> = {
+  en: {
+    tab: "Batch Cast Sides",
+    heading: (sel, total) => `Cast members to export (${sel}/${total})`,
+    all: "All",
+    none: "None",
+    noChars: "No speaking characters detected in this script.",
+    highlight: "Automatically highlight each actor's own dialogue in yellow",
+    watermarkToggle: "Apply per-actor watermark",
+    appendDate: (d) => `Append today's date (${d})`,
+    hint: "Each actor receives only the pages where they speak (optionally intersected with the scene filter below), preserving original page numbers.",
+    exporting: "Exporting Sides...",
+    exportBtn: (n) => `Choose Folder & Export ${n} Sides...`,
+  },
+  it: {
+    tab: "Sides per Cast (Batch)",
+    heading: (sel, total) => `Attori da esportare (${sel}/${total})`,
+    all: "Tutti",
+    none: "Nessuno",
+    noChars: "Nessun personaggio parlante rilevato nel copione.",
+    highlight: "Evidenzia automaticamente in giallo le battute di ogni attore nel proprio PDF",
+    watermarkToggle: "Applica filigrana personalizzata per attore",
+    appendDate: (d) => `Includi data odierna nella filigrana (${d})`,
+    hint: "Ogni attore riceve solo le pagine in cui parla (filtrabili anche per scene del piano di lavorazione qui sotto), mantenendo i numeri pagina originali.",
+    exporting: "Esportazione Sides...",
+    exportBtn: (n) => `Scegli Cartella ed Esporta ${n} Sides...`,
+  },
+  es: {
+    tab: "Sides por Reparto (Lote)",
+    heading: (sel, total) => `Actores a exportar (${sel}/${total})`,
+    all: "Todos",
+    none: "Ninguno",
+    noChars: "No se detectaron personajes con diálogo en este guion.",
+    highlight: "Resaltar automáticamente en amarillo los diálogos de cada actor",
+    watermarkToggle: "Aplicar marca de agua por actor",
+    appendDate: (d) => `Añadir fecha de hoy (${d})`,
+    hint: "Cada actor recibe solo las páginas en las que habla (combinables con el filtro de escenas), manteniendo la numeración original.",
+    exporting: "Exportando Sides...",
+    exportBtn: (n) => `Elegir Carpeta y Exportar ${n} Sides...`,
+  },
+  fr: {
+    tab: "Sides par Cast (Lot)",
+    heading: (sel, total) => `Acteurs à exporter (${sel}/${total})`,
+    all: "Tous",
+    none: "Aucun",
+    noChars: "Aucun personnage parlant détecté dans ce scénario.",
+    highlight: "Surligner automatiquement en jaune les répliques de chaque acteur",
+    watermarkToggle: "Appliquer un filigrane par acteur",
+    appendDate: (d) => `Ajouter la date du jour (${d})`,
+    hint: "Chaque acteur reçoit uniquement les pages où il parle (combinables avec le filtre de scènes), en conservant la pagination d'origine.",
+    exporting: "Export des Sides...",
+    exportBtn: (n) => `Choisir le dossier et exporter ${n} Sides...`,
+  },
+  de: {
+    tab: "Cast-Sides (Stapel)",
+    heading: (sel, total) => `Darsteller für Export (${sel}/${total})`,
+    all: "Alle",
+    none: "Keine",
+    noChars: "Keine sprechenden Figuren in diesem Drehbuch erkannt.",
+    highlight: "Dialoge jedes Darstellers automatisch gelb markieren",
+    watermarkToggle: "Wasserzeichen pro Darsteller anwenden",
+    appendDate: (d) => `Heutiges Datum anhängen (${d})`,
+    hint: "Jeder Darsteller erhält nur die Seiten mit eigenen Dialogen (optional mit Szenenfilter), unter Beibehaltung der Original-Seitenzahlen.",
+    exporting: "Sides werden exportiert...",
+    exportBtn: (n) => `Ordner wählen & ${n} Sides exportieren...`,
+  },
+  pt: {
+    tab: "Sides por Elenco (Lote)",
+    heading: (sel, total) => `Atores para exportar (${sel}/${total})`,
+    all: "Todos",
+    none: "Nenhum",
+    noChars: "Nenhum personagem com falas detectado neste roteiro.",
+    highlight: "Destacar automaticamente em amarelo as falas de cada ator",
+    watermarkToggle: "Aplicar marca d'água por ator",
+    appendDate: (d) => `Incluir data de hoje (${d})`,
+    hint: "Cada ator recebe apenas as páginas em que fala (opcionalmente com filtro de cenas), preservando a numeração original.",
+    exporting: "Exportando Sides...",
+    exportBtn: (n) => `Escolher Pasta e Exportar ${n} Sides...`,
+  },
+};
+
 export const PdfExportModal: React.FC<{
   language: UiLanguage;
   defaultWatermark: string;
@@ -299,8 +396,9 @@ export const PdfExportModal: React.FC<{
   revisionPageCounts: Record<number, number>;
   defaultColorRevisionText: boolean;
   characters: string[];
-  onExport: (opts: PdfExportOptions) => boolean | Promise<boolean>;
-  onBatchExport: (req: BatchPdfExportRequest) => boolean | Promise<boolean>;
+  onExport: (opts: PdfExportOptions) => boolean | string | Promise<boolean | string>;
+  onBatchExport: (req: BatchPdfExportRequest) => boolean | string | Promise<boolean | string>;
+  onBatchCastSidesExport?: (req: BatchCastSidesRequest) => boolean | string | Promise<boolean | string>;
   onClose: () => void;
 }> = ({
   language,
@@ -315,10 +413,29 @@ export const PdfExportModal: React.FC<{
   characters,
   onExport,
   onBatchExport,
+  onBatchCastSidesExport,
   onClose,
 }) => {
   const isIt = language === "it";
-  const [exportMode, setExportMode] = useState<"single" | "batch">("single");
+  const sidesCopy = CAST_SIDES_COPY[language] ?? CAST_SIDES_COPY.en;
+  const [exportMode, setExportMode] = useState<"single" | "batch" | "castSides">("single");
+  const [selectedCastSides, setSelectedCastSides] = useState<string[]>(() => characters);
+  const [isExporting, setIsExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [castSidesWmEnabled, setCastSidesWmEnabled] = useState(true);
+
+  useEffect(() => {
+    setSelectedCastSides((prev) => {
+      const validSet = new Set(characters);
+      const kept = prev.filter((ch) => validSet.has(ch));
+      if (kept.length === 0 && prev.length === 0) return [];
+      return kept.length > 0 ? kept : characters;
+    });
+  }, [characters]);
+  const [castSidesWmTemplate, setCastSidesWmTemplate] = useState(
+    isIt ? "SIDES — {NAME}" : "SIDES — {NAME}"
+  );
+  const [castSidesHighlightActor, setCastSidesHighlightActor] = useState(true);
   const [watermark, setWatermark] = useState(defaultWatermark);
   const [batchTemplate, setBatchTemplate] = useState(
     defaultBatchWatermarkTemplate.trim()
@@ -403,10 +520,17 @@ export const PdfExportModal: React.FC<{
               style={{ flex: 1, justifyContent: "center" }}
               onClick={() => setExportMode("batch")}
             >
-              {isIt
-                ? "Batch Anti-Leak (Cast / Produzione)"
-                : "Batch Anti-Leak (Cast / Crew)"}
+              {isIt ? "Batch Anti-Leak" : "Batch Anti-Leak"}
             </button>
+            {onBatchCastSidesExport && (
+              <button
+                className={`btn ${exportMode === "castSides" ? "active" : ""}`}
+                style={{ flex: 1, justifyContent: "center" }}
+                onClick={() => setExportMode("castSides")}
+              >
+                {sidesCopy.tab}
+              </button>
+            )}
           </div>
 
           {exportMode === "single" ? (
@@ -418,6 +542,141 @@ export const PdfExportModal: React.FC<{
                 placeholder="CONFIDENTIAL — CAST COPY"
                 autoFocus
               />
+            </div>
+          ) : exportMode === "castSides" ? (
+            <div
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: 8,
+                padding: "10px 12px",
+                borderRadius: 6,
+                border: "1px solid var(--border)",
+                background: "var(--bg-elevated)",
+              }}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                }}
+              >
+                <span style={{ fontSize: 12, fontWeight: 600 }}>
+                  {sidesCopy.heading(selectedCastSides.length, characters.length)}
+                </span>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ padding: "2px 8px", fontSize: 11 }}
+                    onClick={() => setSelectedCastSides(characters)}
+                  >
+                    {sidesCopy.all}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ padding: "2px 8px", fontSize: 11 }}
+                    onClick={() => setSelectedCastSides([])}
+                  >
+                    {sidesCopy.none}
+                  </button>
+                </div>
+              </div>
+              {characters.length === 0 ? (
+                <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                  {sidesCopy.noChars}
+                </div>
+              ) : (
+                <div
+                  style={{
+                    display: "flex",
+                    flexWrap: "wrap",
+                    gap: 6,
+                    maxHeight: 130,
+                    overflowY: "auto",
+                    padding: "6px 8px",
+                    borderRadius: 5,
+                    border: "1px solid var(--border)",
+                    background: "var(--bg-surface)",
+                  }}
+                >
+                  {characters.map((ch) => {
+                    const checked = selectedCastSides.includes(ch);
+                    return (
+                      <label
+                        key={ch}
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 5,
+                          padding: "3px 8px",
+                          borderRadius: 99,
+                          fontSize: 11.5,
+                          cursor: "pointer",
+                          border: checked
+                            ? "1px solid var(--accent)"
+                            : "1px solid var(--border)",
+                          background: checked ? "var(--accent-dim)" : "var(--bg-elevated)",
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setSelectedCastSides((prev) =>
+                              prev.includes(ch)
+                                ? prev.filter((x) => x !== ch)
+                                : [...prev, ch]
+                            )
+                          }
+                        />
+                        <span>{ch}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={castSidesHighlightActor}
+                  onChange={(e) => setCastSidesHighlightActor(e.target.checked)}
+                />
+                <span>{sidesCopy.highlight}</span>
+              </label>
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={castSidesWmEnabled}
+                  onChange={(e) => setCastSidesWmEnabled(e.target.checked)}
+                />
+                <span>{sidesCopy.watermarkToggle}</span>
+              </label>
+              {castSidesWmEnabled && (
+                <>
+                  <div className="field" style={{ marginBottom: 0 }}>
+                    <input
+                      value={castSidesWmTemplate}
+                      onChange={(e) => setCastSidesWmTemplate(e.target.value)}
+                      placeholder="SIDES — {NAME}"
+                    />
+                  </div>
+                  <label className="checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={batchIncludeDate}
+                      onChange={(e) => setBatchIncludeDate(e.target.checked)}
+                    />
+                    <span>{sidesCopy.appendDate(todayIso)}</span>
+                  </label>
+                </>
+              )}
+              <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                {sidesCopy.hint}
+              </div>
             </div>
           ) : (
             <div
@@ -546,7 +805,7 @@ export const PdfExportModal: React.FC<{
           )}
 
           <div className="field-grid">
-            <div className="field">
+            <div className="field" style={exportMode === "castSides" ? { gridColumn: "1 / -1" } : undefined}>
               <label>
                 {isIt
                   ? "Sides — Filtra Scene (es. 1, 4, 12-15, 42A)"
@@ -558,36 +817,40 @@ export const PdfExportModal: React.FC<{
                 placeholder="1, 4, 12-15"
               />
             </div>
-            <div className="field">
-              <label>
-                {isIt
-                  ? "Sides — Filtra Personaggio (opzionale)"
-                  : "Production Sides — Character Filter (optional)"}
-              </label>
-              <select
-                value={sidesCharacter}
-                onChange={(e) => setSidesCharacter(e.target.value)}
-              >
-                <option value="">
-                  {isIt ? "(Tutti i personaggi)" : "(All characters)"}
-                </option>
-                {characters.map((ch) => (
-                  <option key={ch} value={ch}>
-                    {ch}
+            {exportMode !== "castSides" && (
+              <div className="field">
+                <label>
+                  {isIt
+                    ? "Sides — Filtra Personaggio (opzionale)"
+                    : "Production Sides — Character Filter (optional)"}
+                </label>
+                <select
+                  value={sidesCharacter}
+                  onChange={(e) => setSidesCharacter(e.target.value)}
+                >
+                  <option value="">
+                    {isIt ? "(Tutti i personaggi)" : "(All characters)"}
                   </option>
-                ))}
-              </select>
-            </div>
+                  {characters.map((ch) => (
+                    <option key={ch} value={ch}>
+                      {ch}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
-          <label className="checkbox-row">
-            <input
-              type="checkbox"
-              checked={includeTitle}
-              disabled={revisedOnly || revisionSetId !== null || !!sidesScenes.trim() || !!sidesCharacter}
-              onChange={(e) => setIncludeTitle(e.target.checked)}
-            />
-            <span>{t(language, "includeTitleLabel")}</span>
-          </label>
+          {exportMode !== "castSides" && (
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={includeTitle}
+                disabled={revisedOnly || revisionSetId !== null || !!sidesScenes.trim() || !!sidesCharacter}
+                onChange={(e) => setIncludeTitle(e.target.checked)}
+              />
+              <span>{t(language, "includeTitleLabel")}</span>
+            </label>
+          )}
           <label className="checkbox-row">
             <input
               type="checkbox"
@@ -656,36 +919,102 @@ export const PdfExportModal: React.FC<{
                 : "Embed TrueType Courier Unicode Font (portable PDF — Greek, Cyrillic, Polish)"}
             </span>
           </label>
+          {exportError && (
+            <div
+              style={{
+                padding: "8px 12px",
+                borderRadius: 6,
+                background: "var(--danger-bg)",
+                border: "1px solid var(--danger)",
+                color: "var(--danger-text)",
+                fontSize: 12,
+                wordBreak: "break-word",
+              }}
+            >
+              {exportError}
+            </div>
+          )}
         </div>
         <div className="modal-footer">
-          <button className="btn" onClick={onClose}>
+          <button className="btn" disabled={isExporting} onClick={onClose}>
             {t(language, "cancel")}
           </button>
           {exportMode === "single" ? (
             <button
               className="btn primary"
+              disabled={isExporting}
               onClick={async () => {
-                const ok = await onExport(buildBaseOptions(watermark.trim() || null));
-                if (ok) onClose();
+                setExportError(null);
+                setIsExporting(true);
+                try {
+                  const res = await onExport(buildBaseOptions(watermark.trim() || null));
+                  if (res === true) onClose();
+                  else if (typeof res === "string") setExportError(res);
+                } finally {
+                  setIsExporting(false);
+                }
               }}
             >
-              {t(language, "exportNow")}
+              {isExporting ? (isIt ? "Esportazione..." : "Exporting...") : t(language, "exportNow")}
+            </button>
+          ) : exportMode === "castSides" && onBatchCastSidesExport ? (
+            <button
+              className="btn primary"
+              disabled={isExporting || selectedCastSides.length === 0}
+              onClick={async () => {
+                setExportError(null);
+                setIsExporting(true);
+                try {
+                  const res = await onBatchCastSidesExport({
+                    characters: selectedCastSides,
+                    watermarkTemplate: castSidesWmEnabled
+                      ? castSidesWmTemplate.trim() || "SIDES — {NAME}"
+                      : null,
+                    dateStamp: castSidesWmEnabled && batchIncludeDate ? todayIso : null,
+                    highlightActorDialogue: castSidesHighlightActor,
+                    options: {
+                      ...buildBaseOptions(null),
+                      sides_character: null,
+                      include_title_page: false,
+                    },
+                  });
+                  if (res === true) onClose();
+                  else if (typeof res === "string") setExportError(res);
+                } finally {
+                  setIsExporting(false);
+                }
+              }}
+            >
+              {isExporting
+                ? sidesCopy.exporting
+                : sidesCopy.exportBtn(selectedCastSides.length)}
             </button>
           ) : (
             <button
               className="btn primary"
-              disabled={parsedRecipients.length === 0}
+              disabled={isExporting || parsedRecipients.length === 0}
               onClick={async () => {
-                const ok = await onBatchExport({
-                  recipients: parsedRecipients,
-                  watermarkTemplate: batchTemplate.trim(),
-                  dateStamp: batchIncludeDate ? todayIso : null,
-                  options: buildBaseOptions(null),
-                });
-                if (ok) onClose();
+                setExportError(null);
+                setIsExporting(true);
+                try {
+                  const res = await onBatchExport({
+                    recipients: parsedRecipients,
+                    watermarkTemplate: batchTemplate.trim(),
+                    dateStamp: batchIncludeDate ? todayIso : null,
+                    options: buildBaseOptions(null),
+                  });
+                  if (res === true) onClose();
+                  else if (typeof res === "string") setExportError(res);
+                } finally {
+                  setIsExporting(false);
+                }
               }}
             >
-              {isIt
+              {isExporting
+                ? isIt
+                  ? "Esportazione Batch..."
+                  : "Exporting Batch..."
+                : isIt
                 ? `Scegli Cartella ed Esporta ${parsedRecipients.length} PDF...`
                 : `Choose Folder & Export ${parsedRecipients.length} PDFs...`}
             </button>

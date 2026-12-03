@@ -2221,6 +2221,206 @@ ET\n",
         assert!(parsed.len() >= 6);
     }
 
+    #[test]
+    fn v030_audit_regressions_sides_unicode_abbreviations_and_pagination() {
+        // 1. Abbreviation boundary check: words ending in "st." / "ms." (fast., arms., dreams.) MUST split cleanly,
+        // while true abbreviations ("Mr.", "St.") stay unsplit.
+        let base_doc = Document::new_us_letter_screenplay();
+        let default_style = TextStyle::default();
+        let runs = vec![TextRun::plain(
+            "He runs fast. She opens her arms. Mr. Jones waits on St. James Street all night long until dawn arrives.",
+        )];
+        let split = crate::metrics::split_runs_at_sentence(
+            &runs,
+            &default_style,
+            2.5,
+            6.0,
+            0.0,
+            &base_doc.page_layout,
+            12.0,
+            None,
+            1,
+            1,
+            1,
+            false,
+        );
+        assert!(
+            split.is_some(),
+            "fast. / arms. should allow a clean sentence split within 1 available line"
+        );
+        let (left_lines, _rem_runs, _right_lines) = split.unwrap();
+        let left_text: String = left_lines
+            .iter()
+            .map(|l| l.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            left_text.trim_end().ends_with("arms.") || left_text.trim_end().ends_with("fast."),
+            "unexpected split point: {:?}",
+            left_text
+        );
+
+        let abbr_only = vec![TextRun::plain(
+            "Meet Mr. Smith at St. Paul station before the midnight train departs",
+        )];
+        let split_abbr = crate::metrics::split_runs_at_sentence(
+            &abbr_only,
+            &default_style,
+            2.5,
+            6.0,
+            0.0,
+            &base_doc.page_layout,
+            12.0,
+            None,
+            1,
+            1,
+            1,
+            false,
+        );
+        assert!(
+            split_abbr.is_none(),
+            "true abbreviations 'Mr.' / 'St.' must not be treated as sentence ends"
+        );
+
+        // 2. Unicode speakers, filename collision avoidance, sides_scenes ∩ sides_character, & revised_pages_only in batch sides
+        let mut doc = Document::new_us_letter_screenplay();
+        doc.blocks.clear();
+        let mut sc1 = Paragraph::new(ElementType::SceneHeading, "INT. CAFÉ — DAY");
+        sc1.scene_properties.get_or_insert_with(Default::default).number = Some("1".into());
+        doc.blocks.push(ContentBlock::Paragraph(sc1));
+        doc.blocks.push(ContentBlock::Paragraph(Paragraph::new(
+            ElementType::Character,
+            "José (V.O.)",
+        )));
+        let mut d1 = Paragraph::new(ElementType::Dialogue, "Bonjour, mon ami.");
+        d1.revision_id = Some(1);
+        doc.blocks.push(ContentBlock::Paragraph(d1));
+
+        let mut sc2 = Paragraph::new(ElementType::SceneHeading, "EXT. STREET – NIGHT");
+        sc2.starts_new_page = true;
+        sc2.scene_properties.get_or_insert_with(Default::default).number = Some("2A".into());
+        doc.blocks.push(ContentBlock::Paragraph(sc2));
+        doc.blocks.push(ContentBlock::Paragraph(Paragraph::new(
+            ElementType::Character,
+            "John/Doe",
+        )));
+        doc.blocks.push(ContentBlock::Paragraph(Paragraph::new(
+            ElementType::Dialogue,
+            "Slash speaker.",
+        )));
+        doc.blocks.push(ContentBlock::Paragraph(Paragraph::new(
+            ElementType::Character,
+            "John Doe",
+        )));
+        doc.blocks.push(ContentBlock::Paragraph(Paragraph::new(
+            ElementType::Dialogue,
+            "Space speaker.",
+        )));
+
+        // Auto-scene numbering after "2A" must continue at "3" (not skip to "4")
+        let mut sc3 = Paragraph::new(ElementType::SceneHeading, "INT. HARBOR - DAWN");
+        sc3.starts_new_page = true;
+        doc.blocks.push(ContentBlock::Paragraph(sc3));
+        doc.blocks.push(ContentBlock::Paragraph(Paragraph::new(
+            ElementType::Character,
+            "José",
+        )));
+        doc.blocks.push(ContentBlock::Paragraph(Paragraph::new(
+            ElementType::Dialogue,
+            "Back again on page 3.",
+        )));
+
+        doc.page_layout.show_scene_numbers = true;
+        let layout = paginate(&doc);
+        assert_eq!(layout.scenes.len(), 3);
+        assert_eq!(layout.scenes[0].number, "1");
+        assert_eq!(layout.scenes[1].number, "2A");
+        assert_eq!(layout.scenes[2].number, "3");
+
+        // Unicode speaker list must contain JOSÉ (not ASCII-mangled JOSé)
+        let speakers = crate::pdf::speaking_characters_in_layout(&layout);
+        assert!(
+            speakers.iter().any(|s| s == "JOSÉ"),
+            "expected Unicode-uppercased JOSÉ in {:?}",
+            speakers
+        );
+
+        // Batch cast sides: collision-free filenames for "JOHN/DOE" vs "JOHN DOE"
+        let opts = PdfExportOptions {
+            embed_unicode_font: false,
+            ..Default::default()
+        };
+        let mut emitted_names = Vec::new();
+        let summaries = crate::pdf::export_batch_cast_sides_with(
+            &doc,
+            &layout,
+            &["JOHN/DOE".to_string(), "JOHN DOE".to_string()],
+            None,
+            None,
+            true,
+            &opts,
+            |filename, bytes| {
+                assert!(!bytes.is_empty());
+                emitted_names.push(filename);
+                Ok::<(), String>(())
+            },
+        )
+        .expect("batch cast sides collision check");
+        assert_eq!(summaries.len(), 2);
+        assert_ne!(
+            emitted_names[0], emitted_names[1],
+            "sanitized cast side filenames must never collide"
+        );
+
+        // Batch cast sides with revised_pages_only=true must ONLY export JOSÉ (page 1), skipping unrevised page 2 speakers
+        let mut rev_opts = opts.clone();
+        rev_opts.revised_pages_only = true;
+        let rev_summaries = crate::pdf::export_batch_cast_sides_with(
+            &doc,
+            &layout,
+            &["JOSÉ".to_string(), "JOHN DOE".to_string()],
+            None,
+            None,
+            false,
+            &rev_opts,
+            |_, _| Ok::<(), String>(()),
+        )
+        .expect("revised cast sides");
+        assert_eq!(rev_summaries.len(), 1);
+        assert_eq!(rev_summaries[0].character, "JOSÉ");
+        assert_eq!(rev_summaries[0].page_labels, vec!["1".to_string()]);
+
+        // 3. Locked pages still honor manual starts_new_page when locked_page_break is None
+        let mut locked_doc = doc.clone();
+        locked_doc.locked_pages.pages_locked = true;
+        let locked_layout = paginate(&locked_doc);
+        assert!(
+            locked_layout.total_pages >= 3,
+            "manual starts_new_page must still start a new page when pages_locked=true"
+        );
+
+        // 4. delete_text_range clamps out-of-bounds indices safely without panicking
+        let mut clamp_doc = doc.clone();
+        let remaining_idx = crate::ops::delete_text_range(&mut clamp_doc, 999, 50, 0, 0);
+        assert!(remaining_idx < clamp_doc.blocks.len());
+
+        // 5. Oversized >1-page paragraph breaks across pages instead of overflowing page height
+        let mut huge_doc = Document::new_us_letter_screenplay();
+        huge_doc.blocks.clear();
+        let huge_text = "This is an extraordinarily long single action paragraph without breaks. "
+            .repeat(85);
+        huge_doc.blocks.push(ContentBlock::Paragraph(Paragraph::new(
+            ElementType::Action,
+            huge_text,
+        )));
+        let huge_layout = paginate(&huge_doc);
+        assert!(
+            huge_layout.total_pages >= 2,
+            "oversized >1-page paragraph must paginate onto >= 2 pages, got {}",
+            huge_layout.total_pages
+        );
+    }
+
     fn decompress_all_pdf_streams_for_test(pdf_bytes: &[u8]) -> String {
         use flate2::read::ZlibDecoder;
         use std::io::Read;

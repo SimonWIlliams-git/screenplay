@@ -1,12 +1,14 @@
 import React from "react";
 import { AlignCenter, Lock, ZoomIn, ZoomOut } from "lucide-react";
-import { DocumentModel, LayoutDocument, UiLanguage } from "../types";
+import { PaperSizePreset, UiLanguage } from "../types";
 import { PaperTheme } from "./PageEditor";
 import { t } from "../i18n";
 
 interface StatusBarProps {
-  doc: DocumentModel;
-  layout: LayoutDocument;
+  pagesLocked: boolean;
+  paperPreset: PaperSizePreset;
+  totalPages: number;
+  estimatedMinutes: number;
   language: UiLanguage;
   statusMessage: string;
   lastBackupLabel: string;
@@ -23,8 +25,10 @@ interface StatusBarProps {
 }
 
 export const StatusBar: React.FC<StatusBarProps> = React.memo(({
-  doc,
-  layout,
+  pagesLocked,
+  paperPreset,
+  totalPages,
+  estimatedMinutes,
   language,
   statusMessage,
   lastBackupLabel,
@@ -46,7 +50,7 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(({
           {statusMessage}
           {lastBackupLabel ? ` · ${lastBackupLabel}` : ""}
         </span>
-        {doc.locked_pages.pages_locked && (
+        {pagesLocked && (
           <span style={{ color: "var(--accent)", fontWeight: 700 }}>
             <Lock size={10} style={{ verticalAlign: "middle" }} />{" "}
             {language === "it" ? "Pagine Bloccate" : "Pages Locked"}
@@ -55,11 +59,11 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(({
       </div>
       <div className="status-pills">
         <span className="status-pill">
-          <strong>{doc.page_layout.preset === "UsLetter" ? "US Letter" : "A4"}</strong>
+          <strong>{paperPreset === "UsLetter" ? "US Letter" : "A4"}</strong>
         </span>
         <span className="status-pill">
-          <strong>{layout.total_pages}</strong> {t(language, "pagesLabel")} (~
-          {layout.estimated_minutes.toFixed(0)} min)
+          <strong>{totalPages}</strong> {t(language, "pagesLabel")} (~
+          {estimatedMinutes.toFixed(0)} min)
         </span>
         <span className="status-pill">
           <strong>{currentWords}</strong> {t(language, "wordsLabel")}

@@ -566,6 +566,27 @@ export interface BatchPdfExportResult {
   filenames: string[];
 }
 
+export interface BatchCastSidesRequest {
+  characters: string[];
+  watermarkTemplate: string | null;
+  dateStamp: string | null;
+  highlightActorDialogue: boolean;
+  options: PdfExportOptions;
+}
+
+export interface CastSideSummary {
+  character: string;
+  filename: string;
+  page_count: number;
+  page_labels: string[];
+}
+
+export interface BatchCastSidesExportResult {
+  exportedCount: number;
+  outputDir: string;
+  sides: CastSideSummary[];
+}
+
 export interface CustomFormatPreset {
   id: string;
   name: string;
@@ -645,14 +666,6 @@ export function parseElementTypeKey(key: string): ElementType {
 
 export function elementTypeEquals(a: ElementType, b: ElementType): boolean {
   return elementTypeKey(a) === elementTypeKey(b);
-}
-
-export function getElementSetting(
-  doc: DocumentModel,
-  el: ElementType
-): ElementSetting | undefined {
-  const key = elementTypeKey(el);
-  return doc.element_settings.find((s) => elementTypeKey(s.element_type) === key);
 }
 
 export function paragraphPlainText(p: Paragraph): string {

@@ -179,7 +179,7 @@ pub fn import_pdf(pdf_bytes: &[u8]) -> Result<Document, String> {
                     if trimmed.is_empty() {
                         continue;
                     }
-                    let upper = trimmed.to_ascii_uppercase();
+                    let upper = trimmed.to_uppercase();
 
                     // Strip synthetic page-break continuations so re-pagination regenerates them cleanly
                     if upper == "(MORE)" || upper == "(CONTINUA)" {
@@ -444,8 +444,8 @@ fn build_dual_column_paragraphs(lines: Vec<StyledLine>) -> Vec<Paragraph> {
     let mut out: Vec<Paragraph> = Vec::new();
     for (idx, ln) in lines.into_iter().enumerate() {
         let trimmed = ln.text.trim();
-        let upper = trimmed.to_ascii_uppercase();
-        let el = if idx == 0 && trimmed == upper && !trimmed.starts_with('(') {
+        let upper = trimmed.to_uppercase();
+        let el = if idx == 0 && trimmed == upper && trimmed.chars().any(|c| c.is_alphabetic()) && !trimmed.starts_with('(') {
             ElementType::Character
         } else if trimmed.starts_with('(') {
             ElementType::Parenthetical
@@ -520,7 +520,7 @@ fn classify_line(
     if (2.95..4.75).contains(&x_in)
         && trimmed == upper
         && trimmed.chars().any(|c| c.is_alphabetic())
-        && trimmed.len() <= 44
+        && trimmed.chars().count() <= 44
         && !trimmed.starts_with('(')
     {
         return ElementType::Character;

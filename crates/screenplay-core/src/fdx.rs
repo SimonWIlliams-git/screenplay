@@ -1801,7 +1801,7 @@ fn write_paragraph(
             // Color, Font, RevisionID, Size, Style) on styled <Text> runs so inline Bold/Italic/Underline
             // is never ignored or reset when opened in FD13.
             let setting = doc.setting_for_ref(&p.element_type);
-            let mut merged_style = run.style.clone();
+            let mut merged_style = run.style;
             merged_style.all_caps |= setting.style.all_caps;
             let style_str = merged_style.to_fdx_style();
             let font_name = run.font.as_deref().unwrap_or(setting.font.as_str());

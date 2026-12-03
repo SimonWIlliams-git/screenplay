@@ -25,11 +25,18 @@ interface InspectorPanelProps {
   onAddNote: (blockIndex: number, note: ScriptNote) => void;
   onDeleteNote: (blockIndex: number, noteId: string) => void;
   onUpdateParagraphText: (blockIndex: number, newText: string) => void;
+  onUpdateDualDialogue?: (
+    blockIndex: number,
+    side: "left" | "right",
+    paraIdx: number,
+    newText: string
+  ) => void;
   onSetCharacterHighlight: (character: string, colorHex: string | null) => void;
   onUpdateTags: (tags: ScriptTag[]) => void;
   onExportBreakdown: (format: "csv" | "sex") => void;
   showTagHighlights: boolean;
   onToggleTagHighlights: (show: boolean) => void;
+  notesVersion?: number;
 }
 
 const NOTE_COLORS = ["#FFE680", "#A8E6CF", "#FFAAA5", "#A0C4FF", "#E0BBE4"];
@@ -47,11 +54,13 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
   onAddNote,
   onDeleteNote,
   onUpdateParagraphText,
+  onUpdateDualDialogue,
   onSetCharacterHighlight,
   onUpdateTags,
   onExportBreakdown,
   showTagHighlights,
   onToggleTagHighlights,
+  notesVersion = 0,
 }) => {
   const deferredDoc = useDeferredValue(doc);
   const deferredLayout = useDeferredValue(layout);
@@ -93,14 +102,19 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
   };
 
   const sceneForBlock = (bi: number) => {
-    const sc = [...layout.scenes].reverse().find((s) => s.block_index <= bi);
-    return sc ? `#${sc.number} ${sc.heading}` : language === "it" ? "(Apertura)" : "(Opening)";
+    for (let i = layout.scenes.length - 1; i >= 0; i--) {
+      const sc = layout.scenes[i];
+      if (sc.block_index <= bi) {
+        return `#${sc.number} ${sc.heading}`;
+      }
+    }
+    return language === "it" ? "(Apertura)" : "(Opening)";
   };
 
   const activeBlock = doc.blocks[selectedBlockIndex];
   const activeParagraph = activeBlock?.kind === "Paragraph" ? activeBlock.data : null;
 
-  // All ScriptNotes across the entire screenplay (deferred so typing never janks!)
+  // All ScriptNotes across the entire screenplay — keyed on notesVersion so typing never scans 3,000 blocks!
   const allNotes = useMemo(() => {
     const out: { blockIndex: number; snippet: string; note: ScriptNote }[] = [];
     deferredDoc.blocks.forEach((blk, idx) => {
@@ -112,33 +126,31 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
       }
     });
     return out;
-  }, [deferredDoc.blocks]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [notesVersion]);
 
   // Dialogue Tuner & Cast Highlight: computed ONLY when Tuner or Cast tab is active!
   const { characters, tunerItems, speechCounts } = useMemo(() => {
+    type TunerItem = {
+      blockIndex: number;
+      dualSide?: "left" | "right";
+      dualParaIdx?: number;
+      character: string;
+      sceneHeading: string;
+      pageLabel: string;
+      text: string;
+    };
     if (tab !== "tuner" && tab !== "highlight") {
       return {
         characters: [] as string[],
-        tunerItems: [] as {
-          blockIndex: number;
-          character: string;
-          sceneHeading: string;
-          pageLabel: string;
-          text: string;
-        }[],
+        tunerItems: [] as TunerItem[],
         speechCounts: new Map<string, number>(),
       };
     }
 
     const charSet = new Set<string>();
     const counts = new Map<string, number>();
-    const items: {
-      blockIndex: number;
-      character: string;
-      sceneHeading: string;
-      pageLabel: string;
-      text: string;
-    }[] = [];
+    const items: TunerItem[] = [];
 
     // Build block_index -> page label map ONLY for Tuner tab (Highlight tab only needs character names!)
     const blockToPage = new Map<number, string>();
@@ -157,9 +169,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
     deferredDoc.blocks.forEach((blk, idx) => {
       if (blk.kind === "DualDialogue") {
         currentSpeaker = "";
-        for (const side of [blk.data.left, blk.data.right]) {
+        for (const sideKey of ["left", "right"] as const) {
+          const side = blk.data[sideKey];
           let sideSpeaker = "";
-          for (const p of side) {
+          side.forEach((p, paraIdx) => {
             const txt = paragraphPlainText(p);
             if (p.element_type === "Character") {
               const base = txt.split("(")[0].trim().toUpperCase();
@@ -171,13 +184,15 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
               counts.set(sideSpeaker, (counts.get(sideSpeaker) ?? 0) + 1);
               items.push({
                 blockIndex: idx,
+                dualSide: sideKey,
+                dualParaIdx: paraIdx,
                 character: sideSpeaker,
                 sceneHeading: currentScene,
                 pageLabel: blockToPage.get(idx) ?? "1",
                 text: txt,
               });
             }
-          }
+          });
         }
         return;
       }
@@ -629,7 +644,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
 
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             {filteredDialogue.map((item) => (
-              <div key={item.blockIndex} className="tuner-card">
+              <div
+                key={`${item.blockIndex}-${item.dualSide ?? "p"}-${item.dualParaIdx ?? 0}`}
+                className="tuner-card"
+              >
                 <div
                   className="tuner-card-head"
                   onClick={() => onSelectBlock(item.blockIndex)}
@@ -643,9 +661,18 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                   style={{ fontFamily: "var(--script-font)", fontSize: 12 }}
                   rows={Math.max(2, Math.ceil(item.text.length / 36))}
                   value={item.text}
-                  onChange={(e) =>
-                    onUpdateParagraphText(item.blockIndex, e.target.value)
-                  }
+                  onChange={(e) => {
+                    if (item.dualSide !== undefined && item.dualParaIdx !== undefined) {
+                      onUpdateDualDialogue?.(
+                        item.blockIndex,
+                        item.dualSide,
+                        item.dualParaIdx,
+                        e.target.value
+                      );
+                    } else {
+                      onUpdateParagraphText(item.blockIndex, e.target.value);
+                    }
+                  }}
                 />
               </div>
             ))}

@@ -162,7 +162,7 @@ fn map_osf_style_to_element(style_name: &str) -> ElementType {
 }
 
 fn apply_inline_style_attrs(e: &BytesStart<'_>, base: &TextStyle) -> TextStyle {
-    let mut st = base.clone();
+    let mut st = *base;
     if attr_truthy(e, &[b"b", b"bold"]) {
         st.bold = true;
     }
@@ -230,11 +230,12 @@ fn parse_osf_xml(xml: &str) -> Result<Document, String> {
     let mut cur_title_centered = false;
     let mut cur_title_text = String::new();
 
-    // Dual dialogue state: collects consecutive dual-flagged paragraphs
-    let uses_two_column_dual = xml.contains("dual=\"2\"")
-        || xml.contains("dual='2'")
-        || xml.contains("dualdialogue=\"2\"")
-        || xml.contains("dual=\"right\"");
+    // Dual dialogue state: collects consecutive dual-flagged paragraphs (case-insensitive)
+    let xml_lower = xml.to_ascii_lowercase();
+    let uses_two_column_dual = xml_lower.contains("dual=\"2\"")
+        || xml_lower.contains("dual='2'")
+        || xml_lower.contains("dualdialogue=\"2\"")
+        || xml_lower.contains("dual=\"right\"");
     let mut pending_dual_right: Option<Vec<Paragraph>> = None;
 
     let flush_dual = |doc: &mut Document, pending: &mut Option<Vec<Paragraph>>| {
@@ -538,9 +539,15 @@ fn parse_osf_xml(xml: &str) -> Result<Document, String> {
 }
 
 fn apply_osf_settings(e: &BytesStart<'_>, doc: &mut Document) {
+    let apply_a4_dims = |doc: &mut Document| {
+        let a4 = PageLayout::a4_european();
+        doc.page_layout.preset = a4.preset;
+        doc.page_layout.page_width_in = a4.page_width_in;
+        doc.page_layout.page_height_in = a4.page_height_in;
+    };
     if let Some(sz) = attr_val(e, b"size").or_else(|| attr_val(e, b"papersize")) {
         if sz.to_ascii_lowercase().contains("a4") {
-            doc.page_layout = PageLayout::a4_european();
+            apply_a4_dims(doc);
         }
     }
     if let Some(h_str) = attr_val(e, b"page_height").or_else(|| attr_val(e, b"height")) {
@@ -552,7 +559,7 @@ fn apply_osf_settings(e: &BytesStart<'_>, doc: &mut Document) {
                 || (825.0..=860.0).contains(&h)
                 || (290.0..=305.0).contains(&h)
             {
-                doc.page_layout = PageLayout::a4_european();
+                apply_a4_dims(doc);
             }
         }
     }

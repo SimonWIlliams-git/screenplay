@@ -126,7 +126,20 @@ export function useCrossSelection({
       if (!lineEl) {
         const container = scrollContainerRef.current;
         if (!container) return null;
-        const candidates = container.querySelectorAll<HTMLElement>(".script-line[data-block-index]");
+        // Narrow layout reads to the single .page-sheet containing (or closest to) clientY (6-16x fewer DOM rects!)
+        const sheets = container.querySelectorAll<HTMLElement>(".page-sheet");
+        let targetSheet: HTMLElement | null = null;
+        let bestSheetDy = Infinity;
+        sheets.forEach((sheet) => {
+          const sr = sheet.getBoundingClientRect();
+          const dy = clientY < sr.top ? sr.top - clientY : clientY > sr.bottom ? clientY - sr.bottom : 0;
+          if (dy < bestSheetDy) {
+            bestSheetDy = dy;
+            targetSheet = sheet;
+          }
+        });
+        const scope: ParentNode = targetSheet ?? container;
+        const candidates = scope.querySelectorAll<HTMLElement>(".script-line[data-block-index]");
         let bestDist = Infinity;
         candidates.forEach((cand) => {
           const r = cand.getBoundingClientRect();
@@ -163,81 +176,105 @@ export function useCrossSelection({
     [charWidthPx, scrollContainerRef]
   );
 
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  const getCaretPointRef = useRef(getCaretPointFromMouse);
+  getCaretPointRef.current = getCaretPointFromMouse;
+
   useEffect(() => {
-    let rafId = 0;
-    let pendingX = 0;
-    let pendingY = 0;
-
-    const flushDrag = () => {
-      rafId = 0;
-      const anchor = dragAnchorRef.current;
-      if (!anchor) return;
-      const pt = getCaretPointFromMouse(pendingX, pendingY);
-      if (!pt) return;
-      if (pt.blockIndex !== anchor.blockIndex || anchor.isCross) {
-        if (!anchor.isCross) {
-          anchor.isCross = true;
-          inlineRef.current?.blur();
-          window.getSelection()?.removeAllRanges();
-        }
-        setMultiSelectRange(null);
-        setCrossSelection((prev) => {
-          if (
-            prev &&
-            prev.anchorBlock === anchor.blockIndex &&
-            prev.anchorOffset === anchor.offset &&
-            prev.focusBlock === pt.blockIndex &&
-            prev.focusOffset === pt.offset
-          ) {
-            return prev;
-          }
-          return {
-            anchorBlock: anchor.blockIndex,
-            anchorOffset: anchor.offset,
-            focusBlock: pt.blockIndex,
-            focusOffset: pt.offset,
-          };
-        });
-      }
+    return () => {
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
     };
+  }, []);
 
-    const onMouseMove = (e: MouseEvent) => {
-      const anchor = dragAnchorRef.current;
-      if (!anchor) return;
-      if ((e.buttons & 1) === 0) {
+  // Attach window mousemove/mouseup listeners ONLY while a drag selection is active
+  const beginDragAnchor = useCallback(
+    (anchorState: DragAnchorState) => {
+      dragCleanupRef.current?.();
+      dragAnchorRef.current = anchorState;
+
+      let rafId = 0;
+      let pendingX = 0;
+      let pendingY = 0;
+
+      const flushDrag = () => {
+        rafId = 0;
+        const anchor = dragAnchorRef.current;
+        if (!anchor) return;
+        const pt = getCaretPointRef.current(pendingX, pendingY);
+        if (!pt) return;
+        if (pt.blockIndex !== anchor.blockIndex || anchor.isCross) {
+          if (!anchor.isCross) {
+            anchor.isCross = true;
+            inlineRef.current?.blur();
+            window.getSelection()?.removeAllRanges();
+          }
+          setMultiSelectRange(null);
+          setCrossSelection((prev) => {
+            if (
+              prev &&
+              prev.anchorBlock === anchor.blockIndex &&
+              prev.anchorOffset === anchor.offset &&
+              prev.focusBlock === pt.blockIndex &&
+              prev.focusOffset === pt.offset
+            ) {
+              return prev;
+            }
+            return {
+              anchorBlock: anchor.blockIndex,
+              anchorOffset: anchor.offset,
+              focusBlock: pt.blockIndex,
+              focusOffset: pt.offset,
+            };
+          });
+        }
+      };
+
+      const cleanup = () => {
         dragAnchorRef.current = null;
         if (rafId) {
           cancelAnimationFrame(rafId);
           rafId = 0;
         }
-        return;
-      }
-      const moved = Math.hypot(e.clientX - anchor.startX, e.clientY - anchor.startY);
-      if (moved < 4 && !anchor.isCross) return;
-      if (anchor.isCross) {
-        e.preventDefault();
-      }
-      pendingX = e.clientX;
-      pendingY = e.clientY;
-      if (!rafId) {
-        rafId = requestAnimationFrame(flushDrag);
-      }
-    };
-    const onMouseUp = () => {
-      dragAnchorRef.current = null;
-      if (rafId) {
-        cancelAnimationFrame(rafId);
-        rafId = 0;
-      }
-    };
-    window.addEventListener("mousemove", onMouseMove);
-    window.addEventListener("mouseup", onMouseUp);
-    return () => {
-      if (rafId) cancelAnimationFrame(rafId);
-      window.removeEventListener("mousemove", onMouseMove);
-      window.removeEventListener("mouseup", onMouseUp);
-    };
-  }, [getCaretPointFromMouse, inlineRef, setMultiSelectRange]);
+        window.removeEventListener("mousemove", onMouseMove);
+        window.removeEventListener("mouseup", onMouseUp);
+        if (dragCleanupRef.current === cleanup) {
+          dragCleanupRef.current = null;
+        }
+      };
+
+      const onMouseMove = (e: MouseEvent) => {
+        const anchor = dragAnchorRef.current;
+        if (!anchor) {
+          cleanup();
+          return;
+        }
+        if ((e.buttons & 1) === 0) {
+          cleanup();
+          return;
+        }
+        const moved = Math.hypot(e.clientX - anchor.startX, e.clientY - anchor.startY);
+        if (moved < 4 && !anchor.isCross) return;
+        if (anchor.isCross) {
+          e.preventDefault();
+        }
+        pendingX = e.clientX;
+        pendingY = e.clientY;
+        if (!rafId) {
+          rafId = requestAnimationFrame(flushDrag);
+        }
+      };
+
+      const onMouseUp = () => {
+        cleanup();
+      };
+
+      dragCleanupRef.current = cleanup;
+      window.addEventListener("mousemove", onMouseMove);
+      window.addEventListener("mouseup", onMouseUp);
+    },
+    [inlineRef, setMultiSelectRange]
+  );
 
   const scrollBlockLineIntoView = useCallback(
     (blockIdx: number) => {
@@ -458,6 +495,7 @@ export function useCrossSelection({
     crossSelection,
     setCrossSelection,
     dragAnchorRef,
+    beginDragAnchor,
     preferredColRef,
     getFlatVisualLines,
     getCaretPointFromMouse,

@@ -1,6 +1,6 @@
 use crate::metrics::PT_PER_INCH;
 use crate::model::{Alignment, Document, ElementType, TextStyle};
-use crate::paginator::{paginate, LayoutDocument, LayoutPage, LineKind};
+use crate::paginator::{paginate, LayoutDocument, LayoutPage, LineKind, PositionedLine};
 use crate::pdf_ttf::{needs_unicode_font, EmbeddedCourierFamily};
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
@@ -64,18 +64,32 @@ enum PdfTextEncoder {
 
 impl PdfTextEncoder {
     fn encode(&mut self, face_idx: usize, text: &str) -> String {
+        let mut out = String::with_capacity(text.len() + 8);
+        self.encode_into(face_idx, text, &mut out);
+        out
+    }
+
+    fn encode_into(&mut self, face_idx: usize, text: &str, out: &mut String) {
         match self {
-            Self::WinAnsi => format!("({})", escape_pdf_winansi(text)),
-            Self::TrueType(fam) => fam.encode_hex(face_idx, text),
+            Self::WinAnsi => {
+                out.push('(');
+                escape_pdf_winansi_into(text, out);
+                out.push(')');
+            }
+            Self::TrueType(fam) => fam.encode_hex_into(face_idx, text, out),
         }
     }
 }
 
 fn layout_needs_unicode(doc: &Document, layout: &LayoutDocument, watermark: Option<&str>) -> bool {
-    if watermark.map(needs_unicode_font).unwrap_or(false) {
+    if watermark
+        .map(|w| needs_unicode_font(w) || needs_unicode_font(&w.to_uppercase()))
+        .unwrap_or(false)
+    {
         return true;
     }
     if needs_unicode_font(&doc.title_page.title)
+        || needs_unicode_font(&doc.title_page.title.to_uppercase())
         || needs_unicode_font(&doc.title_page.author)
         || needs_unicode_font(&doc.title_page.credit)
         || needs_unicode_font(&doc.title_page.source)
@@ -90,8 +104,36 @@ fn layout_needs_unicode(doc: &Document, layout: &LayoutDocument, watermark: Opti
             || needs_unicode_font(&p.header_center)
             || needs_unicode_font(&p.header_right)
             || needs_unicode_font(&p.footer_text)
-            || p.lines.iter().any(|l| needs_unicode_font(&l.text))
+            || p.lines.iter().any(|l| {
+                needs_unicode_font(&l.text)
+                    || l.scene_number
+                        .as_deref()
+                        .map(needs_unicode_font)
+                        .unwrap_or(false)
+                    || l.revision_mark
+                        .as_deref()
+                        .map(needs_unicode_font)
+                        .unwrap_or(false)
+            })
     })
+}
+
+fn allocate_unique_pdf_filename(
+    base_stem: &str,
+    used_filenames: &mut std::collections::HashSet<String>,
+) -> String {
+    let first = format!("{base_stem}.pdf");
+    if used_filenames.insert(first.to_lowercase()) {
+        return first;
+    }
+    let mut n = 2usize;
+    loop {
+        let candidate = format!("{base_stem} ({n}).pdf");
+        if used_filenames.insert(candidate.to_lowercase()) {
+            return candidate;
+        }
+        n += 1;
+    }
 }
 
 /// Render a `Document` directly into a deterministic, cinema-standard PDF 1.4 byte buffer.
@@ -220,7 +262,7 @@ where
         }
     };
 
-    let mut used_names: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut used_filenames: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut jobs: Vec<(String, String)> = Vec::new();
 
     for raw_rec in recipients {
@@ -230,14 +272,7 @@ where
         }
         let rec_stem = sanitize_pdf_filename_stem(rec);
         let base_stem = format!("{title_stem} - {rec_stem}");
-        let key = base_stem.to_ascii_lowercase();
-        let count = used_names.entry(key).or_insert(0);
-        *count += 1;
-        let filename = if *count == 1 {
-            format!("{base_stem}.pdf")
-        } else {
-            format!("{base_stem} ({count}).pdf")
-        };
+        let filename = allocate_unique_pdf_filename(&base_stem, &mut used_filenames);
         let wm = format_batch_watermark(watermark_template, rec, date_stamp);
         jobs.push((filename, wm));
     }
@@ -248,13 +283,17 @@ where
 
     let use_ttf = base_options.embed_unicode_font
         || layout_needs_unicode(doc, layout, None)
-        || jobs.iter().any(|(_, wm)| needs_unicode_font(wm));
+        || jobs
+            .iter()
+            .any(|(_, wm)| needs_unicode_font(wm) || needs_unicode_font(&wm.to_uppercase()));
 
     let mut encoder = if use_ttf {
+        let title_upper = doc.title_page.title.to_uppercase();
         let tp_chars = doc
             .title_page
             .title
             .chars()
+            .chain(title_upper.chars())
             .chain(doc.title_page.credit.chars())
             .chain(doc.title_page.author.chars())
             .chain(doc.title_page.source.chars())
@@ -274,7 +313,12 @@ where
                     .chain(p.header_center.chars())
                     .chain(p.header_right.chars())
                     .chain(p.footer_text.chars())
-                    .chain(p.lines.iter().flat_map(|l| l.text.chars()))
+                    .chain(p.lines.iter().flat_map(|l| {
+                        l.text
+                            .chars()
+                            .chain(l.scene_number.as_deref().unwrap_or("").chars())
+                            .chain(l.revision_mark.as_deref().unwrap_or("").chars())
+                    }))
             })
             .chain(tp_chars)
             .chain(wm_upper_chars);
@@ -286,7 +330,7 @@ where
         PdfTextEncoder::WinAnsi
     };
 
-    let sides_page_filter = compute_sides_page_indices(layout, base_options);
+    let sides_page_filter = compute_sides_page_indices(doc, layout, base_options);
     let is_sides = sides_page_filter.is_some();
 
     // Pre-build all page body streams once (without watermark or bg tint; both are layered via /Contents array)
@@ -465,6 +509,478 @@ pub fn build_batch_watermarked_pdfs(
     results
 }
 
+/// Summary metadata for one actor's generated Production Sides PDF.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CastSideSummary {
+    pub character: String,
+    pub filename: String,
+    pub page_count: usize,
+    pub page_labels: Vec<String>,
+}
+
+/// Extract all speaking characters present in a paginated `LayoutDocument`, ordered by
+/// descending appearance count (leads first), then alphabetically.
+/// Groups consecutive wrapped `Character` lines sharing a `paragraph_id` so multi-line
+/// cues (e.g. narrow Dual Dialogue columns) are never split into bogus character names.
+pub fn speaking_characters_in_layout(layout: &LayoutDocument) -> Vec<String> {
+    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut cur_para_id: Option<String> = None;
+    let mut cur_buf = String::new();
+
+    let flush = |counts: &mut std::collections::HashMap<String, usize>,
+                 cur_para_id: &mut Option<String>,
+                 cur_buf: &mut String| {
+        if cur_para_id.take().is_some() {
+            let name = base_speaker_name(cur_buf);
+            if !name.is_empty() {
+                *counts.entry(name).or_insert(0) += 1;
+            }
+            cur_buf.clear();
+        }
+    };
+
+    for pg in &layout.pages {
+        for ln in &pg.lines {
+            if ln.kind == LineKind::DialogueContdHeader {
+                flush(&mut counts, &mut cur_para_id, &mut cur_buf);
+                let name = base_speaker_name(&ln.text);
+                if !name.is_empty() {
+                    *counts.entry(name).or_insert(0) += 1;
+                }
+                continue;
+            }
+            let is_char_line = matches!(
+                ln.kind,
+                LineKind::Content | LineKind::DualDialogueLeft | LineKind::DualDialogueRight
+            ) && ln.element_type == ElementType::Character;
+            if is_char_line {
+                let key = format!("{}:{:?}", ln.paragraph_id, ln.kind);
+                if cur_para_id.as_deref() == Some(key.as_str()) {
+                    if !cur_buf.is_empty() {
+                        cur_buf.push(' ');
+                    }
+                    cur_buf.push_str(ln.text.trim());
+                } else {
+                    flush(&mut counts, &mut cur_para_id, &mut cur_buf);
+                    cur_para_id = Some(key);
+                    cur_buf.push_str(ln.text.trim());
+                }
+            } else {
+                flush(&mut counts, &mut cur_para_id, &mut cur_buf);
+            }
+        }
+        flush(&mut counts, &mut cur_para_id, &mut cur_buf);
+    }
+
+    let mut list: Vec<(String, usize)> = counts.into_iter().collect();
+    list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    list.into_iter().map(|(name, _)| name).collect()
+}
+
+/// Stream one Production Sides PDF per cast member via `on_file(filename, pdf_bytes)`.
+///
+/// - If `characters` is empty, automatically targets every speaking character in `layout`.
+/// - Honors `base_options.sides_scenes` (shooting-day filter) so actors absent from those scenes
+///   are cleanly skipped rather than producing empty PDFs.
+/// - Preserves original screenplay page numbers (`42`, `42A`) on every exported page.
+/// - Optionally applies a per-actor anti-leak watermark (`watermark_template`, e.g.
+///   `"SIDES — {NAME}"`) and optionally highlights each actor's own dialogue in warm yellow.
+/// - Shares pre-built & pre-compressed base page streams, deduplicated background tints, and
+///   once-subsetted TrueType fonts across the entire cast (zero `doc.clone()`, 5×–15× faster!).
+#[allow(clippy::too_many_arguments)]
+pub fn export_batch_cast_sides_with<E, F>(
+    doc: &Document,
+    layout: &LayoutDocument,
+    characters: &[String],
+    watermark_template: Option<&str>,
+    date_stamp: Option<&str>,
+    highlight_actor_dialogue: bool,
+    base_options: &PdfExportOptions,
+    mut on_file: F,
+) -> Result<Vec<CastSideSummary>, E>
+where
+    F: FnMut(String, Vec<u8>) -> Result<(), E>,
+{
+    use std::collections::{BTreeSet, HashMap, HashSet};
+    use std::fmt::Write as _;
+
+    let title_stem = {
+        let raw_title = doc.title_page.title.trim();
+        if raw_title.is_empty() {
+            "Screenplay".to_string()
+        } else {
+            sanitize_pdf_filename_stem(raw_title)
+        }
+    };
+
+    let raw_list: Vec<String> = if characters.is_empty() {
+        speaking_characters_in_layout(layout)
+    } else {
+        characters.to_vec()
+    };
+
+    let mut seen_chars: HashSet<String> = HashSet::new();
+    let mut target_chars: Vec<String> = Vec::new();
+    for raw_char in raw_list {
+        let norm_char = base_speaker_name(&raw_char);
+        if !norm_char.is_empty() && seen_chars.insert(norm_char.clone()) {
+            target_chars.push(norm_char);
+        }
+    }
+    if target_chars.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // Precompute optional sides_scenes block ranges once
+    let scene_block_ranges: Option<Vec<(usize, usize)>> = base_options
+        .sides_scenes
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|raw| {
+            let mut wanted: HashSet<String> = HashSet::new();
+            for tok in raw.split([',', ';']) {
+                let t = tok.trim().to_uppercase();
+                if t.is_empty() {
+                    continue;
+                }
+                if let Some((a, b)) = t.split_once('-') {
+                    if let (Ok(start), Ok(end)) =
+                        (a.trim().parse::<usize>(), b.trim().parse::<usize>())
+                    {
+                        let (lo, hi) = if start <= end { (start, end) } else { (end, start) };
+                        for n in lo..=hi.min(lo + 500) {
+                            wanted.insert(n.to_string());
+                        }
+                        continue;
+                    }
+                }
+                wanted.insert(t);
+            }
+            let mut block_ranges: Vec<(usize, usize)> = Vec::new();
+            for (si, sc) in layout.scenes.iter().enumerate() {
+                if wanted.contains(&sc.number.to_uppercase()) {
+                    let end_blk = layout
+                        .scenes
+                        .get(si + 1)
+                        .map(|ns| ns.block_index)
+                        .unwrap_or(usize::MAX);
+                    block_ranges.push((sc.block_index, end_blk));
+                }
+            }
+            block_ranges
+        });
+
+    // Single pass over revision-eligible pages:
+    // 1. Resolve each line's speaker once (cached per (block_index, kind)).
+    // 2. Map every requested character -> sorted page indices where they speak in matching scenes.
+    // 3. When `highlight_actor_dialogue`, build compact per-(page_idx, speaker) yellow rect streams.
+    let w = layout.page_width_pt;
+    let h = layout.page_height_pt;
+    let cw = layout.char_width_pt;
+    let (hl_r, hl_g, hl_b) = parse_hex_rgb("#FDE68A").unwrap_or((0.992, 0.902, 0.541));
+
+    let mut char_to_pages: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut actor_hl_streams: HashMap<(usize, String), String> = HashMap::new();
+
+    for (pidx, pg) in layout.pages.iter().enumerate() {
+        if let Some(target_rev) = base_options.revision_set_id {
+            if !pg.revision_ids.contains(&target_rev) {
+                continue;
+            }
+        } else if base_options.revised_pages_only && !pg.has_revisions {
+            continue;
+        }
+
+        let mut last_key: Option<(usize, LineKind)> = None;
+        let mut last_speaker: Option<String> = None;
+
+        for ln in &pg.lines {
+            let key = (ln.block_index, ln.kind.clone());
+            if last_key.as_ref() != Some(&key) {
+                last_speaker = resolve_line_speaker(doc, ln);
+                last_key = Some(key);
+            }
+            let Some(speaker) = last_speaker.as_deref() else {
+                continue;
+            };
+            if !seen_chars.contains(speaker) {
+                continue;
+            }
+
+            let in_scene = match &scene_block_ranges {
+                Some(ranges) => {
+                    matches!(
+                        ln.kind,
+                        LineKind::Content
+                            | LineKind::DualDialogueLeft
+                            | LineKind::DualDialogueRight
+                            | LineKind::DialogueContdHeader
+                    ) && ranges
+                        .iter()
+                        .any(|&(lo, hi)| ln.block_index >= lo && ln.block_index < hi)
+                }
+                None => true,
+            };
+            if in_scene {
+                let entry = char_to_pages.entry(speaker.to_string()).or_default();
+                if entry.last() != Some(&pidx) {
+                    entry.push(pidx);
+                }
+            }
+
+            if highlight_actor_dialogue
+                && matches!(
+                    ln.element_type,
+                    ElementType::Character | ElementType::Parenthetical | ElementType::Dialogue
+                )
+                && ln.kind != LineKind::DialogueMore
+            {
+                let baseline_y = h - ln.y_pt - 10.0;
+                let text_w = ln.text.chars().count() as f64 * cw;
+                let start_x = match ln.alignment {
+                    Alignment::Left | Alignment::Full => ln.x_pt,
+                    Alignment::Center => ln.x_pt + ((ln.width_pt - text_w) / 2.0).max(0.0),
+                    Alignment::Right => ln.x_pt + (ln.width_pt - text_w).max(0.0),
+                };
+                let hl = actor_hl_streams
+                    .entry((pidx, speaker.to_string()))
+                    .or_default();
+                let _ = writeln!(
+                    hl,
+                    "q {:.3} {:.3} {:.3} rg {:.2} {:.2} {:.2} {:.2} re f Q",
+                    hl_r,
+                    hl_g,
+                    hl_b,
+                    start_x - 3.0,
+                    baseline_y - 2.5,
+                    text_w.max(24.0) + 6.0,
+                    layout.line_height_pt
+                );
+            }
+        }
+    }
+
+    // Build actor jobs & collect the union of all referenced page indices
+    let wm_tpl = watermark_template.map(str::trim).filter(|t| !t.is_empty());
+    let mut used_filenames: HashSet<String> = HashSet::new();
+    let mut actor_jobs: Vec<(String, String, Vec<usize>, Option<String>)> = Vec::new();
+    let mut referenced_pages: BTreeSet<usize> = BTreeSet::new();
+
+    for norm_char in target_chars {
+        let Some(pages_for_char) = char_to_pages.remove(&norm_char) else {
+            continue;
+        };
+        if pages_for_char.is_empty() {
+            continue;
+        }
+        for &pidx in &pages_for_char {
+            referenced_pages.insert(pidx);
+        }
+        let char_stem = sanitize_pdf_filename_stem(&norm_char);
+        let base_stem = format!("{title_stem} - SIDES - {char_stem}");
+        let filename = allocate_unique_pdf_filename(&base_stem, &mut used_filenames);
+        let wm = wm_tpl.map(|tpl| format_batch_watermark(tpl, &norm_char, date_stamp));
+        actor_jobs.push((norm_char, filename, pages_for_char, wm));
+    }
+
+    if actor_jobs.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // Determine TrueType font requirement ONCE over only referenced pages + actor watermarks
+    let use_ttf = base_options.embed_unicode_font
+        || actor_jobs.iter().any(|(_, _, _, wm)| {
+            wm.as_deref()
+                .map(|w| needs_unicode_font(w) || needs_unicode_font(&w.to_uppercase()))
+                .unwrap_or(false)
+        })
+        || referenced_pages.iter().any(|&pidx| {
+            let p = &layout.pages[pidx];
+            needs_unicode_font(&p.header_left)
+                || needs_unicode_font(&p.header_center)
+                || needs_unicode_font(&p.header_right)
+                || needs_unicode_font(&p.footer_text)
+                || p.lines.iter().any(|l| {
+                    needs_unicode_font(&l.text)
+                        || l.scene_number
+                            .as_deref()
+                            .map(needs_unicode_font)
+                            .unwrap_or(false)
+                        || l.revision_mark
+                            .as_deref()
+                            .map(needs_unicode_font)
+                            .unwrap_or(false)
+                })
+        });
+
+    let mut encoder = if use_ttf {
+        let wm_chars: Vec<char> = actor_jobs
+            .iter()
+            .filter_map(|(_, _, _, wm)| wm.as_deref())
+            .flat_map(|w| w.to_uppercase().chars().collect::<Vec<_>>())
+            .collect();
+        let page_chars = referenced_pages
+            .iter()
+            .flat_map(|&pidx| {
+                let p = &layout.pages[pidx];
+                p.header_left
+                    .chars()
+                    .chain(p.header_center.chars())
+                    .chain(p.header_right.chars())
+                    .chain(p.footer_text.chars())
+                    .chain(p.lines.iter().flat_map(|l| {
+                        l.text
+                            .chars()
+                            .chain(l.scene_number.as_deref().unwrap_or("").chars())
+                            .chain(l.revision_mark.as_deref().unwrap_or("").chars())
+                    }))
+            })
+            .chain(wm_chars);
+        match EmbeddedCourierFamily::load_for_chars(page_chars) {
+            Some(fam) => PdfTextEncoder::TrueType(fam),
+            None => PdfTextEncoder::WinAnsi,
+        }
+    } else {
+        PdfTextEncoder::WinAnsi
+    };
+
+    // Pre-build & compress each referenced page body stream ONCE (bg tint and per-actor yellow
+    // highlight are layered cleanly via PDF /Contents [bg? hl? wm? body]).
+    let include_doc_highlights = !highlight_actor_dialogue && base_options.include_character_highlights;
+    let mut compressed_bodies: HashMap<usize, Vec<u8>> = HashMap::with_capacity(referenced_pages.len());
+    let mut compressed_bgs: HashMap<String, Vec<u8>> = HashMap::new();
+
+    for &pidx in &referenced_pages {
+        let page = &layout.pages[pidx];
+        if page.page_color_hex != "#FFFFFF" && !compressed_bgs.contains_key(&page.page_color_hex) {
+            if let Some((r, g, b)) = parse_hex_rgb(&page.page_color_hex) {
+                let bg_stream =
+                    format!("q {:.3} {:.3} {:.3} rg 0 0 {:.2} {:.2} re f Q\n", r, g, b, w, h);
+                compressed_bgs.insert(
+                    page.page_color_hex.clone(),
+                    compress_pdf_stream(bg_stream.as_bytes()),
+                );
+            }
+        }
+        let body_text = build_script_page_stream(
+            doc,
+            layout,
+            page.as_ref(),
+            None,
+            include_doc_highlights,
+            base_options.color_revision_text,
+            false,
+            &mut encoder,
+        );
+        compressed_bodies.insert(pidx, compress_pdf_stream(body_text.as_bytes()));
+    }
+
+    // Encode all actor watermarks BEFORE subsetting TrueType fonts so all watermark glyphs exist in the Bold subset
+    let mut compressed_wms: Vec<Option<Vec<u8>>> = Vec::with_capacity(actor_jobs.len());
+    for (_, _, _, wm_opt) in &actor_jobs {
+        if let Some(wm_text) = wm_opt.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+            let mut s = String::new();
+            push_watermark(&mut s, wm_text, w, h, &mut encoder);
+            compressed_wms.push(Some(compress_pdf_stream(s.as_bytes())));
+        } else {
+            compressed_wms.push(None);
+        }
+    }
+
+    // Build shared font template objects ONCE (subsetted & compressed TrueType fonts or Base-14 Courier)
+    let f_regular = 3usize;
+    let f_bold = 4usize;
+    let f_italic = 5usize;
+    let f_bold_italic = 6usize;
+    let mut font_template = PdfBuilder::new();
+    font_template.set_object(1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec());
+    font_template.set_object(2, Vec::new());
+    install_fonts(&mut font_template, &encoder, [f_regular, f_bold, f_italic, f_bold_italic]);
+
+    let mut summaries: Vec<CastSideSummary> = Vec::with_capacity(actor_jobs.len());
+
+    for ((norm_char, filename, pages_for_char, _), wm_obj_opt) in
+        actor_jobs.into_iter().zip(compressed_wms)
+    {
+        let mut pdf = PdfBuilder {
+            objects: font_template.objects.clone(),
+        };
+        let wm_id_opt = wm_obj_opt.map(|wm_obj| pdf.push_object(wm_obj));
+        let mut bg_id_map: HashMap<&str, usize> = HashMap::new();
+        let mut page_ids: Vec<usize> = Vec::with_capacity(pages_for_char.len());
+        let mut page_labels: Vec<String> = Vec::with_capacity(pages_for_char.len());
+
+        for &pidx in &pages_for_char {
+            let page = &layout.pages[pidx];
+            page_labels.push(page.label.clone());
+
+            let mut layers: Vec<usize> = Vec::with_capacity(4);
+            if page.page_color_hex != "#FFFFFF" {
+                if let Some(&existing_bg_id) = bg_id_map.get(page.page_color_hex.as_str()) {
+                    layers.push(existing_bg_id);
+                } else if let Some(bg_bytes) = compressed_bgs.get(&page.page_color_hex) {
+                    let bg_id = pdf.push_object(bg_bytes.clone());
+                    bg_id_map.insert(page.page_color_hex.as_str(), bg_id);
+                    layers.push(bg_id);
+                }
+            }
+            if highlight_actor_dialogue {
+                if let Some(hl_text) = actor_hl_streams.get(&(pidx, norm_char.clone())) {
+                    if !hl_text.is_empty() {
+                        layers.push(pdf.push_object(compress_pdf_stream(hl_text.as_bytes())));
+                    }
+                }
+            }
+            if let Some(wm_id) = wm_id_opt {
+                layers.push(wm_id);
+            }
+            if let Some(body_bytes) = compressed_bodies.get(&pidx) {
+                layers.push(pdf.push_object(body_bytes.clone()));
+            }
+
+            let contents_entry = if layers.len() == 1 {
+                format!("{} 0 R", layers[0])
+            } else {
+                let joined = layers
+                    .iter()
+                    .map(|id| format!("{} 0 R", id))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                format!("[{}]", joined)
+            };
+            let page_dict = format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.2} {:.2}] /Resources << /Font << /F1 {} 0 R /F2 {} 0 R /F3 {} 0 R /F4 {} 0 R >> >> /Contents {} >>",
+                w, h, f_regular, f_bold, f_italic, f_bold_italic, contents_entry
+            );
+            page_ids.push(pdf.push_object(page_dict.into_bytes()));
+        }
+
+        let kids: String = page_ids
+            .iter()
+            .map(|id| format!("{} 0 R", id))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let pages_dict = format!(
+            "<< /Type /Pages /Kids [{}] /Count {} >>",
+            kids,
+            page_ids.len()
+        );
+        pdf.set_object(2, pages_dict.into_bytes());
+
+        let pdf_bytes = pdf.finish();
+        on_file(filename.clone(), pdf_bytes)?;
+        summaries.push(CastSideSummary {
+            character: norm_char,
+            filename,
+            page_count: page_labels.len(),
+            page_labels,
+        });
+    }
+
+    Ok(summaries)
+}
+
 pub fn export_pdf_with_options(
     doc: &Document,
     layout: &LayoutDocument,
@@ -488,10 +1004,13 @@ pub fn export_pdf_with_options(
 
     let use_ttf = options.embed_unicode_font || layout_needs_unicode(doc, layout, watermark);
     let mut encoder = if use_ttf {
+        let title_upper = doc.title_page.title.to_uppercase();
+        let wm_upper = watermark.map(str::to_uppercase);
         let tp_chars = doc
             .title_page
             .title
             .chars()
+            .chain(title_upper.chars())
             .chain(doc.title_page.credit.chars())
             .chain(doc.title_page.author.chars())
             .chain(doc.title_page.source.chars())
@@ -507,10 +1026,16 @@ pub fn export_pdf_with_options(
                     .chain(p.header_center.chars())
                     .chain(p.header_right.chars())
                     .chain(p.footer_text.chars())
-                    .chain(p.lines.iter().flat_map(|l| l.text.chars()))
+                    .chain(p.lines.iter().flat_map(|l| {
+                        l.text
+                            .chars()
+                            .chain(l.scene_number.as_deref().unwrap_or("").chars())
+                            .chain(l.revision_mark.as_deref().unwrap_or("").chars())
+                    }))
             })
             .chain(tp_chars)
-            .chain(watermark.into_iter().flat_map(|w| w.chars()));
+            .chain(watermark.into_iter().flat_map(|w| w.chars()))
+            .chain(wm_upper.as_deref().into_iter().flat_map(|w| w.chars()));
         match EmbeddedCourierFamily::load_for_chars(doc_chars) {
             Some(fam) => PdfTextEncoder::TrueType(fam),
             None => PdfTextEncoder::WinAnsi,
@@ -519,7 +1044,7 @@ pub fn export_pdf_with_options(
         PdfTextEncoder::WinAnsi
     };
 
-    let sides_page_filter = compute_sides_page_indices(layout, options);
+    let sides_page_filter = compute_sides_page_indices(doc, layout, options);
     let is_sides = sides_page_filter.is_some();
 
     // Optional Title Page
@@ -842,7 +1367,7 @@ fn build_title_page_stream(
 }
 
 fn base_speaker_name(raw: &str) -> String {
-    let trimmed = raw.trim().to_ascii_uppercase();
+    let trimmed = raw.trim().to_uppercase();
     if let Some(idx) = trimmed.find('(') {
         trimmed[..idx].trim().to_string()
     } else {
@@ -850,9 +1375,75 @@ fn base_speaker_name(raw: &str) -> String {
     }
 }
 
+/// Resolve the full canonical speaking character name owning `line` by inspecting `doc.blocks`.
+/// Correctly handles multi-line wrapped Character cues (including narrow Dual Dialogue columns),
+/// cross-page Dual Dialogue continuations, and cross-page speeches with `dialogue_breaks_top = false`.
+fn resolve_line_speaker(doc: &Document, line: &PositionedLine) -> Option<String> {
+    if line.kind == LineKind::DialogueContdHeader {
+        let s = base_speaker_name(&line.text);
+        return (!s.is_empty()).then_some(s);
+    }
+    match line.kind {
+        LineKind::DualDialogueLeft | LineKind::DualDialogueRight => {
+            if let Some(crate::model::ContentBlock::DualDialogue(d)) = doc.blocks.get(line.block_index)
+            {
+                let col = if line.kind == LineKind::DualDialogueLeft {
+                    &d.left
+                } else {
+                    &d.right
+                };
+                let mut cur_speaker: Option<String> = None;
+                for p in col {
+                    if p.element_type == ElementType::Character {
+                        let s = base_speaker_name(&p.plain_text());
+                        if !s.is_empty() {
+                            cur_speaker = Some(s);
+                        }
+                    }
+                    if p.id == line.paragraph_id {
+                        return cur_speaker;
+                    }
+                }
+                return cur_speaker;
+            }
+            None
+        }
+        LineKind::Content => {
+            if !matches!(
+                line.element_type,
+                ElementType::Character | ElementType::Parenthetical | ElementType::Dialogue
+            ) {
+                return None;
+            }
+            let mut idx = line.block_index;
+            loop {
+                let Some(crate::model::ContentBlock::Paragraph(p)) = doc.blocks.get(idx) else {
+                    return None;
+                };
+                if p.element_type == ElementType::Character {
+                    let s = base_speaker_name(&p.plain_text());
+                    return (!s.is_empty()).then_some(s);
+                }
+                if !matches!(
+                    p.element_type,
+                    ElementType::Parenthetical | ElementType::Dialogue
+                ) || idx == 0
+                {
+                    return None;
+                }
+                idx -= 1;
+            }
+        }
+        _ => None,
+    }
+}
+
 /// Compute the set of 0-based page indices to include for Production Sides export
 /// (by scene numbers like `"1, 4, 12-15, 42A"` and/or speaking character name).
+/// When BOTH filters are provided, requires the character's speech to belong to one of the
+/// matched scene block ranges (preventing false positives when two scenes share a page).
 fn compute_sides_page_indices(
+    doc: &Document,
     layout: &LayoutDocument,
     options: &PdfExportOptions,
 ) -> Option<std::collections::HashSet<usize>> {
@@ -873,10 +1464,10 @@ fn compute_sides_page_indices(
         return None;
     }
 
-    let scene_pages: Option<HashSet<usize>> = scene_str.map(|raw| {
+    let scene_block_ranges: Option<Vec<(usize, usize)>> = scene_str.map(|raw| {
         let mut wanted: HashSet<String> = HashSet::new();
         for tok in raw.split([',', ';']) {
-            let t = tok.trim().to_ascii_uppercase();
+            let t = tok.trim().to_uppercase();
             if t.is_empty() {
                 continue;
             }
@@ -896,7 +1487,7 @@ fn compute_sides_page_indices(
         // Collect block ranges [start_block, next_scene_block) for every matching scene
         let mut block_ranges: Vec<(usize, usize)> = Vec::new();
         for (si, sc) in layout.scenes.iter().enumerate() {
-            if wanted.contains(&sc.number.to_ascii_uppercase()) {
+            if wanted.contains(&sc.number.to_uppercase()) {
                 let end_blk = layout
                     .scenes
                     .get(si + 1)
@@ -905,49 +1496,45 @@ fn compute_sides_page_indices(
                 block_ranges.push((sc.block_index, end_blk));
             }
         }
+        block_ranges
+    });
 
-        let mut pages = HashSet::new();
-        for (pidx, pg) in layout.pages.iter().enumerate() {
-            let hit = pg.lines.iter().any(|ln| {
-                matches!(
+    let target_char = char_str.map(base_speaker_name);
+    let mut pages = HashSet::new();
+
+    for (pidx, pg) in layout.pages.iter().enumerate() {
+        let hit = pg.lines.iter().any(|ln| {
+            let in_scene = match &scene_block_ranges {
+                Some(ranges) => {
+                    matches!(
+                        ln.kind,
+                        LineKind::Content
+                            | LineKind::DualDialogueLeft
+                            | LineKind::DualDialogueRight
+                            | LineKind::DialogueContdHeader
+                    ) && ranges
+                        .iter()
+                        .any(|&(lo, hi)| ln.block_index >= lo && ln.block_index < hi)
+                }
+                None => true,
+            };
+            if !in_scene {
+                return false;
+            }
+            match &target_char {
+                Some(target) => resolve_line_speaker(doc, ln).as_deref() == Some(target.as_str()),
+                None => matches!(
                     ln.kind,
                     LineKind::Content | LineKind::DualDialogueLeft | LineKind::DualDialogueRight
-                ) && block_ranges
-                    .iter()
-                    .any(|&(lo, hi)| ln.block_index >= lo && ln.block_index < hi)
-            });
-            if hit {
-                pages.insert(pidx);
+                ),
             }
+        });
+        if hit {
+            pages.insert(pidx);
         }
-        pages
-    });
-
-    let char_pages: Option<HashSet<usize>> = char_str.map(|raw| {
-        let target = base_speaker_name(raw);
-        let mut pages = HashSet::new();
-        for (pidx, pg) in layout.pages.iter().enumerate() {
-            let hit = pg.lines.iter().any(|ln| {
-                (ln.kind == LineKind::DialogueContdHeader
-                    || (matches!(
-                        ln.kind,
-                        LineKind::Content | LineKind::DualDialogueLeft | LineKind::DualDialogueRight
-                    ) && ln.element_type == ElementType::Character))
-                    && base_speaker_name(&ln.text) == target
-            });
-            if hit {
-                pages.insert(pidx);
-            }
-        }
-        pages
-    });
-
-    match (scene_pages, char_pages) {
-        (Some(sp), Some(cp)) => Some(sp.intersection(&cp).copied().collect()),
-        (Some(sp), None) => Some(sp),
-        (None, Some(cp)) => Some(cp),
-        (None, None) => None,
     }
+
+    Some(pages)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -961,7 +1548,9 @@ fn build_script_page_stream(
     emit_bg: bool,
     enc: &mut PdfTextEncoder,
 ) -> String {
-    let mut s = String::new();
+    use std::fmt::Write as _;
+
+    let mut s = String::with_capacity(page.lines.len() * 96 + 256);
     let w = layout.page_width_pt;
     let h = layout.page_height_pt;
     let cw = layout.char_width_pt;
@@ -972,10 +1561,7 @@ fn build_script_page_stream(
     // Optional WGA colored revision page tint
     if emit_bg && page.page_color_hex != "#FFFFFF" {
         if let Some((r, g, b)) = parse_hex_rgb(&page.page_color_hex) {
-            s.push_str(&format!(
-                "q {:.3} {:.3} {:.3} rg 0 0 {:.2} {:.2} re f Q\n",
-                r, g, b, w, h
-            ));
+            let _ = writeln!(s, "q {:.3} {:.3} {:.3} rg 0 0 {:.2} {:.2} re f Q", r, g, b, w, h);
         }
     }
 
@@ -992,94 +1578,61 @@ fn build_script_page_stream(
     {
         let hy = h - layout.header_margin_pt - 10.0;
         if !page.header_left.is_empty() {
-            let encoded = enc.encode(0, &page.header_left);
-            s.push_str(&format!(
-                "BT /F1 12 Tf {:.3} Tc 1 0 0 1 {:.2} {:.2} Tm {} Tj ET\n",
+            let _ = write!(
+                s,
+                "BT /F1 12 Tf {:.3} Tc 1 0 0 1 {:.2} {:.2} Tm ",
                 tc,
                 1.50 * PT_PER_INCH,
-                hy,
-                encoded
-            ));
+                hy
+            );
+            enc.encode_into(0, &page.header_left, &mut s);
+            s.push_str(" Tj ET\n");
         }
         if !page.header_center.is_empty() {
             let tw = page.header_center.chars().count() as f64 * cw;
             let cx = ((w - tw) / 2.0).max(1.50 * PT_PER_INCH);
-            let encoded = enc.encode(0, &page.header_center);
-            s.push_str(&format!(
-                "BT /F1 12 Tf {:.3} Tc 1 0 0 1 {:.2} {:.2} Tm {} Tj ET\n",
-                tc, cx, hy, encoded
-            ));
+            let _ = write!(s, "BT /F1 12 Tf {:.3} Tc 1 0 0 1 {:.2} {:.2} Tm ", tc, cx, hy);
+            enc.encode_into(0, &page.header_center, &mut s);
+            s.push_str(" Tj ET\n");
         }
         if !page.header_right.is_empty() {
             let tw = page.header_right.chars().count() as f64 * cw;
             let rx = (7.50 * PT_PER_INCH - tw).max(1.50 * PT_PER_INCH);
-            let encoded = enc.encode(0, &page.header_right);
-            s.push_str(&format!(
-                "BT /F1 12 Tf {:.3} Tc 1 0 0 1 {:.2} {:.2} Tm {} Tj ET\n",
-                tc, rx, hy, encoded
-            ));
+            let _ = write!(s, "BT /F1 12 Tf {:.3} Tc 1 0 0 1 {:.2} {:.2} Tm ", tc, rx, hy);
+            enc.encode_into(0, &page.header_right, &mut s);
+            s.push_str(" Tj ET\n");
         }
     }
 
     // Footer
     if !page.footer_text.is_empty() {
         let fy = layout.footer_margin_pt;
-        let encoded = enc.encode(0, &page.footer_text);
-        s.push_str(&format!(
-            "BT /F1 12 Tf {:.3} Tc 1 0 0 1 {:.2} {:.2} Tm {} Tj ET\n",
+        let _ = write!(
+            s,
+            "BT /F1 12 Tf {:.3} Tc 1 0 0 1 {:.2} {:.2} Tm ",
             tc,
             1.50 * PT_PER_INCH,
-            fy,
-            encoded
-        ));
+            fy
+        );
+        enc.encode_into(0, &page.footer_text, &mut s);
+        s.push_str(" Tj ET\n");
     }
 
     // Body lines positioned at exact (x_pt, y_pt)
-    let mut active_speaker = String::new();
-    let mut active_dual_left = String::new();
-    let mut active_dual_right = String::new();
-    let mut active_dual_block: Option<usize> = None;
+    let want_highlights = include_character_highlights && !doc.character_highlights.is_empty();
+    let mut cached_speaker_key: Option<(usize, LineKind)> = None;
+    let mut cached_speaker: Option<String> = None;
+
     for line in &page.lines {
-        let line_speaker: &str = match line.kind {
-            LineKind::DualDialogueLeft => {
-                if active_dual_block != Some(line.block_index) {
-                    active_dual_block = Some(line.block_index);
-                    active_dual_left.clear();
-                    active_dual_right.clear();
-                    active_speaker.clear();
-                }
-                if line.element_type == ElementType::Character {
-                    active_dual_left = base_speaker_name(&line.text);
-                }
-                &active_dual_left
+        let line_speaker: &str = if want_highlights {
+            let key = (line.block_index, line.kind.clone());
+            if cached_speaker_key.as_ref() != Some(&key) {
+                cached_speaker = resolve_line_speaker(doc, line);
+                cached_speaker_key = Some(key);
             }
-            LineKind::DualDialogueRight => {
-                if active_dual_block != Some(line.block_index) {
-                    active_dual_block = Some(line.block_index);
-                    active_dual_left.clear();
-                    active_dual_right.clear();
-                    active_speaker.clear();
-                }
-                if line.element_type == ElementType::Character {
-                    active_dual_right = base_speaker_name(&line.text);
-                }
-                &active_dual_right
-            }
-            _ => {
-                active_dual_block = None;
-                if line.kind == LineKind::DialogueContdHeader
-                    || (line.kind == LineKind::Content && line.element_type == ElementType::Character)
-                {
-                    active_speaker = base_speaker_name(&line.text);
-                } else if !matches!(
-                    line.element_type,
-                    ElementType::Character | ElementType::Parenthetical | ElementType::Dialogue
-                ) && line.kind == LineKind::Content
-                {
-                    active_speaker.clear();
-                }
-                &active_speaker
-            }
+            cached_speaker.as_deref().unwrap_or("")
+        } else {
+            ""
         };
 
         let baseline_y = h - line.y_pt - 10.0;
@@ -1093,8 +1646,7 @@ fn build_script_page_stream(
         };
 
         // Optional Table-Read Character Highlighting backdrop behind Character/Parenthetical/Dialogue
-        if include_character_highlights
-            && !doc.character_highlights.is_empty()
+        if want_highlights
             && !line_speaker.is_empty()
             && matches!(
                 line.element_type,
@@ -1104,8 +1656,9 @@ fn build_script_page_stream(
         {
             if let Some(hex) = doc.character_highlights.get(line_speaker) {
                 if let Some((r, g, b)) = parse_hex_rgb(hex) {
-                    s.push_str(&format!(
-                        "q {:.3} {:.3} {:.3} rg {:.2} {:.2} {:.2} {:.2} re f Q\n",
+                    let _ = writeln!(
+                        s,
+                        "q {:.3} {:.3} {:.3} rg {:.2} {:.2} {:.2} {:.2} re f Q",
                         r,
                         g,
                         b,
@@ -1113,7 +1666,7 @@ fn build_script_page_stream(
                         baseline_y - 2.5,
                         text_w.max(24.0) + 6.0,
                         layout.line_height_pt
-                    ));
+                    );
                 }
             }
         }
@@ -1121,22 +1674,24 @@ fn build_script_page_stream(
         // Scene numbers in left & right margins
         if let Some(sc_num) = &line.scene_number {
             if doc.page_layout.scene_numbers_left {
-                let encoded = enc.encode(0, sc_num);
-                s.push_str(&format!(
-                    "BT /F1 12 Tf 1 0 0 1 {:.2} {:.2} Tm {} Tj ET\n",
+                let _ = write!(
+                    s,
+                    "BT /F1 12 Tf 1 0 0 1 {:.2} {:.2} Tm ",
                     0.75 * PT_PER_INCH,
-                    baseline_y,
-                    encoded
-                ));
+                    baseline_y
+                );
+                enc.encode_into(0, sc_num, &mut s);
+                s.push_str(" Tj ET\n");
             }
             if doc.page_layout.scene_numbers_right {
-                let encoded = enc.encode(0, sc_num);
-                s.push_str(&format!(
-                    "BT /F1 12 Tf 1 0 0 1 {:.2} {:.2} Tm {} Tj ET\n",
+                let _ = write!(
+                    s,
+                    "BT /F1 12 Tf 1 0 0 1 {:.2} {:.2} Tm ",
                     7.75 * PT_PER_INCH,
-                    baseline_y,
-                    encoded
-                ));
+                    baseline_y
+                );
+                enc.encode_into(0, sc_num, &mut s);
+                s.push_str(" Tj ET\n");
             }
         }
 
@@ -1153,20 +1708,19 @@ fn build_script_page_stream(
             None
         };
         if let Some((r, g, b)) = rev_ink_rgb {
-            s.push_str(&format!(
-                "{:.3} {:.3} {:.3} rg {:.3} {:.3} {:.3} RG\n",
-                r, g, b, r, g, b
-            ));
+            let _ = writeln!(s, "{:.3} {:.3} {:.3} rg {:.3} {:.3} {:.3} RG", r, g, b, r, g, b);
         }
 
         // Draw styled spans sequentially with exact monospaced advance (synchronized via Tc)
         let mut cursor_x = start_x;
         if line.spans.is_empty() && !line.text.is_empty() {
-            let encoded = enc.encode(0, &line.text);
-            s.push_str(&format!(
-                "BT /F1 12 Tf {:.3} Tc 1 0 0 1 {:.2} {:.2} Tm {} Tj ET\n",
-                tc, cursor_x, baseline_y, encoded
-            ));
+            let _ = write!(
+                s,
+                "BT /F1 12 Tf {:.3} Tc 1 0 0 1 {:.2} {:.2} Tm ",
+                tc, cursor_x, baseline_y
+            );
+            enc.encode_into(0, &line.text, &mut s);
+            s.push_str(" Tj ET\n");
         } else {
             for span in &line.spans {
                 if span.text.is_empty() {
@@ -1174,28 +1728,32 @@ fn build_script_page_stream(
                 }
                 let (f, fidx) = font_ref_and_idx(&span.style);
                 let span_w = span.text.chars().count() as f64 * cw;
-                let encoded = enc.encode(fidx, &span.text);
-                s.push_str(&format!(
-                    "BT {} 12 Tf {:.3} Tc 1 0 0 1 {:.2} {:.2} Tm {} Tj ET\n",
-                    f, tc, cursor_x, baseline_y, encoded
-                ));
+                let _ = write!(
+                    s,
+                    "BT {} 12 Tf {:.3} Tc 1 0 0 1 {:.2} {:.2} Tm ",
+                    f, tc, cursor_x, baseline_y
+                );
+                enc.encode_into(fidx, &span.text, &mut s);
+                s.push_str(" Tj ET\n");
                 if span.style.underline {
-                    s.push_str(&format!(
-                        "0.5 w {:.2} {:.2} m {:.2} {:.2} l S\n",
+                    let _ = writeln!(
+                        s,
+                        "0.5 w {:.2} {:.2} m {:.2} {:.2} l S",
                         cursor_x,
                         baseline_y - 1.8,
                         cursor_x + span_w,
                         baseline_y - 1.8
-                    ));
+                    );
                 }
                 if span.style.strikethrough {
-                    s.push_str(&format!(
-                        "0.5 w {:.2} {:.2} m {:.2} {:.2} l S\n",
+                    let _ = writeln!(
+                        s,
+                        "0.5 w {:.2} {:.2} m {:.2} {:.2} l S",
                         cursor_x,
                         baseline_y + 3.5,
                         cursor_x + span_w,
                         baseline_y + 3.5
-                    ));
+                    );
                 }
                 cursor_x += span_w;
             }
@@ -1203,13 +1761,14 @@ fn build_script_page_stream(
 
         // Revision asterisk in right margin (7.85")
         if let Some(mark) = &line.revision_mark {
-            let encoded = enc.encode(0, mark);
-            s.push_str(&format!(
-                "BT /F1 12 Tf 1 0 0 1 {:.2} {:.2} Tm {} Tj ET\n",
+            let _ = write!(
+                s,
+                "BT /F1 12 Tf 1 0 0 1 {:.2} {:.2} Tm ",
                 7.85 * PT_PER_INCH,
-                baseline_y,
-                encoded
-            ));
+                baseline_y
+            );
+            enc.encode_into(0, mark, &mut s);
+            s.push_str(" Tj ET\n");
         }
 
         if rev_ink_rgb.is_some() {
@@ -1231,9 +1790,10 @@ fn parse_hex_rgb(hex: &str) -> Option<(f64, f64, f64)> {
     Some((r, g, b))
 }
 
-/// Encode UTF-8 string into WinAnsi (Windows-1252) PDF literal string with escaping.
-fn escape_pdf_winansi(input: &str) -> String {
-    let mut out = String::with_capacity(input.len() + 8);
+/// Encode UTF-8 string into WinAnsi (Windows-1252) PDF literal string with escaping directly into `out`.
+fn escape_pdf_winansi_into(input: &str, out: &mut String) {
+    use std::fmt::Write as _;
+    out.reserve(input.len() + 4);
     for ch in input.chars() {
         let byte: u8 = match ch {
             ' '..='~' => ch as u8,
@@ -1272,10 +1832,11 @@ fn escape_pdf_winansi(input: &str) -> String {
             b'(' => out.push_str("\\("),
             b')' => out.push_str("\\)"),
             0x20..=0x7E => out.push(byte as char),
-            other => out.push_str(&format!("\\{:03o}", other)),
+            other => {
+                let _ = write!(out, "\\{:03o}", other);
+            }
         }
     }
-    out
 }
 
 struct PdfBuilder {

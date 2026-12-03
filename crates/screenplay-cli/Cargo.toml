@@ -1,0 +1,16 @@
+[package]
+name = "screenplay-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Headless CLI companion for Screenplay: convert, paginate, diff, breakdown, batch watermark PDFs, and batch Cast Sides."
+repository.workspace = true
+
+[[bin]]
+name = "screenplay-cli"
+path = "src/main.rs"
+
+[dependencies]
+screenplay-core = { path = "../screenplay-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

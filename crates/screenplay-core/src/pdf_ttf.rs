@@ -3,13 +3,29 @@
 //! (Latin Extended, Polish, Greek, Cyrillic, Hebrew, Arabic, Euro, typographic quotes)
 //! in exported PDFs with proper `/ToUnicode` CMaps for copy/paste and search.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 #[derive(Debug, Clone)]
+pub enum FontBytes {
+    Static(&'static [u8]),
+    Owned(Arc<Vec<u8>>),
+}
+
+impl std::ops::Deref for FontBytes {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Static(b) => b,
+            Self::Owned(v) => v.as_slice(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct ParsedTtfFont {
-    pub bytes: Arc<Vec<u8>>,
+    pub bytes: FontBytes,
     pub postscript_name: String,
     pub units_per_em: u16,
     pub bbox: [i32; 4],
@@ -20,14 +36,34 @@ pub struct ParsedTtfFont {
     pub stem_v: i32,
     cmap_subtable_offset: usize,
     cmap_format: u16,
+    ascii_gids: [u16; 128],
 }
 
 impl ParsedTtfFont {
     pub fn parse(bytes: Vec<u8>, fallback_ps_name: &str, italic: bool, bold: bool) -> Option<Self> {
+        Self::parse_bytes(FontBytes::Owned(Arc::new(bytes)), fallback_ps_name, italic, bold)
+    }
+
+    pub fn parse_static(
+        bytes: &'static [u8],
+        fallback_ps_name: &str,
+        italic: bool,
+        bold: bool,
+    ) -> Option<Self> {
+        Self::parse_bytes(FontBytes::Static(bytes), fallback_ps_name, italic, bold)
+    }
+
+    fn parse_bytes(
+        font_bytes: FontBytes,
+        fallback_ps_name: &str,
+        italic: bool,
+        bold: bool,
+    ) -> Option<Self> {
+        let bytes: &[u8] = &font_bytes;
         if bytes.len() < 12 {
             return None;
         }
-        let num_tables = read_u16(&bytes, 4)? as usize;
+        let num_tables = read_u16(bytes, 4)? as usize;
         let mut tables: BTreeMap<[u8; 4], (usize, usize)> = BTreeMap::new();
         for i in 0..num_tables {
             let rec = 12 + i * 16;
@@ -35,8 +71,8 @@ impl ParsedTtfFont {
                 break;
             }
             let tag = [bytes[rec], bytes[rec + 1], bytes[rec + 2], bytes[rec + 3]];
-            let off = read_u32(&bytes, rec + 8)? as usize;
-            let len = read_u32(&bytes, rec + 12)? as usize;
+            let off = read_u32(bytes, rec + 8)? as usize;
+            let len = read_u32(bytes, rec + 12)? as usize;
             if off.checked_add(len).map(|e| e <= bytes.len()).unwrap_or(false) {
                 tables.insert(tag, (off, len));
             }
@@ -46,18 +82,18 @@ impl ParsedTtfFont {
         if head_len < 44 {
             return None;
         }
-        let units_per_em = read_u16(&bytes, head_off + 18)?.max(1);
+        let units_per_em = read_u16(bytes, head_off + 18)?.max(1);
         let scale = |v: i16| -> i32 { ((v as i32) * 1000) / (units_per_em as i32) };
-        let x_min = scale(read_i16(&bytes, head_off + 36)?);
-        let y_min = scale(read_i16(&bytes, head_off + 38)?);
-        let x_max = scale(read_i16(&bytes, head_off + 40)?);
-        let y_max = scale(read_i16(&bytes, head_off + 42)?);
+        let x_min = scale(read_i16(bytes, head_off + 36)?);
+        let y_min = scale(read_i16(bytes, head_off + 38)?);
+        let x_max = scale(read_i16(bytes, head_off + 40)?);
+        let y_max = scale(read_i16(bytes, head_off + 42)?);
 
         let (ascent, descent) = if let Some(&(hhea_off, hhea_len)) = tables.get(b"hhea") {
             if hhea_len >= 10 {
                 (
-                    scale(read_i16(&bytes, hhea_off + 4)?),
-                    scale(read_i16(&bytes, hhea_off + 6)?),
+                    scale(read_i16(bytes, hhea_off + 4)?),
+                    scale(read_i16(bytes, hhea_off + 6)?),
                 )
             } else {
                 (833, -300)
@@ -70,7 +106,7 @@ impl ParsedTtfFont {
         let default_width_1000 = if let Some(&(hmtx_off, hmtx_len)) = tables.get(b"hmtx") {
             // Pick glyph 3 (usually space) or glyph 36 ('A') if available, else 600
             let sample_idx = if hmtx_len >= 40 * 4 { 36 } else { 0 };
-            let raw_adv = read_u16(&bytes, hmtx_off + sample_idx * 4).unwrap_or(0);
+            let raw_adv = read_u16(bytes, hmtx_off + sample_idx * 4).unwrap_or(0);
             let scaled = ((raw_adv as u32) * 1000) / (units_per_em as u32);
             if (550..=650).contains(&scaled) {
                 scaled as u16
@@ -85,18 +121,18 @@ impl ParsedTtfFont {
         if cmap_len < 4 {
             return None;
         }
-        let sub_count = read_u16(&bytes, cmap_off + 2)? as usize;
+        let sub_count = read_u16(bytes, cmap_off + 2)? as usize;
         let mut chosen: Option<(usize, u16, u8)> = None; // (offset, format, priority)
         for i in 0..sub_count {
             let rec = cmap_off + 4 + i * 8;
             if rec + 8 > bytes.len() {
                 break;
             }
-            let platform = read_u16(&bytes, rec)?;
-            let encoding = read_u16(&bytes, rec + 2)?;
-            let rel_off = read_u32(&bytes, rec + 4)? as usize;
+            let platform = read_u16(bytes, rec)?;
+            let encoding = read_u16(bytes, rec + 2)?;
+            let rel_off = read_u32(bytes, rec + 4)? as usize;
             let abs_off = cmap_off.checked_add(rel_off)?;
-            let fmt = read_u16(&bytes, abs_off)?;
+            let fmt = read_u16(bytes, abs_off)?;
             let prio = match (platform, encoding, fmt) {
                 (3, 10, 12) => 4,
                 (0, 4, 12) => 3,
@@ -110,8 +146,8 @@ impl ParsedTtfFont {
         }
         let (cmap_subtable_offset, cmap_format, _) = chosen?;
 
-        Some(Self {
-            bytes: Arc::new(bytes),
+        let mut parsed = Self {
+            bytes: font_bytes,
             postscript_name: fallback_ps_name.to_string(),
             units_per_em,
             bbox: [x_min, y_min, x_max, y_max],
@@ -122,12 +158,26 @@ impl ParsedTtfFont {
             stem_v: if bold { 110 } else { 80 },
             cmap_subtable_offset,
             cmap_format,
-        })
+            ascii_gids: [0u16; 128],
+        };
+        for cp in 0u8..128 {
+            parsed.ascii_gids[cp as usize] = parsed.lookup_uncached(cp as u32);
+        }
+        Some(parsed)
     }
 
     /// Map a Unicode scalar value to its TrueType Glyph ID (`u16`).
+    /// ASCII characters hit the precomputed 256-byte LUT in O(1) without cmap binary search.
+    #[inline]
     pub fn glyph_id(&self, ch: char) -> u16 {
         let cp = ch as u32;
+        if cp < 128 {
+            return self.ascii_gids[cp as usize];
+        }
+        self.lookup_uncached(cp)
+    }
+
+    fn lookup_uncached(&self, cp: u32) -> u16 {
         if self.cmap_format == 12 {
             self.lookup_format_12(cp).unwrap_or(0)
         } else if self.cmap_format == 4 {
@@ -219,7 +269,7 @@ impl ParsedTtfFont {
     /// and `/ToUnicode` CMaps require zero remapping while cutting embedded font size by 80–95%!
     pub fn subset_for_gids(&self, used_gids: &BTreeMap<u16, char>) -> Vec<u8> {
         self.try_subset_for_gids(used_gids)
-            .unwrap_or_else(|| (*self.bytes).clone())
+            .unwrap_or_else(|| self.bytes.to_vec())
     }
 
     fn try_subset_for_gids(&self, used_gids: &BTreeMap<u16, char>) -> Option<Vec<u8>> {
@@ -279,12 +329,16 @@ impl ParsedTtfFont {
         };
 
         // Transitive closure of kept glyphs (including composite glyph components for accented chars!)
-        let mut kept: BTreeSet<u16> = BTreeSet::new();
-        let mut queue: Vec<u16> = Vec::new();
-        kept.insert(0);
-        queue.push(0);
+        let mut kept = vec![false; num_glyphs];
+        let mut queue: Vec<u16> = Vec::with_capacity(used_gids.len() + 16);
+        if num_glyphs > 0 {
+            kept[0] = true;
+            queue.push(0);
+        }
         for &gid in used_gids.keys() {
-            if (gid as usize) < num_glyphs && kept.insert(gid) {
+            let g = gid as usize;
+            if g < num_glyphs && !kept[g] {
+                kept[g] = true;
                 queue.push(gid);
             }
         }
@@ -305,7 +359,9 @@ impl ParsedTtfFont {
                     let flags = read_u16(gslice, p)?;
                     let comp_gid = read_u16(gslice, p + 2)?;
                     p += 4;
-                    if (comp_gid as usize) < num_glyphs && kept.insert(comp_gid) {
+                    let cg = comp_gid as usize;
+                    if cg < num_glyphs && !kept[cg] {
+                        kept[cg] = true;
                         queue.push(comp_gid);
                     }
                     // ARG_1_AND_2_ARE_WORDS (0x0001)
@@ -329,9 +385,9 @@ impl ParsedTtfFont {
         // Rebuild compact `glyf` and Format-1 (`u32`) `loca` preserving original GIDs
         let mut new_glyf: Vec<u8> = Vec::new();
         let mut new_loca: Vec<u8> = Vec::with_capacity((num_glyphs + 1) * 4);
-        for gid in 0..num_glyphs {
+        for (gid, &is_kept) in kept.iter().enumerate() {
             new_loca.extend_from_slice(&(new_glyf.len() as u32).to_be_bytes());
-            if kept.contains(&(gid as u16)) {
+            if is_kept {
                 if let Some((s, e)) = glyph_range(gid) {
                     if e > s {
                         new_glyf.extend_from_slice(&bytes[glyf_off + s..glyf_off + e]);
@@ -462,28 +518,28 @@ const BUNDLED_COURIER_PRIME_BOLD_ITALIC: &[u8] =
 fn load_bundled_courier_prime_faces() -> Option<&'static [ParsedTtfFont; 4]> {
     CACHED_BUNDLED_PRIME
         .get_or_init(|| {
-            let reg = ParsedTtfFont::parse(
-                BUNDLED_COURIER_PRIME_REGULAR.to_vec(),
+            let reg = ParsedTtfFont::parse_static(
+                BUNDLED_COURIER_PRIME_REGULAR,
                 "CourierPrime",
                 false,
                 false,
             )?;
-            let bold = ParsedTtfFont::parse(
-                BUNDLED_COURIER_PRIME_BOLD.to_vec(),
+            let bold = ParsedTtfFont::parse_static(
+                BUNDLED_COURIER_PRIME_BOLD,
                 "CourierPrime-Bold",
                 false,
                 true,
             )
             .unwrap_or_else(|| reg.clone());
-            let italic = ParsedTtfFont::parse(
-                BUNDLED_COURIER_PRIME_ITALIC.to_vec(),
+            let italic = ParsedTtfFont::parse_static(
+                BUNDLED_COURIER_PRIME_ITALIC,
                 "CourierPrime-Italic",
                 true,
                 false,
             )
             .unwrap_or_else(|| reg.clone());
-            let bold_italic = ParsedTtfFont::parse(
-                BUNDLED_COURIER_PRIME_BOLD_ITALIC.to_vec(),
+            let bold_italic = ParsedTtfFont::parse_static(
+                BUNDLED_COURIER_PRIME_BOLD_ITALIC,
                 "CourierPrime-BoldItalic",
                 true,
                 true,
@@ -494,33 +550,16 @@ fn load_bundled_courier_prime_faces() -> Option<&'static [ParsedTtfFont; 4]> {
         .as_ref()
 }
 
-fn load_system_courier_faces() -> Option<&'static [ParsedTtfFont; 4]> {
-    CACHED_SYSTEM_COURIER
+static CACHED_BROAD_UNICODE_COURIER: OnceLock<Option<[ParsedTtfFont; 4]>> = OnceLock::new();
+
+fn load_broad_unicode_system_courier_faces() -> Option<&'static [ParsedTtfFont; 4]> {
+    CACHED_BROAD_UNICODE_COURIER
         .get_or_init(|| {
             let search_dirs = font_search_dirs();
 
-            // User-installed Courier Prime override (in <exe>/fonts or system fonts)
-            let prime_candidates = [
-                ["CourierPrime-Regular.ttf", "Courier Prime.ttf", "courierprime.ttf"],
-                ["CourierPrime-Bold.ttf", "Courier Prime Bold.ttf", "courierprimeb.ttf"],
-                ["CourierPrime-Italic.ttf", "Courier Prime Italic.ttf", "courierprimei.ttf"],
-                ["CourierPrime-BoldItalic.ttf", "Courier Prime Bold Italic.ttf", "courierprimebi.ttf"],
-            ];
-            if let Some(fam) = try_load_family(
-                &search_dirs,
-                &prime_candidates,
-                [
-                    "CourierPrime",
-                    "CourierPrime-Bold",
-                    "CourierPrime-Italic",
-                    "CourierPrime-BoldItalic",
-                ],
-            ) {
-                return Some(fam.faces);
-            }
-
             // Broad-Unicode system monospace (Courier New / Liberation Mono / DejaVu Sans Mono):
-            // covers Greek, Cyrillic, Hebrew, Arabic, Latin Extended, Euro, smart quotes.
+            // intentionally skips system Courier Prime so Greek, Cyrillic, Hebrew, and Arabic
+            // upgrade cleanly even when Courier Prime is installed in OS fonts.
             let cour_candidates = [
                 ["cour.ttf", "Courier New.ttf", "LiberationMono-Regular.ttf"],
                 ["courbd.ttf", "Courier New Bold.ttf", "LiberationMono-Bold.ttf"],
@@ -561,6 +600,35 @@ fn load_system_courier_faces() -> Option<&'static [ParsedTtfFont; 4]> {
         .as_ref()
 }
 
+fn load_system_courier_faces() -> Option<&'static [ParsedTtfFont; 4]> {
+    CACHED_SYSTEM_COURIER
+        .get_or_init(|| {
+            let search_dirs = font_search_dirs();
+
+            // User-installed Courier Prime override (in <exe>/fonts or system fonts)
+            let prime_candidates = [
+                ["CourierPrime-Regular.ttf", "Courier Prime.ttf", "courierprime.ttf"],
+                ["CourierPrime-Bold.ttf", "Courier Prime Bold.ttf", "courierprimeb.ttf"],
+                ["CourierPrime-Italic.ttf", "Courier Prime Italic.ttf", "courierprimei.ttf"],
+                ["CourierPrime-BoldItalic.ttf", "Courier Prime Bold Italic.ttf", "courierprimebi.ttf"],
+            ];
+            if let Some(fam) = try_load_family(
+                &search_dirs,
+                &prime_candidates,
+                [
+                    "CourierPrime",
+                    "CourierPrime-Bold",
+                    "CourierPrime-Italic",
+                    "CourierPrime-BoldItalic",
+                ],
+            ) {
+                return Some(fam.faces);
+            }
+            load_broad_unicode_system_courier_faces().cloned()
+        })
+        .as_ref()
+}
+
 impl EmbeddedCourierFamily {
     fn from_faces(faces: [ParsedTtfFont; 4]) -> Self {
         Self {
@@ -587,7 +655,11 @@ impl EmbeddedCourierFamily {
         if let Some(prime) = load_bundled_courier_prime_faces() {
             let mut missing_in_prime = false;
             for ch in chars_iter {
-                if !ch.is_control() && ch != ' ' && prime[0].glyph_id(ch) == 0 {
+                // Bundled Courier Prime covers all printable ASCII (0x20..=0x7E)
+                if ch.is_ascii() {
+                    continue;
+                }
+                if !ch.is_control() && prime[0].glyph_id(ch) == 0 {
                     missing_in_prime = true;
                     break;
                 }
@@ -595,7 +667,7 @@ impl EmbeddedCourierFamily {
             if !missing_in_prime {
                 return Some(Self::from_faces(prime.clone()));
             }
-            if let Some(sys) = load_system_courier_faces() {
+            if let Some(sys) = load_broad_unicode_system_courier_faces() {
                 return Some(Self::from_faces(sys.clone()));
             }
             return Some(Self::from_faces(prime.clone()));
@@ -604,7 +676,7 @@ impl EmbeddedCourierFamily {
     }
 
     /// Discover bundled Courier Prime (SIL OFL) or system Courier New / Liberation Mono TTF files.
-    /// Parsed font faces are cached globally in RAM via `OnceLock` + `Arc<Vec<u8>>` so repeated
+    /// Parsed font faces are cached globally in RAM via `OnceLock` + `FontBytes` so repeated
     /// PDF / Diff PDF exports incur zero disk I/O and zero font re-parsing overhead!
     pub fn load_system_courier() -> Option<Self> {
         if let Some(sys) = load_system_courier_faces() {
@@ -613,25 +685,41 @@ impl EmbeddedCourierFamily {
         load_bundled_courier_prime_faces().map(|f| Self::from_faces(f.clone()))
     }
 
-    /// Encode UTF-8 text as a PDF Identity-H 2-byte hex string `<GGGG...>` and record every glyph
-    /// in the face's `/ToUnicode` map.
-    pub fn encode_hex(&mut self, face_idx: usize, text: &str) -> String {
+    /// Encode UTF-8 text as a PDF Identity-H 2-byte hex string `<GGGG...>` and append directly
+    /// into `out`, recording every glyph in the face's `/ToUnicode` map with zero `core::fmt`.
+    pub fn encode_hex_into(&mut self, face_idx: usize, text: &str, out: &mut String) {
+        const HEX: &[u8; 16] = b"0123456789ABCDEF";
         let idx = face_idx.min(3);
-        let mut out = String::with_capacity(text.chars().count() * 4 + 2);
+        let face = &self.faces[idx];
+        let used = &mut self.used_gids[idx];
+        out.reserve(text.len() * 4 + 2);
         out.push('<');
         for ch in text.chars() {
-            let mut gid = self.faces[idx].glyph_id(ch);
+            let mut gid = face.glyph_id(ch);
             let mapped_ch = if gid == 0 && ch != ' ' {
-                gid = self.faces[idx].glyph_id('?');
+                gid = face.glyph_id('?');
                 '?'
             } else {
                 ch
             };
-            self.used_gids[idx].entry(gid).or_insert(mapped_ch);
-            use std::fmt::Write;
-            let _ = write!(&mut out, "{:04X}", gid);
+            used.entry(gid).or_insert(mapped_ch);
+            let b0 = HEX[((gid >> 12) & 0xF) as usize] as char;
+            let b1 = HEX[((gid >> 8) & 0xF) as usize] as char;
+            let b2 = HEX[((gid >> 4) & 0xF) as usize] as char;
+            let b3 = HEX[(gid & 0xF) as usize] as char;
+            out.push(b0);
+            out.push(b1);
+            out.push(b2);
+            out.push(b3);
         }
         out.push('>');
+    }
+
+    /// Encode UTF-8 text as a PDF Identity-H 2-byte hex string `<GGGG...>` and record every glyph
+    /// in the face's `/ToUnicode` map.
+    pub fn encode_hex(&mut self, face_idx: usize, text: &str) -> String {
+        let mut out = String::with_capacity(text.len() * 4 + 2);
+        self.encode_hex_into(face_idx, text, &mut out);
         out
     }
 
@@ -798,6 +886,3 @@ fn read_u32(b: &[u8], off: usize) -> Option<u32> {
     let slice = b.get(off..off + 4)?;
     Some(u32::from_be_bytes([slice[0], slice[1], slice[2], slice[3]]))
 }
-
-#[allow(dead_code)]
-fn _path_unused(_: &Path) {}

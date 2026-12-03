@@ -9,10 +9,12 @@ export function useSmartType(
 ) {
   const [smartIndex, setSmartIndex] = useState(0);
   const [smartDismissed, setSmartDismissed] = useState(false);
+  const [smartUserNavigated, setSmartUserNavigated] = useState(false);
 
   useEffect(() => {
     setSmartIndex(0);
     setSmartDismissed(false);
+    setSmartUserNavigated(false);
   }, [selectedBlockIndex, activeText]);
 
   const smartSuggestions = useMemo(() => {
@@ -91,6 +93,8 @@ export function useSmartType(
     setSmartIndex,
     smartDismissed,
     setSmartDismissed,
+    smartUserNavigated,
+    setSmartUserNavigated,
     smartSuggestions,
   };
 }

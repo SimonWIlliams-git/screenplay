@@ -1,7 +1,7 @@
 {
   "name": "screenplay",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Fast, lightweight, open-source cinema screenwriting studio built with Rust, Tauri v2, and React.",
   "license": "GPL-3.0-or-later",
   "repository": {

@@ -148,14 +148,15 @@ pub fn diff_words(old_text: &str, new_text: &str) -> Vec<DiffToken> {
 
     let m = a.len();
     let n = b.len();
-    let mut dp = vec![vec![0u32; n + 1]; m + 1];
+    let stride = n + 1;
+    let mut dp = vec![0u32; (m + 1) * stride];
     for i in (0..m).rev() {
         for j in (0..n).rev() {
-            if a[i] == b[j] {
-                dp[i][j] = dp[i + 1][j + 1] + 1;
+            dp[i * stride + j] = if a[i] == b[j] {
+                dp[(i + 1) * stride + (j + 1)] + 1
             } else {
-                dp[i][j] = dp[i + 1][j].max(dp[i][j + 1]);
-            }
+                dp[(i + 1) * stride + j].max(dp[i * stride + (j + 1)])
+            };
         }
     }
 
@@ -167,7 +168,7 @@ pub fn diff_words(old_text: &str, new_text: &str) -> Vec<DiffToken> {
             push_merged_token(&mut raw, DiffTokenKind::Equal, a[i]);
             i += 1;
             j += 1;
-        } else if dp[i + 1][j] >= dp[i][j + 1] {
+        } else if dp[(i + 1) * stride + j] >= dp[i * stride + (j + 1)] {
             push_merged_token(&mut raw, DiffTokenKind::Delete, a[i]);
             i += 1;
         } else {
@@ -204,25 +205,31 @@ fn push_merged_token(out: &mut Vec<DiffToken>, kind: DiffTokenKind, text: &str) 
 
 /// Similarity ratio [0.0..1.0] between two paragraphs based on shared lowercase words.
 fn word_overlap_score(a: &str, b: &str) -> f64 {
-    let wa: Vec<String> = a.split_whitespace().map(|w| w.to_lowercase()).collect();
-    let wb: Vec<String> = b.split_whitespace().map(|w| w.to_lowercase()).collect();
-    if wa.is_empty() || wb.is_empty() {
+    let mut counts = std::collections::HashMap::<String, usize>::new();
+    let mut wa_len = 0usize;
+    for w in a.split_whitespace() {
+        wa_len += 1;
+        *counts.entry(w.to_lowercase()).or_insert(0) += 1;
+    }
+    if wa_len == 0 {
         return 0.0;
     }
-    let mut counts = std::collections::HashMap::<String, usize>::new();
-    for w in &wa {
-        *counts.entry(w.clone()).or_insert(0) += 1;
-    }
+    let mut wb_len = 0usize;
     let mut shared = 0usize;
-    for w in &wb {
-        if let Some(c) = counts.get_mut(w) {
+    for w in b.split_whitespace() {
+        wb_len += 1;
+        let lw = w.to_lowercase();
+        if let Some(c) = counts.get_mut(&lw) {
             if *c > 0 {
                 *c -= 1;
                 shared += 1;
             }
         }
     }
-    (2.0 * shared as f64) / ((wa.len() + wb.len()) as f64)
+    if wb_len == 0 {
+        return 0.0;
+    }
+    (2.0 * shared as f64) / ((wa_len + wb_len) as f64)
 }
 
 /// Compute a full visual Track-Changes diff between `baseline` (old) and `current` (new).
@@ -330,15 +337,17 @@ fn compute_paragraph_anchors(old_p: &[FlatPara], new_p: &[FlatPara]) -> Vec<(usi
     let on = n - prefix - suffix;
     if om > 0 && on > 0 {
         if om * on <= 900_000 {
-            // Exact LCS DP on the middle slice
-            let mut dp = vec![vec![0u32; on + 1]; om + 1];
+            // Exact flat 1D LCS DP on the middle slice (single allocation, cache-friendly)
+            let stride = on + 1;
+            let mut dp = vec![0u32; (om + 1) * stride];
             for i in (0..om).rev() {
+                let key_i = old_p[prefix + i].norm_key.as_str();
                 for j in (0..on).rev() {
-                    if old_p[prefix + i].norm_key == new_p[prefix + j].norm_key {
-                        dp[i][j] = dp[i + 1][j + 1] + 1;
+                    dp[i * stride + j] = if key_i == new_p[prefix + j].norm_key.as_str() {
+                        dp[(i + 1) * stride + (j + 1)] + 1
                     } else {
-                        dp[i][j] = dp[i + 1][j].max(dp[i][j + 1]);
-                    }
+                        dp[(i + 1) * stride + j].max(dp[i * stride + (j + 1)])
+                    };
                 }
             }
             let mut i = 0;
@@ -348,7 +357,7 @@ fn compute_paragraph_anchors(old_p: &[FlatPara], new_p: &[FlatPara]) -> Vec<(usi
                     anchors.push((prefix + i, prefix + j));
                     i += 1;
                     j += 1;
-                } else if dp[i + 1][j] >= dp[i][j + 1] {
+                } else if dp[(i + 1) * stride + j] >= dp[i * stride + (j + 1)] {
                     i += 1;
                 } else {
                     j += 1;
@@ -519,21 +528,28 @@ pub fn export_diff_pdf(
     let char_w = 6.0; // Courier 10pt = 6pt per glyph
     let line_h = 13.5;
 
+    use std::fmt::Write as _;
+
+    let filtered: Vec<&DiffEntry> = report
+        .entries
+        .iter()
+        .filter(|e| !changes_only || e.kind != DiffEntryKind::Equal)
+        .collect();
+
     let diff_chars = doc
         .title_page
         .title
         .chars()
         .chain(report.baseline_label.chars())
         .chain(
-            report
-                .entries
+            filtered
                 .iter()
                 .flat_map(|e| e.tokens.iter().flat_map(|t| t.text.chars())),
         );
     let mut ttf_family = EmbeddedCourierFamily::load_for_chars(diff_chars);
 
     let mut page_streams: Vec<String> = Vec::new();
-    let mut cur_stream = String::new();
+    let mut cur_stream = String::with_capacity(4096);
     let mut cur_y = page_h - top_margin;
     let mut page_num = 1usize;
 
@@ -565,29 +581,25 @@ pub fn export_diff_pdf(
             pnum
         );
         let enc_header = encode_pdf_str(fam, 1, &header);
-        stream.push_str(&format!(
-            "0.42 0.45 0.50 rg BT /F2 8.5 Tf {:.2} {:.2} Td {} Tj ET\n",
+        let _ = writeln!(
+            stream,
+            "0.42 0.45 0.50 rg BT /F2 8.5 Tf {:.2} {:.2} Td {} Tj ET",
             left_margin,
             page_h - 36.0,
             enc_header
-        ));
-        stream.push_str(&format!(
-            "0.82 0.84 0.88 RG 0.6 w {:.2} {:.2} m {:.2} {:.2} l S\n",
+        );
+        let _ = writeln!(
+            stream,
+            "0.82 0.84 0.88 RG 0.6 w {:.2} {:.2} m {:.2} {:.2} l S",
             left_margin,
             page_h - 42.0,
             page_w - right_margin,
             page_h - 42.0
-        ));
+        );
         *y_out = page_h - top_margin;
     };
 
     start_page(&mut cur_stream, page_num, &mut cur_y, &mut ttf_family);
-
-    let filtered: Vec<&DiffEntry> = report
-        .entries
-        .iter()
-        .filter(|e| !changes_only || e.kind != DiffEntryKind::Equal)
-        .collect();
 
     for entry in filtered {
         let indent_extra = match entry.element_type.as_str() {
@@ -650,7 +662,8 @@ pub fn export_diff_pdf(
         let page_usable_h = (page_h - top_margin - bottom_margin).max(line_h * 2.0);
         let need_h = (lines.len() as f64) * line_h + 6.0;
         if need_h <= page_usable_h && cur_y - need_h < bottom_margin {
-            page_streams.push(cur_stream.clone());
+            page_streams.push(std::mem::take(&mut cur_stream));
+            cur_stream.reserve(4096);
             page_num += 1;
             start_page(&mut cur_stream, page_num, &mut cur_y, &mut ttf_family);
         }
@@ -661,19 +674,21 @@ pub fn export_diff_pdf(
 
         for segs in &lines {
             if cur_y - line_h < bottom_margin {
-                page_streams.push(cur_stream.clone());
+                page_streams.push(std::mem::take(&mut cur_stream));
+                cur_stream.reserve(4096);
                 page_num += 1;
                 start_page(&mut cur_stream, page_num, &mut cur_y, &mut ttf_family);
             }
             if let Some(col) = bar_color {
-                cur_stream.push_str(&format!(
-                    "{} RG 2.0 w {:.2} {:.2} m {:.2} {:.2} l S\n",
+                let _ = writeln!(
+                    cur_stream,
+                    "{} RG 2.0 w {:.2} {:.2} m {:.2} {:.2} l S",
                     col,
                     left_margin - 12.0,
                     cur_y + 9.0,
                     left_margin - 12.0,
                     cur_y - 3.5
-                ));
+                );
             }
             let mut x = x_start;
             for (kind, txt) in segs {
@@ -684,19 +699,21 @@ pub fn export_diff_pdf(
                     DiffTokenKind::Delete => ("0.78 0.14 0.16", Some(("0.78 0.14 0.16", 3.2))),
                 };
                 let enc_txt = encode_pdf_str(&mut ttf_family, face_idx, txt);
-                cur_stream.push_str(&format!(
-                    "{} rg BT {} {:.1} Tf {:.2} {:.2} Td {} Tj ET\n",
+                let _ = writeln!(
+                    cur_stream,
+                    "{} rg BT {} {:.1} Tf {:.2} {:.2} Td {} Tj ET",
                     rgb_fill, font_name, font_size, x, cur_y, enc_txt
-                ));
+                );
                 if let Some((stroke_col, dy)) = rgb_stroke {
-                    cur_stream.push_str(&format!(
-                        "{} RG 0.75 w {:.2} {:.2} m {:.2} {:.2} l S\n",
+                    let _ = writeln!(
+                        cur_stream,
+                        "{} RG 0.75 w {:.2} {:.2} m {:.2} {:.2} l S",
                         stroke_col,
                         x,
                         cur_y + dy,
                         x + w,
                         cur_y + dy
-                    ));
+                    );
                 }
                 x += w;
             }

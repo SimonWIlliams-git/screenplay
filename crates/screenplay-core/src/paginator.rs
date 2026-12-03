@@ -1,6 +1,7 @@
 use crate::metrics::*;
 use crate::model::*;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -168,7 +169,7 @@ fn base_character_name(raw: &str) -> String {
         .next()
         .unwrap_or("")
         .trim()
-        .to_ascii_uppercase()
+        .to_uppercase()
 }
 
 /// Normalize an element's line spacing multiplier (`1.0`, `1.5`, `2.0`, etc.).
@@ -554,7 +555,6 @@ struct CachedWrap {
     revision_id: Option<u32>,
     extra_suffix: Option<String>,
     runs: Vec<TextRun>,
-    setting: ElementSetting,
     lines: Arc<Vec<WrappedLine>>,
 }
 
@@ -587,7 +587,7 @@ pub struct PaginationWrapCache {
     block_fingerprints: Vec<u64>,
     cached_pages: Vec<Arc<LayoutPage>>,
     cached_scenes: Vec<SceneLayoutSummary>,
-    checkpoints: Vec<PaginationCheckpoint>,
+    checkpoints: Vec<Arc<PaginationCheckpoint>>,
 }
 
 impl PaginationWrapCache {
@@ -762,12 +762,13 @@ fn doc_wrap_fingerprint(doc: &Document) -> u64 {
     h.finish()
 }
 
-fn wrap_paragraph_with_doc(
-    doc: &Document,
+fn wrap_paragraph_with_doc<'a>(
+    doc: &'a Document,
     para: &Paragraph,
     extra_suffix: Option<&str>,
     cache: &mut PaginationWrapCache,
-) -> (ElementSetting, Arc<Vec<WrappedLine>>) {
+) -> (Cow<'a, ElementSetting>, Arc<Vec<WrappedLine>>) {
+    let setting = doc.setting_for_ref(&para.element_type);
     if !para.id.is_empty() {
         if let Some(entry) = cache.entries.get(para.id.as_str()) {
             if entry.element_type == para.element_type
@@ -777,12 +778,11 @@ fn wrap_paragraph_with_doc(
                 && entry.extra_suffix.as_deref() == extra_suffix
                 && entry.runs == para.runs
             {
-                return (entry.setting.clone(), Arc::clone(&entry.lines));
+                return (setting, Arc::clone(&entry.lines));
             }
         }
     }
 
-    let setting = doc.setting_for(&para.element_type);
     let left_in = para.left_indent_override.unwrap_or(setting.left_indent_in);
     let right_in = para.right_indent_override.unwrap_or(setting.right_indent_in);
 
@@ -823,7 +823,6 @@ fn wrap_paragraph_with_doc(
                 revision_id: para.revision_id,
                 extra_suffix: extra_suffix.map(str::to_string),
                 runs: para.runs.clone(),
-                setting: setting.clone(),
                 lines: Arc::clone(&lines),
             },
         );
@@ -833,15 +832,37 @@ fn wrap_paragraph_with_doc(
 }
 
 /// Paginate an entire `Document` deterministically using Final Draft 13 screenplay layout rules.
+/// Uses one-shot mode (skips persistent fingerprint & checkpoint snapshots).
 pub fn paginate(doc: &Document) -> LayoutDocument {
     let mut cache = PaginationWrapCache::new();
-    paginate_with_cache(doc, &mut cache)
+    paginate_impl(doc, &mut cache, None, true)
 }
 
 /// Paginate a `Document` reusing a persistent `PaginationWrapCache` and scene-boundary
 /// incremental checkpoints across edits.
 /// Guaranteed bit-for-bit identical to `paginate(doc)`.
 pub fn paginate_with_cache(doc: &Document, cache: &mut PaginationWrapCache) -> LayoutDocument {
+    paginate_impl(doc, cache, None, false)
+}
+
+/// Paginate a `Document` when only a single known block (`dirty_block`) was edited and the
+/// block count did not change — updates only that block's fingerprint in O(1) instead of
+/// SipHashing all ~3,000 blocks on every keystroke!
+/// Guaranteed bit-for-bit identical to `paginate(doc)`.
+pub fn paginate_with_cache_dirty(
+    doc: &Document,
+    cache: &mut PaginationWrapCache,
+    dirty_block: Option<usize>,
+) -> LayoutDocument {
+    paginate_impl(doc, cache, dirty_block, false)
+}
+
+fn paginate_impl(
+    doc: &Document,
+    cache: &mut PaginationWrapCache,
+    dirty_block_hint: Option<usize>,
+    one_shot: bool,
+) -> LayoutDocument {
     cache.sync_for_doc(doc);
     let mut pb = PageBuilder::new(doc);
     let max_lines = pb.max_lines;
@@ -869,29 +890,69 @@ pub fn paginate_with_cache(doc: &Document, cache: &mut PaginationWrapCache) -> L
         None
     };
 
-    let pag_fp = doc_pagination_fingerprint(doc, last_locked_scene_idx);
-    let new_block_fps: Vec<u64> = doc.blocks.iter().map(block_fingerprint).collect();
+    let pag_fp = if one_shot {
+        0
+    } else {
+        doc_pagination_fingerprint(doc, last_locked_scene_idx)
+    };
 
-    let mut next_checkpoints: Vec<PaginationCheckpoint> = Vec::new();
+    // O(1) fingerprint update when caller tells us the single mutated block index!
+    let mut used_single_dirty_hint = false;
+    let mut hint_changed = true;
+    let new_block_fps: Vec<u64> = if one_shot {
+        Vec::new()
+    } else if let Some(d_idx) = dirty_block_hint {
+        if cache.pagination_fingerprint == pag_fp
+            && !cache.cached_pages.is_empty()
+            && cache.block_fingerprints.len() == doc.blocks.len()
+            && d_idx < doc.blocks.len()
+        {
+            used_single_dirty_hint = true;
+            let new_fp = block_fingerprint(&doc.blocks[d_idx]);
+            hint_changed = cache.block_fingerprints[d_idx] != new_fp;
+            let mut fps = std::mem::take(&mut cache.block_fingerprints);
+            fps[d_idx] = new_fp;
+            fps
+        } else {
+            doc.blocks.iter().map(block_fingerprint).collect()
+        }
+    } else {
+        doc.blocks.iter().map(block_fingerprint).collect()
+    };
+
+    let mut next_checkpoints: Vec<Arc<PaginationCheckpoint>> = Vec::new();
     let mut last_cp_page: usize = 0;
     let mut tail_checkpoint_map: HashMap<usize, usize> = HashMap::new();
     let mut last_dirty_block: usize = doc.blocks.len();
     let mut spliced_tail = false;
 
-    if cache.pagination_fingerprint == pag_fp && !cache.cached_pages.is_empty() {
-        let common_len = new_block_fps.len().min(cache.block_fingerprints.len());
-        let mut first_dirty = common_len;
-        for k in 0..common_len {
-            if new_block_fps[k] != cache.block_fingerprints[k] {
-                first_dirty = k;
-                break;
+    if !one_shot && cache.pagination_fingerprint == pag_fp && !cache.cached_pages.is_empty() {
+        let (first_dirty, known_last_dirty) = if used_single_dirty_hint {
+            if !hint_changed {
+                (doc.blocks.len(), doc.blocks.len())
+            } else {
+                let d = dirty_block_hint.unwrap();
+                (d, d)
             }
-        }
+        } else {
+            let common_len = new_block_fps.len().min(cache.block_fingerprints.len());
+            let mut fd = common_len;
+            for k in 0..common_len {
+                if new_block_fps[k] != cache.block_fingerprints[k] {
+                    fd = k;
+                    break;
+                }
+            }
+            (fd, doc.blocks.len())
+        };
 
         // Exact O(1) fast path when the document is completely unchanged since the last layout
         if first_dirty == new_block_fps.len()
-            && new_block_fps.len() == cache.block_fingerprints.len()
+            && (used_single_dirty_hint || new_block_fps.len() == cache.block_fingerprints.len())
         {
+            if used_single_dirty_hint {
+                cache.block_fingerprints = new_block_fps;
+            }
             let pages = cache.cached_pages.clone();
             let scenes = cache.cached_scenes.clone();
             let total_pages = pages.len();
@@ -930,14 +991,19 @@ pub fn paginate_with_cache(doc: &Document, cache: &mut PaginationWrapCache) -> L
 
         if !cache.checkpoints.is_empty() {
             // Prepare suffix/tail convergence targets when block count is unchanged
-            if new_block_fps.len() == cache.block_fingerprints.len() {
-                let mut ld = first_dirty;
-                for k in (first_dirty..new_block_fps.len()).rev() {
-                    if new_block_fps[k] != cache.block_fingerprints[k] {
-                        ld = k;
-                        break;
+            if used_single_dirty_hint || new_block_fps.len() == cache.block_fingerprints.len() {
+                let ld = if used_single_dirty_hint {
+                    known_last_dirty
+                } else {
+                    let mut d = first_dirty;
+                    for k in (first_dirty..new_block_fps.len()).rev() {
+                        if new_block_fps[k] != cache.block_fingerprints[k] {
+                            d = k;
+                            break;
+                        }
                     }
-                }
+                    d
+                };
                 last_dirty_block = ld;
                 for (cidx, cp) in cache.checkpoints.iter().enumerate() {
                     if cp.block_index > last_dirty_block {
@@ -1037,7 +1103,8 @@ pub fn paginate_with_cache(doc: &Document, cache: &mut PaginationWrapCache) -> L
         }
 
         // Record a lightweight scene-boundary checkpoint every >= 1 completed page (capped at 256).
-        if i > 0
+        if !one_shot
+            && i > 0
             && next_checkpoints.len() < 256
             && pb.pages.len() > last_cp_page
             && matches!(
@@ -1047,7 +1114,7 @@ pub fn paginate_with_cache(doc: &Document, cache: &mut PaginationWrapCache) -> L
             && next_checkpoints.last().is_none_or(|c| c.block_index < i)
         {
             last_cp_page = pb.pages.len();
-            next_checkpoints.push(PaginationCheckpoint {
+            next_checkpoints.push(Arc::new(PaginationCheckpoint {
                 block_index: i,
                 completed_page_count: pb.pages.len(),
                 completed_scene_count: scenes.len(),
@@ -1063,7 +1130,7 @@ pub fn paginate_with_cache(doc: &Document, cache: &mut PaginationWrapCache) -> L
                 locked_a_scene_suffix,
                 last_speaker_in_scene: last_speaker_in_scene.clone(),
                 interrupted_by_action,
-            });
+            }));
         }
 
         match &doc.blocks[i] {
@@ -1075,18 +1142,39 @@ pub fn paginate_with_cache(doc: &Document, cache: &mut PaginationWrapCache) -> L
                 i += 1;
             }
             ContentBlock::Paragraph(para) => {
-                // Honor locked page break anchor if Pages are locked
+                // Honor locked page break anchor if Pages are locked; still honor explicit
+                // `starts_new_page` (e.g. TV Drama `New Act`) when no locked break overrides it.
                 if doc.locked_pages.pages_locked {
                     if let Some(target_lbl) = &para.locked_page_break {
                         if !pb.is_top_of_page() {
                             pb.start_new_page(doc, true, Some(target_lbl));
                         } else if pb.pages.is_empty() {
-                            // First page anchor
-                            if let Ok(num) = target_lbl.parse::<u32>() {
+                            // First page anchor (numeric or alpha suffix like "1A")
+                            let trimmed = target_lbl.trim();
+                            let num_end = trimmed
+                                .find(|c: char| !c.is_ascii_digit())
+                                .unwrap_or(trimmed.len());
+                            if let Ok(num) = trimmed[..num_end].parse::<u32>() {
                                 pb.base_page_number = num;
-                                pb.a_page_suffix = 0;
+                                let alpha = &trimmed[num_end..];
+                                pb.a_page_suffix = if alpha.is_empty() {
+                                    0
+                                } else {
+                                    let mut suf = 0u32;
+                                    for b in alpha.bytes() {
+                                        if b.is_ascii_alphabetic() {
+                                            suf = suf * 26 + (b.to_ascii_uppercase() - b'A') as u32 + 1;
+                                        }
+                                    }
+                                    suf
+                                };
                             }
                         }
+                    } else if (para.starts_new_page
+                        || doc.setting_for_ref(&para.element_type).starts_new_page)
+                        && !pb.is_top_of_page()
+                    {
+                        pb.start_new_page(doc, false, None);
                     }
                 } else if (para.starts_new_page
                     || doc.setting_for_ref(&para.element_type).starts_new_page)
@@ -1132,7 +1220,7 @@ pub fn paginate_with_cache(doc: &Document, cache: &mut PaginationWrapCache) -> L
                                 let mut k = i + 2;
                                 let mut paren_lines = 0usize;
                                 let mut paren_slots = 0usize;
-                                let mut first_dial: Option<(&Paragraph, ElementSetting, Arc<Vec<WrappedLine>>)> = None;
+                                let mut first_dial = None;
                                 let mut dial_lines = 0usize;
                                 let mut dial_slots = 0usize;
                                 while let Some(ContentBlock::Paragraph(dp)) = doc.blocks.get(k) {
@@ -1168,11 +1256,12 @@ pub fn paginate_with_cache(doc: &Document, cache: &mut PaginationWrapCache) -> L
                                     let min_b = 2usize.saturating_sub(paren_lines).max(1);
                                     let can_split = if doc.page_layout.break_dialogue_and_action_at_sentences {
                                         first_dial
-                                            .map(|(dp, ds, _)| {
+                                            .map(|(dp, ds, dl)| {
                                                 let l_in = dp.left_indent_override.unwrap_or(ds.left_indent_in);
                                                 let r_in = dp.right_indent_override.unwrap_or(ds.right_indent_in);
-                                                split_runs_at_sentence(
+                                                split_runs_at_sentence_with_wrapped(
                                                     &dp.runs,
+                                                    Some(dl.as_slice()),
                                                     &ds.style,
                                                     l_in,
                                                     r_in,
@@ -1213,8 +1302,9 @@ pub fn paginate_with_cache(doc: &Document, cache: &mut PaginationWrapCache) -> L
                                     let can_split = if doc.page_layout.break_dialogue_and_action_at_sentences {
                                         let l_in = np.left_indent_override.unwrap_or(s1.left_indent_in);
                                         let r_in = np.right_indent_override.unwrap_or(s1.right_indent_in);
-                                        split_runs_at_sentence(
+                                        split_runs_at_sentence_with_wrapped(
                                             &np.runs,
+                                            Some(l1.as_slice()),
                                             &s1.style,
                                             l_in,
                                             r_in,
@@ -1265,7 +1355,6 @@ pub fn paginate_with_cache(doc: &Document, cache: &mut PaginationWrapCache) -> L
                             pb.advance_blank_lines(sb);
                         }
 
-                        auto_scene_counter += 1;
                         let explicit_num = para
                             .scene_properties
                             .as_ref()
@@ -1274,8 +1363,12 @@ pub fn paginate_with_cache(doc: &Document, cache: &mut PaginationWrapCache) -> L
                         let scene_num_label = if let Some(exp) = &explicit_num {
                             last_locked_scene_base = Some(exp.clone());
                             locked_a_scene_suffix = 0;
-                            if let Ok(parsed) = exp.trim().parse::<usize>() {
-                                auto_scene_counter = parsed;
+                            let trimmed = exp.trim();
+                            let num_end = trimmed
+                                .find(|c: char| !c.is_ascii_digit())
+                                .unwrap_or(trimmed.len());
+                            if let Ok(parsed) = trimmed[..num_end].parse::<usize>() {
+                                auto_scene_counter = auto_scene_counter.max(parsed);
                             }
                             exp.clone()
                         } else if doc.locked_pages.scenes_locked {
@@ -1289,12 +1382,14 @@ pub fn paginate_with_cache(doc: &Document, cache: &mut PaginationWrapCache) -> L
                                     None => format!("{}1", suffix),
                                 }
                             } else {
+                                auto_scene_counter += 1;
                                 locked_a_scene_suffix = 0;
                                 let lbl = auto_scene_counter.to_string();
                                 last_locked_scene_base = Some(lbl.clone());
                                 lbl
                             }
                         } else {
+                            auto_scene_counter += 1;
                             auto_scene_counter.to_string()
                         };
                         let display_scene_num = if doc.page_layout.show_scene_numbers
@@ -1386,12 +1481,16 @@ pub fn paginate_with_cache(doc: &Document, cache: &mut PaginationWrapCache) -> L
                             }
                         }
 
-                        // Automatic Character Continueds check
+                        // Automatic Character Continueds check (respects custom/localized continuation markers)
                         let base_name = base_character_name(&para.plain_text());
-                        let already_has_contd = para
-                            .plain_text()
-                            .to_ascii_uppercase()
-                            .contains("CONT'D");
+                        let cue_upper = para.plain_text().to_uppercase();
+                        let custom_contd = doc
+                            .mores_and_continueds
+                            .character_continued_text
+                            .trim()
+                            .to_uppercase();
+                        let already_has_contd = cue_upper.contains("CONT'D")
+                            || (!custom_contd.is_empty() && cue_upper.contains(&custom_contd));
                         let auto_contd = doc.mores_and_continueds.automatic_character_continueds
                             && interrupted_by_action
                             && !already_has_contd
@@ -1444,11 +1543,13 @@ pub fn paginate_with_cache(doc: &Document, cache: &mut PaginationWrapCache) -> L
     };
     let total_pages = pages.len();
 
-    cache.pagination_fingerprint = pag_fp;
-    cache.block_fingerprints = new_block_fps;
-    cache.cached_pages = pages.clone();
-    cache.cached_scenes = scenes.clone();
-    cache.checkpoints = next_checkpoints;
+    if !one_shot {
+        cache.pagination_fingerprint = pag_fp;
+        cache.block_fingerprints = new_block_fps;
+        cache.cached_pages = pages.clone();
+        cache.cached_scenes = scenes.clone();
+        cache.checkpoints = next_checkpoints;
+    }
 
     // Estimate screen time: ~1 minute per page (refine using final page fill ratio)
     let estimated_minutes = if total_pages == 0 {
@@ -1656,6 +1757,13 @@ fn layout_standard_paragraph(
             // Move entire paragraph to next page (prevents orphan/widow)
             pb.start_new_page(doc, true, None);
         }
+    } else if pb.has_body_content() {
+        // Very long paragraph (> 1 full page): never overflow bottom margin or drop SpaceBefore
+        if avail_after_sb < 2 {
+            pb.start_new_page(doc, true, None);
+        } else {
+            pb.advance_blank_lines(sb);
+        }
     }
 
     // Emit across as many pages as needed (handles very long paragraphs > 1 page too)
@@ -1702,6 +1810,43 @@ fn layout_standard_paragraph(
     }
 }
 
+fn slice_runs_from_utf16(runs: &[TextRun], start_utf16: usize) -> Vec<TextRun> {
+    let mut out = Vec::new();
+    let mut cursor = 0usize;
+    for run in runs {
+        let run_u16 = run.text.encode_utf16().count();
+        let run_end = cursor + run_u16;
+        if run_end <= start_utf16 {
+            cursor = run_end;
+            continue;
+        }
+        if cursor >= start_utf16 {
+            out.push(run.clone());
+        } else {
+            let skip = start_utf16 - cursor;
+            let mut u16_acc = 0usize;
+            let mut byte_idx = run.text.len();
+            for (b, ch) in run.text.char_indices() {
+                if u16_acc >= skip {
+                    byte_idx = b;
+                    break;
+                }
+                u16_acc += ch.len_utf16();
+            }
+            if byte_idx < run.text.len() {
+                let mut cloned = run.clone();
+                cloned.text = run.text[byte_idx..].to_string();
+                out.push(cloned);
+            }
+        }
+        cursor = run_end;
+    }
+    if out.is_empty() {
+        out.push(TextRun::plain(String::new()));
+    }
+    out
+}
+
 fn layout_dialogue_group(
     doc: &Document,
     pb: &mut PageBuilder,
@@ -1715,7 +1860,7 @@ fn layout_dialogue_group(
     struct GroupItem<'a> {
         block_index: usize,
         para: &'a Paragraph,
-        setting: ElementSetting,
+        setting: Cow<'a, ElementSetting>,
         lines: Arc<Vec<WrappedLine>>,
     }
 
@@ -1824,6 +1969,9 @@ fn layout_dialogue_group(
     // When `BreakDialogueAndActionAtSentences` is active, Final Draft 13 refuses to start a
     // single-page dialogue block at the bottom of a page unless a genuine sentence boundary
     // fits within the remaining dialogue lines!
+    // Cache the probe result so the main loop reuses it directly without running split_runs_at_sentence twice!
+    type SplitProbeResult = (Vec<WrappedLine>, Vec<TextRun>, Vec<WrappedLine>);
+    let mut cached_first_dial_split: Option<(usize, usize, usize, SplitProbeResult)> = None;
     if can_split_on_current
         && doc.page_layout.break_dialogue_and_action_at_sentences
         && total_group_slots <= pb.max_lines
@@ -1831,9 +1979,10 @@ fn layout_dialogue_group(
         let avail_slots_for_first_dial = effective_remaining
             .saturating_sub(sb + leading_header_slots + more_reserve);
         let avail_for_first_dial = max_lines_in_slots(avail_slots_for_first_dial, first_dial_spacing);
-        if let Some(first_dial) = items
+        if let Some((first_dial_idx, first_dial)) = items
             .iter()
-            .find(|it| matches!(it.para.element_type, ElementType::Dialogue))
+            .enumerate()
+            .find(|(_, it)| matches!(it.para.element_type, ElementType::Dialogue))
         {
             if first_dial.lines.len() > avail_for_first_dial {
                 let l_in = first_dial
@@ -1844,8 +1993,9 @@ fn layout_dialogue_group(
                     .para
                     .right_indent_override
                     .unwrap_or(first_dial.setting.right_indent_in);
-                let has_sentence_split = split_runs_at_sentence(
+                let probe = split_runs_at_sentence_with_wrapped(
                     &first_dial.para.runs,
+                    Some(first_dial.lines.as_slice()),
                     &first_dial.setting.style,
                     l_in,
                     r_in,
@@ -1857,9 +2007,11 @@ fn layout_dialogue_group(
                     min_before_first_dial,
                     2,
                     true,
-                )
-                .is_some();
-                if !has_sentence_split {
+                );
+                if let Some(res) = probe {
+                    cached_first_dial_split =
+                        Some((first_dial_idx, avail_for_first_dial, min_before_first_dial, res));
+                } else {
                     can_split_on_current = false;
                 }
             }
@@ -1874,11 +2026,18 @@ fn layout_dialogue_group(
     }
 
     // Final Draft 13 preserves extensions like `(V.O.)` / `(O.S.)` in continued dialogue headers:
-    // e.g. `DAVID SHOUN (V.O.) (CONT'D)`. Only avoid duplicating `(CONT'D)`.
+    // e.g. `DAVID SHOUN (V.O.) (CONT'D)`. Avoid duplicating `(CONT'D)` or localized `dialogue_top_text`.
     let raw_char_upper = char_para.plain_text().trim().to_uppercase();
+    let top_marker_upper = doc
+        .mores_and_continueds
+        .dialogue_top_text
+        .trim()
+        .to_uppercase();
     let contd_header_text = if raw_char_upper.is_empty() {
         format!("{} {}", base_name, doc.mores_and_continueds.dialogue_top_text)
-    } else if raw_char_upper.contains("CONT'D") {
+    } else if raw_char_upper.contains("CONT'D")
+        || (!top_marker_upper.is_empty() && raw_char_upper.contains(&top_marker_upper))
+    {
         raw_char_upper
     } else {
         format!("{} {}", raw_char_upper, doc.mores_and_continueds.dialogue_top_text)
@@ -1919,6 +2078,7 @@ fn layout_dialogue_group(
         let left_in = it.para.left_indent_override.unwrap_or(it.setting.left_indent_in);
         let right_in = it.para.right_indent_override.unwrap_or(it.setting.right_indent_in);
         let mut active_runs = it.para.runs.clone();
+        let mut active_runs_base_utf16: usize = 0;
         let mut cur_lines: Vec<WrappedLine> = (*it.lines).clone();
         let mut first_segment = true;
 
@@ -1956,20 +2116,38 @@ fn layout_dialogue_group(
             if doc.page_layout.break_dialogue_and_action_at_sentences
                 && avail_for_text >= min_before_dial
             {
-                if let Some((left_wl, right_runs, right_wl)) = split_runs_at_sentence(
-                    &active_runs,
-                    &it.setting.style,
-                    left_in,
-                    right_in,
-                    it.setting.first_indent_in,
-                    &doc.page_layout,
-                    it.setting.size_pt,
-                    it.para.revision_id,
-                    avail_for_text,
-                    min_before_dial,
-                    min_after_dial,
-                    true,
-                ) {
+                let reused = if first_segment && min_after_dial == 2 {
+                    match cached_first_dial_split.as_ref() {
+                        Some((idx, av, mb, _))
+                            if *idx == item_idx
+                                && *av == avail_for_text
+                                && *mb == min_before_dial =>
+                        {
+                            cached_first_dial_split.take().map(|(_, _, _, r)| r)
+                        }
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                let split_res = reused.or_else(|| {
+                    split_runs_at_sentence_with_wrapped(
+                        &active_runs,
+                        Some(&cur_lines),
+                        &it.setting.style,
+                        left_in,
+                        right_in,
+                        it.setting.first_indent_in,
+                        &doc.page_layout,
+                        it.setting.size_pt,
+                        it.para.revision_id,
+                        avail_for_text,
+                        min_before_dial,
+                        min_after_dial,
+                        true,
+                    )
+                });
+                if let Some((left_wl, right_runs, right_wl)) = split_res {
                     push_wrapped_lines(doc, pb, it.para, it.block_index, align, &left_wl, LineKind::Content, spacing);
                     emit_dialogue_break(
                         doc,
@@ -1980,6 +2158,7 @@ fn layout_dialogue_group(
                         true,
                     );
                     active_runs = right_runs;
+                    active_runs_base_utf16 = 0;
                     cur_lines = right_wl;
                     first_segment = false;
                     continue;
@@ -2019,14 +2198,12 @@ fn layout_dialogue_group(
                     spacing,
                 );
                 cur_lines = cur_lines.split_off(n);
-                // Rebuild active_runs from remaining lines for any subsequent page breaks
-                active_runs = vec![TextRun::plain(
-                    cur_lines
-                        .iter()
-                        .map(|l| l.text.as_str())
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                )];
+                // Preserve inline styles, revisions, and hyphenation across subsequent page breaks
+                if let Some(first_rem) = cur_lines.first() {
+                    let rel = first_rem.char_start.saturating_sub(active_runs_base_utf16);
+                    active_runs = slice_runs_from_utf16(&active_runs, rel);
+                    active_runs_base_utf16 = first_rem.char_start;
+                }
                 emit_dialogue_break(
                     doc,
                     pb,
@@ -2058,13 +2235,11 @@ fn layout_dialogue_group(
                     spacing,
                 );
                 cur_lines = cur_lines.split_off(take);
-                active_runs = vec![TextRun::plain(
-                    cur_lines
-                        .iter()
-                        .map(|l| l.text.as_str())
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                )];
+                if let Some(first_rem) = cur_lines.first() {
+                    let rel = first_rem.char_start.saturating_sub(active_runs_base_utf16);
+                    active_runs = slice_runs_from_utf16(&active_runs, rel);
+                    active_runs_base_utf16 = first_rem.char_start;
+                }
                 if !cur_lines.is_empty() {
                     emit_dialogue_break(
                         doc,
@@ -2165,7 +2340,7 @@ fn layout_dual_dialogue(
     let wrap_column = |paras: &[Paragraph], base_left: f64, base_right: f64| -> Vec<(String, ElementType, Alignment, WrappedLine)> {
         let mut col = Vec::new();
         for p in paras {
-            let setting = doc.setting_for(&p.element_type);
+            let setting = doc.setting_for_ref(&p.element_type);
             let (l_in, r_in, align) = match p.element_type {
                 ElementType::Character => (base_left, base_right, Alignment::Center),
                 ElementType::Parenthetical => (base_left + 0.25, base_right - 0.10, Alignment::Left),

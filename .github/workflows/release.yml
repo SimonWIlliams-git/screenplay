@@ -67,3 +67,63 @@ jobs:
           prerelease: false
           includeUpdaterJson: true
           args: --config '{"bundle":{"createUpdaterArtifacts":true}}' ${{ matrix.args }}
+
+  publish-cli:
+    needs: publish-tauri
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-latest
+            target: ""
+            artifact: screenplay-cli-windows-x64.zip
+            bin: target/release/screenplay-cli.exe
+          - platform: macos-latest
+            target: aarch64-apple-darwin
+            artifact: screenplay-cli-macos-aarch64.tar.gz
+            bin: target/aarch64-apple-darwin/release/screenplay-cli
+          - platform: macos-latest
+            target: x86_64-apple-darwin
+            artifact: screenplay-cli-macos-x64.tar.gz
+            bin: target/x86_64-apple-darwin/release/screenplay-cli
+          - platform: ubuntu-22.04
+            target: ""
+            artifact: screenplay-cli-linux-x64.tar.gz
+            bin: target/release/screenplay-cli
+
+    runs-on: ${{ matrix.platform }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build screenplay-cli
+        shell: bash
+        run: |
+          if [ -n "${{ matrix.target }}" ]; then
+            cargo build --release -p screenplay-cli --target "${{ matrix.target }}"
+          else
+            cargo build --release -p screenplay-cli
+          fi
+
+      - name: Package & Upload screenplay-cli to Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION=$(grep -m1 '^version = "' Cargo.toml | cut -d'"' -f2)
+          TAG="v${VERSION}"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            powershell -NoProfile -Command "Compress-Archive -Path '${{ matrix.bin }}' -DestinationPath '${{ matrix.artifact }}' -Force"
+          else
+            tar -czf "${{ matrix.artifact }}" -C "$(dirname '${{ matrix.bin }}')" "$(basename '${{ matrix.bin }}')"
+          fi
+          gh release upload "$TAG" "${{ matrix.artifact }}" --clobber

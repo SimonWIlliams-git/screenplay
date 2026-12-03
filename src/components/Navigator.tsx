@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -23,8 +23,12 @@ import {
 import { t } from "../i18n";
 
 interface NavigatorProps {
-  doc: DocumentModel;
+  activeTabId: string;
+  docRef: React.RefObject<DocumentModel | null>;
   scenes: SceneLayoutSummary[];
+  sceneColors: Record<number, string>;
+  outlineGroups: OutlineGroup[];
+  bookmarks: Bookmark[];
   language: UiLanguage;
   selectedBlockIndex: number;
   onSelectScene: (scene: SceneLayoutSummary) => void;
@@ -50,8 +54,12 @@ const SCENE_COLOR_OPTIONS: { hex: string; labelIt: string; labelEn: string }[] =
 ];
 
 export const Navigator: React.FC<NavigatorProps> = React.memo(({
-  doc,
+  activeTabId,
+  docRef,
   scenes,
+  sceneColors,
+  outlineGroups,
+  bookmarks,
   language,
   selectedBlockIndex,
   onSelectScene,
@@ -66,6 +74,75 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
   const [query, setQuery] = useState("");
   const [dragFromOrd, setDragFromOrd] = useState<number | null>(null);
   const [dragOverOrd, setDragOverOrd] = useState<number | null>(null);
+  const navDragRef = useRef<{
+    fromOrd: number;
+    startX: number;
+    startY: number;
+    active: boolean;
+  } | null>(null);
+  const navDragOverRef = useRef<number | null>(null);
+  const navDragCleanupRef = useRef<(() => void) | null>(null);
+  const suppressClickRef = useRef(false);
+  const onReorderSceneRef = useRef(onReorderScene);
+  onReorderSceneRef.current = onReorderScene;
+
+  useEffect(() => {
+    return () => {
+      navDragCleanupRef.current?.();
+      navDragCleanupRef.current = null;
+    };
+  }, []);
+
+  const startSceneDrag = (fromOrd: number, startX: number, startY: number) => {
+    navDragCleanupRef.current?.();
+    navDragRef.current = { fromOrd, startX, startY, active: false };
+    const onPointerMove = (e: PointerEvent) => {
+      const st = navDragRef.current;
+      if (!st) return;
+      if (!st.active) {
+        if (Math.hypot(e.clientX - st.startX, e.clientY - st.startY) < 6) return;
+        st.active = true;
+        setDragFromOrd(st.fromOrd);
+        setColorMenu(null);
+      }
+      const hit = document.elementFromPoint(e.clientX, e.clientY);
+      const row = hit?.closest<HTMLElement>("[data-nav-scene-ord]");
+      const over = row ? parseInt(row.dataset.navSceneOrd || "", 10) : NaN;
+      const nextOver = Number.isFinite(over) ? over : null;
+      if (navDragOverRef.current !== nextOver) {
+        navDragOverRef.current = nextOver;
+        setDragOverOrd(nextOver);
+      }
+    };
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", endDrag);
+      window.removeEventListener("pointercancel", endDrag);
+      if (navDragCleanupRef.current === cleanup) navDragCleanupRef.current = null;
+    };
+    const endDrag = () => {
+      const st = navDragRef.current;
+      navDragRef.current = null;
+      const target = navDragOverRef.current;
+      navDragOverRef.current = null;
+      setDragFromOrd(null);
+      setDragOverOrd(null);
+      cleanup();
+      if (st?.active) {
+        suppressClickRef.current = true;
+        window.setTimeout(() => {
+          suppressClickRef.current = false;
+        }, 0);
+        if (target !== null && target !== st.fromOrd) {
+          onReorderSceneRef.current(st.fromOrd, target);
+        }
+      }
+    };
+    navDragCleanupRef.current = cleanup;
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", endDrag);
+    window.addEventListener("pointercancel", endDrag);
+  };
   const [newBookmarkLabel, setNewBookmarkLabel] = useState("");
   const [newGroupTitle, setNewGroupTitle] = useState("");
   const [newGroupKind, setNewGroupKind] = useState<"act" | "sequence">("act");
@@ -76,6 +153,10 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
     left: number;
     top: number;
   } | null>(null);
+
+  useEffect(() => {
+    setColorMenu(null);
+  }, [activeTabId, navTab]);
 
   useEffect(() => {
     if (!colorMenu) return;
@@ -92,9 +173,6 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
       window.removeEventListener("scroll", close, true);
     };
   }, [colorMenu]);
-
-  const outlineGroups = doc.outline_groups ?? [];
-  const bookmarks = doc.bookmarks ?? [];
 
   const isFiltered = query.trim().length > 0;
   const queryLower = query.trim().toLowerCase();
@@ -113,21 +191,18 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
     [scenes, queryLower]
   );
 
-  const sceneColorFor = (blockIndex: number): string | null => {
-    const blk = doc.blocks[blockIndex];
-    if (blk?.kind === "Paragraph") {
-      return blk.data.scene_properties?.color ?? null;
-    }
-    return null;
-  };
+  const sceneColorFor = (blockIndex: number): string | null => sceneColors[blockIndex] ?? null;
 
   // Build hierarchical Outline tree ONLY when the Outline tab is active!
   const outlineTree = useMemo(() => {
     if (navTab !== "outline") return [];
+    const curDoc = docRef.current;
     const resolved = outlineGroups
       .map((g) => ({
         group: g,
-        startIdx: resolveBlockIndex(doc, g.paragraph_id, g.start_block_index),
+        startIdx: curDoc
+          ? resolveBlockIndex(curDoc, g.paragraph_id, g.start_block_index)
+          : g.start_block_index,
       }))
       .sort((a, b) => a.startIdx - b.startIdx);
     const items: {
@@ -153,9 +228,11 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
       items.push({ group: g, scenes: members });
     }
     return items;
-  }, [navTab, doc, outlineGroups, filtered]);
+  }, [navTab, docRef, outlineGroups, filtered]);
 
   const handleAddOutlineGroup = () => {
+    const curDoc = docRef.current;
+    if (!curDoc) return;
     const title =
       newGroupTitle.trim() ||
       (newGroupKind === "act"
@@ -165,8 +242,12 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
           }`);
     // Anchor at the nearest scene start at or before selectedBlockIndex
     let anchor = selectedBlockIndex;
-    const owningScene = [...scenes].reverse().find((s) => s.block_index <= selectedBlockIndex);
-    if (owningScene) anchor = owningScene.block_index;
+    for (let i = scenes.length - 1; i >= 0; i--) {
+      if (scenes[i].block_index <= selectedBlockIndex) {
+        anchor = scenes[i].block_index;
+        break;
+      }
+    }
 
     const next: OutlineGroup = {
       id: crypto.randomUUID(),
@@ -174,7 +255,7 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
       title,
       color: newGroupColor,
       start_block_index: anchor,
-      paragraph_id: blockIdAt(doc, anchor),
+      paragraph_id: blockIdAt(curDoc, anchor),
       collapsed: false,
     };
     onUpdateOutlineGroups([...outlineGroups, next]);
@@ -182,7 +263,9 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
   };
 
   const handleAddBookmark = () => {
-    const blk = doc.blocks[selectedBlockIndex];
+    const curDoc = docRef.current;
+    if (!curDoc) return;
+    const blk = curDoc.blocks[selectedBlockIndex];
     const fallback =
       blk?.kind === "Paragraph"
         ? paragraphPlainText(blk.data).slice(0, 32) || `Block #${selectedBlockIndex + 1}`
@@ -191,7 +274,7 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
       id: crypto.randomUUID(),
       label: newBookmarkLabel.trim() || fallback,
       block_index: selectedBlockIndex,
-      paragraph_id: blockIdAt(doc, selectedBlockIndex),
+      paragraph_id: blockIdAt(curDoc, selectedBlockIndex),
       color: "#E8B94F",
     };
     onUpdateBookmarks([...bookmarks, bm]);
@@ -204,31 +287,24 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
     return (
       <div
         key={sc.paragraph_id}
-        draggable={!isFiltered && navTab === "scenes"}
-        onDragStart={() => setDragFromOrd(ord)}
-        onDragOver={(e) => {
-          if (!isFiltered && navTab === "scenes") {
-            e.preventDefault();
-            setDragOverOrd(ord);
-          }
-        }}
-        onDragLeave={() => setDragOverOrd(null)}
-        onDrop={(e) => {
-          e.preventDefault();
-          if (dragFromOrd !== null && dragFromOrd !== ord) {
-            onReorderScene(dragFromOrd, ord);
-          }
-          setDragFromOrd(null);
-          setDragOverOrd(null);
+        data-nav-scene-ord={!isFiltered && navTab === "scenes" ? ord : undefined}
+        onPointerDown={(e) => {
+          if (e.button !== 0 || isFiltered || navTab !== "scenes") return;
+          if ((e.target as HTMLElement | null)?.closest(".scene-item-actions")) return;
+          startSceneDrag(ord, e.clientX, e.clientY);
         }}
         className={`scene-item ${isSelected ? "selected" : ""} ${
-          dragOverOrd === ord ? "drag-over" : ""
+          dragOverOrd === ord && dragFromOrd !== ord ? "drag-over" : ""
         } ${sc.omitted ? "omitted" : ""}`}
         style={{
           borderLeft: scColor ? `3px solid ${scColor}` : undefined,
           paddingLeft: compact ? 10 : undefined,
+          opacity: dragFromOrd === ord ? 0.55 : undefined,
         }}
-        onClick={() => onSelectScene(sc)}
+        onClick={() => {
+          if (suppressClickRef.current) return;
+          onSelectScene(sc);
+        }}
         title={`${sc.heading} (Page ${sc.start_page}, ${sc.length_eighths} pgs)`}
       >
         <div className="scene-item-top">
@@ -276,7 +352,7 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
                 return;
               }
               const rect = e.currentTarget.getBoundingClientRect();
-              const menuHeight = 250;
+              const menuHeight = 295;
               const top =
                 rect.bottom + 6 + menuHeight > window.innerHeight
                   ? Math.max(8, rect.top - menuHeight - 6)
@@ -378,7 +454,10 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
             </div>
           ) : (
             bookmarks.map((bm) => {
-              const liveIdx = resolveBlockIndex(doc, bm.paragraph_id, bm.block_index);
+              const curDoc = docRef.current;
+              const liveIdx = curDoc
+                ? resolveBlockIndex(curDoc, bm.paragraph_id, bm.block_index)
+                : bm.block_index;
               return (
                 <div
                   key={bm.id}

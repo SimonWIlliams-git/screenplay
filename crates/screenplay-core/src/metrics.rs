@@ -70,7 +70,7 @@ pub fn max_chars_for_width(layout: &PageLayout, width_in: f64, font_size_pt: f64
     ((width_pt / cw) + 1e-6).floor().max(1.0) as usize
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 struct StyledChar {
     ch: char,
     style: TextStyle,
@@ -96,11 +96,12 @@ pub fn wrap_runs(
     font_size_pt: f64,
     paragraph_revision_id: Option<u32>,
 ) -> Vec<WrappedLine> {
-    let mut chars: Vec<StyledChar> = Vec::new();
+    let est_chars: usize = runs.iter().map(|r| r.text.len()).sum();
+    let mut chars: Vec<StyledChar> = Vec::with_capacity(est_chars);
     let mut utf16_pos = 0usize;
     let eff_para_rev = paragraph_revision_id.filter(|&id| id > 0);
     for run in runs {
-        let mut st = default_style.clone();
+        let mut st = *default_style;
         st.bold |= run.style.bold;
         st.italic |= run.style.italic;
         st.underline |= run.style.underline;
@@ -117,7 +118,7 @@ pub fn wrap_runs(
                 for up in ch.to_uppercase() {
                     chars.push(StyledChar {
                         ch: up,
-                        style: st.clone(),
+                        style: st,
                         revision_id: rev,
                         src_start: s0,
                         src_end: s1,
@@ -132,7 +133,7 @@ pub fn wrap_runs(
                 utf16_pos = s1;
                 chars.push(StyledChar {
                     ch,
-                    style: st.clone(),
+                    style: st,
                     revision_id: rev,
                     src_start: s0,
                     src_end: s1,
@@ -157,9 +158,8 @@ pub fn wrap_runs(
     let mut out: Vec<WrappedLine> = Vec::new();
     let mut line_index: usize = 0;
 
-    // Split on explicit hard newlines first
-    let segments: Vec<&[StyledChar]> = chars.split(|c| c.ch == '\n').collect();
-    for seg in segments {
+    // Split on explicit hard newlines first (zero intermediate Vec allocation)
+    for seg in chars.split(|c| c.ch == '\n') {
         if seg.is_empty() {
             let l_in = if line_index == 0 {
                 left_in + first_indent_in
@@ -263,10 +263,10 @@ pub fn wrap_runs(
 
 fn build_wrapped_line(slice: &[StyledChar], left_in: f64, right_in: f64) -> WrappedLine {
     let mut text = String::with_capacity(slice.len());
-    let mut spans: Vec<WrappedSpan> = Vec::new();
+    let mut spans: Vec<WrappedSpan> = Vec::with_capacity(1);
     let mut line_rev: Option<u32> = None;
 
-    for sc in slice {
+    for (idx, sc) in slice.iter().enumerate() {
         text.push(sc.ch);
         if let Some(id) = sc.revision_id.filter(|&id| id > 0) {
             line_rev = Some(line_rev.map_or(id, |prev| prev.max(id)));
@@ -277,9 +277,11 @@ fn build_wrapped_line(slice: &[StyledChar], left_in: f64, right_in: f64) -> Wrap
                 continue;
             }
         }
+        let mut span_text = String::with_capacity(slice.len() - idx);
+        span_text.push(sc.ch);
         spans.push(WrappedSpan {
-            text: sc.ch.to_string(),
-            style: sc.style.clone(),
+            text: span_text,
+            style: sc.style,
             revision_id: sc.revision_id,
         });
     }
@@ -350,9 +352,56 @@ pub fn choose_split_point(
 /// wraps the runs, inspects up to `available_lines` lines, finds the latest sentence boundary
 /// (`. `, `! `, `? `, or end of line ending in `.`/`!`/`?`) inside those lines (respecting `min_before`),
 /// splits the raw `TextRun`s cleanly right after that sentence punctuation, and re-wraps the left & right parts!
+fn is_common_abbreviation(chars: &[char]) -> bool {
+    if chars.len() < 2 || chars.len() > 3 || !chars.iter().all(|c| c.is_ascii_alphabetic()) {
+        return false;
+    }
+    let mut buf = [0u8; 3];
+    for (i, &c) in chars.iter().enumerate() {
+        buf[i] = (c as u8).to_ascii_uppercase();
+    }
+    matches!(
+        &buf[..chars.len()],
+        b"MR" | b"MRS" | b"MS" | b"DR" | b"ST" | b"SR" | b"JR"
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn split_runs_at_sentence(
     runs: &[TextRun],
+    default_style: &TextStyle,
+    left_in: f64,
+    right_in: f64,
+    first_indent_in: f64,
+    layout: &PageLayout,
+    font_size_pt: f64,
+    paragraph_revision_id: Option<u32>,
+    available_lines: usize,
+    min_before: usize,
+    min_after: usize,
+    allow_ellipsis: bool,
+) -> Option<(Vec<WrappedLine>, Vec<TextRun>, Vec<WrappedLine>)> {
+    split_runs_at_sentence_with_wrapped(
+        runs,
+        None,
+        default_style,
+        left_in,
+        right_in,
+        first_indent_in,
+        layout,
+        font_size_pt,
+        paragraph_revision_id,
+        available_lines,
+        min_before,
+        min_after,
+        allow_ellipsis,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn split_runs_at_sentence_with_wrapped(
+    runs: &[TextRun],
+    prewrapped: Option<&[WrappedLine]>,
     default_style: &TextStyle,
     left_in: f64,
     right_in: f64,
@@ -369,32 +418,42 @@ pub fn split_runs_at_sentence(
         return None;
     }
 
-    // Flatten runs into plain characters so we can map character offsets accurately
-    let full_text: String = runs.iter().map(|r| r.text.as_str()).collect();
-    let chars: Vec<char> = full_text.chars().collect();
-    if chars.is_empty() {
+    // Reuse caller's already-wrapped lines whenever available to avoid redundant full re-wrapping
+    let owned_wrapped;
+    let wrapped: &[WrappedLine] = match prewrapped {
+        Some(w) => w,
+        None => {
+            owned_wrapped = wrap_runs(
+                runs,
+                default_style,
+                left_in,
+                right_in,
+                first_indent_in,
+                layout,
+                font_size_pt,
+                paragraph_revision_id,
+            );
+            &owned_wrapped
+        }
+    };
+    if wrapped.len() <= available_lines {
         return None;
     }
 
-    // Wrap full paragraph to find how many characters fit into `available_lines`
-    let wrapped = wrap_runs(
-        runs,
-        default_style,
-        left_in,
-        right_in,
-        first_indent_in,
-        layout,
-        font_size_pt,
-        paragraph_revision_id,
-    );
-    if wrapped.len() <= available_lines {
+    // Flatten runs into plain characters so we can map character offsets accurately
+    let total_bytes: usize = runs.iter().map(|r| r.text.len()).sum();
+    let mut chars: Vec<char> = Vec::with_capacity(total_bytes);
+    for r in runs {
+        chars.extend(r.text.chars());
+    }
+    if chars.is_empty() {
         return None;
     }
 
     // Compute approximate character boundary corresponding to the end of `available_lines`
     let mut line_char_ends: Vec<usize> = Vec::with_capacity(wrapped.len());
     let mut pos = 0usize;
-    for wl in &wrapped {
+    for wl in wrapped {
         while pos < chars.len() && (chars[pos] == ' ' || chars[pos] == '\t' || chars[pos] == '\n') {
             pos += 1;
         }
@@ -417,6 +476,7 @@ pub fn split_runs_at_sentence(
         return None;
     }
     let max_char_end = line_char_ends[max_lines_before - 1];
+    let first_alnum = chars.iter().position(|c| c.is_alphanumeric());
 
     // Scan backward from `max_char_end` down to `min_char_end`, trying each sentence boundary
     // until one satisfies BOTH `left_wrapped.len() in min_before..=available_lines` AND `right_wrapped.len() >= min_after`!
@@ -436,21 +496,20 @@ pub fn split_runs_at_sentence(
             continue;
         }
         // Never split on leading ellipsis/punctuation before any real word
-        if !chars[..prev].iter().any(|c| c.is_alphanumeric()) {
+        if first_alnum.is_none_or(|fa| fa >= prev) {
             continue;
         }
         // Avoid splitting after common abbreviations like "Mr.", "Mrs.", "Dr.", "St."
-        let before_punct: String = chars[prev.saturating_sub(4)..=prev].iter().collect();
-        let upper_ab = before_punct.to_ascii_uppercase();
-        if upper_ab.ends_with("MR.")
-            || upper_ab.ends_with("MRS.")
-            || upper_ab.ends_with("MS.")
-            || upper_ab.ends_with("DR.")
-            || upper_ab.ends_with("ST.")
-            || upper_ab.ends_with("SR.")
-            || upper_ab.ends_with("JR.")
-        {
-            continue;
+        // Require a word boundary before the abbreviation so words ending in -st./-ms.
+        // ("fast.", "last.", "just.", "arms.", "dreams.") still split cleanly!
+        if punct == '.' {
+            let mut tok_start = prev;
+            while tok_start > 0 && chars[tok_start - 1].is_alphabetic() {
+                tok_start -= 1;
+            }
+            if is_common_abbreviation(&chars[tok_start..prev]) {
+                continue;
+            }
         }
         if punct == '.'
             && prev > 0

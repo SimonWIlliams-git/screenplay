@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useMemo, useState } from "react";
+﻿import React, { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { BackupEntry, DocumentModel, ScriptSpellIssue, UiLanguage } from "../../types";
 import { t } from "../../i18n";
@@ -216,10 +216,20 @@ export const SpellcheckModal: React.FC<{
   ]);
   const [installingLang, setInstallingLang] = useState<string | null>(null);
   const [installError, setInstallError] = useState<string | null>(null);
+  const [scanError, setScanError] = useState<string | null>(null);
   const [issues, setIssues] = useState<ScriptSpellIssue[]>([]);
   const [scanning, setScanning] = useState(false);
   const [hasScanned, setHasScanned] = useState(false);
   const [newWord, setNewWord] = useState("");
+  const scanSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!spellcheckAvailable) return;
@@ -227,12 +237,12 @@ export const SpellcheckModal: React.FC<{
       "spellcheck_catalog_cmd"
     )
       .then((list) => {
-        if (list.length > 0) setCatalog(list);
+        if (mountedRef.current && list.length > 0) setCatalog(list);
       })
       .catch(() => {
         invoke<string[]>("spellcheck_languages_cmd")
           .then((list) => {
-            if (list.length > 0) {
+            if (mountedRef.current && list.length > 0) {
               setCatalog(
                 list.map((tag) => ({ tag, label: tag, installed: true, source: "system" }))
               );
@@ -244,10 +254,21 @@ export const SpellcheckModal: React.FC<{
 
   const installedLangs = catalog.filter((item) => item.installed);
   const downloadableLangs = catalog.filter((item) => !item.installed);
+  const normalizedSelectedTag = useMemo(() => {
+    const norm = (s: string) => s.trim().replace(/_/g, "-").toLowerCase();
+    const target = norm(spellcheckLanguage);
+    const exact = catalog.find((c) => norm(c.tag) === target);
+    if (exact) return exact.tag;
+    const prefix = target.split("-")[0];
+    const loose = catalog.find((c) => norm(c.tag).split("-")[0] === prefix);
+    return loose ? loose.tag : spellcheckLanguage;
+  }, [catalog, spellcheckLanguage]);
+  const hasSelectedInCatalog = catalog.some((c) => c.tag === normalizedSelectedTag);
 
   const handleSelectLanguage = async (nextTag: string) => {
     setInstallError(null);
-    const entry = catalog.find((c) => c.tag.toLowerCase() === nextTag.toLowerCase());
+    const norm = (s: string) => s.trim().replace(/_/g, "-").toLowerCase();
+    const entry = catalog.find((c) => norm(c.tag) === norm(nextTag));
     if (!entry || entry.installed) {
       onChangeSpellLanguage(entry?.tag ?? nextTag);
       return;
@@ -262,14 +283,16 @@ export const SpellcheckModal: React.FC<{
       }>("install_spellcheck_dictionary_cmd", {
         language: entry.tag,
       });
+      if (!mountedRef.current) return;
       setCatalog((prev) =>
         prev.map((item) =>
-          item.tag.toLowerCase() === installed.tag.toLowerCase() ? installed : item
+          norm(item.tag) === norm(installed.tag) ? installed : item
         )
       );
       setInstallingLang(null);
       onChangeSpellLanguage(installed.tag);
     } catch (err) {
+      if (!mountedRef.current) return;
       const msg = typeof err === "string" ? err : String(err);
       setInstallError(
         language === "it"
@@ -277,7 +300,9 @@ export const SpellcheckModal: React.FC<{
           : `Could not download ${entry.label} (${entry.tag}) dictionary: ${msg}`
       );
     } finally {
-      setInstallingLang(null);
+      if (mountedRef.current) {
+        setInstallingLang(null);
+      }
     }
   };
 
@@ -287,21 +312,28 @@ export const SpellcheckModal: React.FC<{
       setHasScanned(false);
       return;
     }
+    const seq = ++scanSeqRef.current;
     setScanning(true);
+    setScanError(null);
     try {
       if (onFlushPendingDelta) {
         await onFlushPendingDelta();
       }
       const res = await invoke<ScriptSpellIssue[]>("spellcheck_document_cmd", {
         doc: null,
-        language: langOverride ?? spellcheckLanguage,
+        language: langOverride ?? normalizedSelectedTag,
       });
+      if (!mountedRef.current || seq !== scanSeqRef.current) return;
       setIssues(res);
       setHasScanned(true);
-    } catch {
+    } catch (err) {
+      if (!mountedRef.current || seq !== scanSeqRef.current) return;
       setIssues([]);
+      setScanError(typeof err === "string" ? err : String(err));
     } finally {
-      setScanning(false);
+      if (mountedRef.current && seq === scanSeqRef.current) {
+        setScanning(false);
+      }
     }
   };
 
@@ -312,8 +344,13 @@ export const SpellcheckModal: React.FC<{
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [spellcheckAvailable, spellcheckLanguage, customDictionary]);
 
+  const handleSafeClose = () => {
+    if (installingLang) return;
+    onClose();
+  };
+
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" onClick={handleSafeClose}>
       <div className="modal" style={{ width: 720 }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h2>
@@ -321,7 +358,7 @@ export const SpellcheckModal: React.FC<{
               ? "Controllo Ortografico & Dizionario Personalizzato"
               : "Spellcheck & Custom Dictionary"}
           </h2>
-          <button className="btn" onClick={onClose}>
+          <button className="btn" disabled={installingLang !== null} onClick={handleSafeClose}>
             {t(language, "close")}
           </button>
         </div>
@@ -364,11 +401,14 @@ export const SpellcheckModal: React.FC<{
                 className="select-control"
                 style={{ minWidth: 220 }}
                 disabled={!spellcheckAvailable || installingLang !== null}
-                value={spellcheckLanguage}
+                value={normalizedSelectedTag}
                 onChange={(e) => {
                   void handleSelectLanguage(e.target.value);
                 }}
               >
+                {!hasSelectedInCatalog && normalizedSelectedTag && (
+                  <option value={normalizedSelectedTag}>{normalizedSelectedTag}</option>
+                )}
                 <optgroup
                   label={
                     language === "it" ? "Pronte (installate)" : "Ready (installed)"
@@ -429,6 +469,22 @@ export const SpellcheckModal: React.FC<{
               }}
             >
               {installError}
+            </div>
+          )}
+
+          {scanError && (
+            <div
+              style={{
+                padding: "8px 12px",
+                borderRadius: 6,
+                background: "var(--danger-bg)",
+                border: "1px solid var(--danger)",
+                fontSize: 12,
+                color: "var(--danger-text)",
+                wordBreak: "break-word",
+              }}
+            >
+              {scanError}
             </div>
           )}
 

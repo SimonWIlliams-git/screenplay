@@ -166,7 +166,7 @@ pub enum FontProfile {
     StrictTypewriter10Cpi,
 }
 
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TextStyle {
     pub bold: bool,
     pub italic: bool,
@@ -930,7 +930,7 @@ impl Document {
     }
 
     pub fn new_us_letter_screenplay() -> Self {
-        Self {
+        let mut doc = Self {
             fdx_version: "5".to_string(),
             document_type: "Script".to_string(),
             blocks: vec![
@@ -969,7 +969,9 @@ impl Document {
             bookmarks: Vec::new(),
             tags: Vec::new(),
             preserved_xml_sections: Vec::new(),
-        }
+        };
+        doc.refresh_smart_type();
+        doc
     }
 
     /// Apply an industry-standard formatting template's page layout & element styles
@@ -1010,8 +1012,18 @@ impl Document {
     /// Supported `template_id` values:
     /// `"feature"`, `"feature_a4"`, `"tv_drama_1hr"`, `"sitcom"`, `"stageplay"`, `"comic"`, `"av_doc"`.
     pub fn apply_format_template(&mut self, template_id: &str) {
+        let prev_show_nums = self.page_layout.show_scene_numbers;
+        let prev_nums_left = self.page_layout.scene_numbers_left;
+        let prev_nums_right = self.page_layout.scene_numbers_right;
+        let prev_font_profile = self.page_layout.font_profile;
+        let prev_custom_cw = self.page_layout.custom_char_width_pt;
         let base = Self::new_us_letter_screenplay();
         self.page_layout = base.page_layout;
+        self.page_layout.show_scene_numbers = prev_show_nums;
+        self.page_layout.scene_numbers_left = prev_nums_left;
+        self.page_layout.scene_numbers_right = prev_nums_right;
+        self.page_layout.font_profile = prev_font_profile;
+        self.page_layout.custom_char_width_pt = prev_custom_cw;
         self.element_settings = base.element_settings;
 
         let upsert_custom_setting = |settings: &mut Vec<ElementSetting>, item: ElementSetting| {
@@ -1027,7 +1039,10 @@ impl Document {
 
         match template_id {
             "feature_a4" => {
-                self.page_layout = PageLayout::a4_european();
+                let a4 = PageLayout::a4_european();
+                self.page_layout.preset = a4.preset;
+                self.page_layout.page_width_in = a4.page_width_in;
+                self.page_layout.page_height_in = a4.page_height_in;
             }
             "tv_drama_1hr" => {
                 // 1-Hour Single-Cam TV Drama (Network / HBO / Streaming standard):
@@ -1486,13 +1501,19 @@ impl Document {
                     }
                 }
                 ElementType::SceneHeading => {
+                    if p.scene_properties.as_ref().is_some_and(|sp| sp.omitted) {
+                        return;
+                    }
                     let txt = p.plain_text();
                     let trimmed = txt.trim();
                     if trimmed.is_empty() {
                         return;
                     }
                     let upper = trimmed.to_uppercase();
-                    // Extract location between intro (INT./EXT.) and " - TIME"
+                    if upper == "OMITTED" {
+                        return;
+                    }
+                    // Extract location between intro (INT./EXT.) and last dash separator (" - ", " — ", " – ")
                     let without_intro = upper
                         .trim_start_matches("INT./EXT.")
                         .trim_start_matches("EXT./INT.")
@@ -1501,9 +1522,11 @@ impl Document {
                         .trim_start_matches("I/E.")
                         .trim();
                     let loc = without_intro
-                        .split(" - ")
-                        .next()
-                        .unwrap_or("")
+                        .rsplit_once(" - ")
+                        .or_else(|| without_intro.rsplit_once(" — "))
+                        .or_else(|| without_intro.rsplit_once(" – "))
+                        .map(|(l, _)| l)
+                        .unwrap_or(without_intro)
                         .trim()
                         .to_string();
                     if !loc.is_empty() && loc.chars().any(|c| c.is_alphanumeric()) {

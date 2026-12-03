@@ -16,6 +16,7 @@ import {
 } from "../src/layoutUtils";
 import { DocumentModel, ElementType, LayoutDocument, TextRun, UI_LANGUAGES, isUiLanguage, nextElementOnTab, resolveBlockIndex } from "../src/types";
 import { getAllI18nDictionaries, t } from "../src/i18n";
+import { buildTableReadCues, TABLE_READ_PITCH_CYCLE } from "../src/tableReadUtils";
 
 function plainRun(text: string): TextRun {
   return {
@@ -369,6 +370,87 @@ export const frontendTestCases: { name: string; run: () => void }[] = [
       assertEq(cur, "SceneHeading", "wraps back to SceneHeading after Shot");
       assertEq(nextElementOnTab("SceneHeading", true), "Shot", "Shift+Tab wraps backwards from SceneHeading");
       assertEq(nextElementOnTab("Dialogue", true), "Parenthetical", "Shift+Tab steps back from Dialogue to Parenthetical");
+    },
+  },
+  {
+    name: "tableRead: builds cues across Dialogue, DualDialogue, Parentheticals, Action, and skips omitted scenes",
+    run: () => {
+      const allowedPitches = new Set([0.84, 0.93, 1, 1.06, 1.15]);
+      for (const p of TABLE_READ_PITCH_CYCLE) {
+        assertTrue(allowedPitches.has(p), `pitch ${p} must match TableReadBar <select> options`);
+      }
+
+      const mockDoc = {
+        blocks: [
+          {
+            kind: "Paragraph",
+            data: { id: "s1", element_type: "SceneHeading", runs: [plainRun("INT. BAR - NIGHT")] },
+          },
+          {
+            kind: "Paragraph",
+            data: { id: "c1", element_type: "Character", runs: [plainRun("José (V.O.)")] },
+          },
+          {
+            kind: "Paragraph",
+            data: { id: "p1", element_type: "Parenthetical", runs: [plainRun("(quietly)")] },
+          },
+          {
+            kind: "Paragraph",
+            data: { id: "d1", element_type: "Dialogue", runs: [plainRun("Listen closely.")] },
+          },
+          {
+            kind: "DualDialogue",
+            data: {
+              id: "dual1",
+              left: [
+                { id: "lc", element_type: "Character", runs: [plainRun("ALICE")] },
+                { id: "ld", element_type: "Dialogue", runs: [plainRun("Left line!")] },
+              ],
+              right: [
+                { id: "rc", element_type: "Character", runs: [plainRun("BOB")] },
+                { id: "rd", element_type: "Dialogue", runs: [plainRun("Right line!")] },
+              ],
+            },
+          },
+          {
+            kind: "Paragraph",
+            data: {
+              id: "s2",
+              element_type: "SceneHeading",
+              scene_properties: { omitted: true },
+              runs: [plainRun("EXT. OMITTED - DAY")],
+            },
+          },
+          {
+            kind: "Paragraph",
+            data: { id: "c2", element_type: "Character", runs: [plainRun("GHOST")] },
+          },
+          {
+            kind: "Paragraph",
+            data: { id: "d2", element_type: "Dialogue", runs: [plainRun("Should not be read.")] },
+          },
+        ],
+      } as unknown as DocumentModel;
+
+      const withAll = buildTableReadCues(mockDoc, true, true);
+      assertEq(
+        withAll.map((c) => `${c.speaker}:${c.text}`),
+        [
+          "__NARRATOR__:INT. BAR - NIGHT",
+          "JOSÉ:quietly",
+          "JOSÉ:Listen closely.",
+          "ALICE:Left line!",
+          "BOB:Right line!",
+        ],
+        "cues with action + parentheticals and omitted scene skipped"
+      );
+
+      const dialogueOnly = buildTableReadCues(mockDoc, false, false);
+      assertEq(
+        dialogueOnly.map((c) => `${c.speaker}:${c.text}`),
+        ["JOSÉ:Listen closely.", "ALICE:Left line!", "BOB:Right line!"],
+        "dialogue-only cues skip action, sluglines, and parentheticals"
+      );
     },
   },
 ];

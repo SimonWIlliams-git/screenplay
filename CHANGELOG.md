@@ -2,6 +2,40 @@
 
 All notable changes to **Screenplay** will be documented in this file.
 
+## [0.3.0] - Welcome Hub, Per-Character Table Read, `screenplay-cli`, Batch Cast Sides & Full-Stack Optimization
+
+### Added
+- **Welcome Hub & Global OS Drag & Drop (`WelcomeHub.tsx`, `App.tsx`)**:
+  - Commercial-grade studio startup hub with recent screenplays (extension badges + paths), 1-click access to built-in templates and user-saved Custom Format Presets, auto-backups, and Escape/click-outside dismissal.
+  - Full-window OS Drag & Drop via Tauri WebView (`onDragDropEvent`) opening or importing `.fdx`, `.fdr`, `.fdt`, `.fadein`, `.osf`, `.highland`, `.fountain`, `.pdf`, `.docx`, and `.rtf` directly from Explorer/Finder with visual drop feedback and unsaved-change protection.
+- **Per-Character Table Read (`TableReadBar.tsx`, `useTableRead.ts`, `tableReadUtils.ts`)**:
+  - Built-in Web Speech API script read-through assigning distinct OS voices & pitch profiles to each speaking character plus a dedicated Narrator voice for Action/Scene Headings.
+  - Interactive Voice Casting drawer with per-character voice/pitch selection and instant voice preview, playback speed (`0.85×`–`1.5×`), Action and Parenthetical toggles, Dual Dialogue sequencing, omitted-scene skipping, and automatic page/block highlight scrolling.
+- **Headless CLI Companion (`crates/screenplay-cli`)**:
+  - Standalone pure-Rust binary (`screenplay-cli`) supporting `info [--json]`, `export` (`.pdf`, `.docx`, `.fdx`, `.fountain`, `.csv`, `.sex`, `.svg`), `batch-sides`, `batch-pdf`, and `diff [--pdf]`, built and published for Windows, macOS (Apple Silicon & Intel), and Linux alongside desktop installers.
+- **Batch Cast Sides (UI & CLI — `screenplay-core::pdf::export_batch_cast_sides_with`)**:
+  - One-click generation of per-actor Production Sides PDFs inside the PDF Export modal and via `screenplay-cli batch-sides`, intersecting optional shooting-day scene filters with each actor's speaking pages, preserving original page numbers, automatically highlighting each actor's own dialogue in yellow, and stamping optional per-actor watermarks.
+- **6-Language Localization Coverage**:
+  - Localized Welcome Hub, Table Read, Batch Cast Sides, and Drag & Drop overlay across all 6 UI languages (**EN, IT, ES, FR, DE, PT**).
+
+### Performance
+- **Rust Core & Compression (`screenplay-core`)**:
+  - Switched `flate2` to pure-Rust `zlib-rs` (2×–4× faster deflate/inflate across PDF, `.docx`, `.fadein`, `.highland`, `.fdr`).
+  - Added `Copy`/`Eq` on `TextStyle` and `StyledChar`, `Arc<PaginationCheckpoint>`, `paginate_with_cache_dirty` single-block dirty fast-path, `one_shot` mode in `paginate()`, reused pre-wrapped dialogue probes, flattened 1D DP tables in `diff.rs`, and zero-allocation ASCII fast-paths in `ops.rs`.
+- **PDF Engine & TrueType Subsetter (`pdf.rs`, `pdf_ttf.rs`, `screenplay-cli`)**:
+  - Replaced bundled Courier Prime heap copies with `FontBytes::Static(&'static [u8])`, added O(1) `ascii_gids: [u16; 128]` LUT, replaced `BTreeSet` with bitmap `Vec<bool>` in glyph subsetting, added zero-`core::fmt` hex encoding, and rewrote `export_batch_cast_sides_with` to share pre-compressed page streams and once-subsetted fonts across the entire cast (zero `doc.clone()`, 5×–15× faster).
+  - Removed duplicate `refresh_smart_type()` and made pagination lazy in `screenplay-cli`.
+- **Tauri Backend & Spellcheck (`src-tauri`)**:
+  - Released `Arc<Document>` prior to `spawn_blocking` disk/spellcheck work in `spellcheck_text_cmd` and `save_fdx` (eliminating `Arc::make_mut` full-document clones while typing), skipped redundant `refresh_smart_type()` on coalesced typing, converted settings persistence commands to async off-UI-thread I/O under `SETTINGS_IO_LOCK`, and trimmed background-tab snapshot stacks when more than 2 tabs are open.
+  - Added zero-alloc `Cow<'_, str>` normalization, per-document spellcheck & suggestion caches (both `spellbook` and Windows STA COM with batched `PWSTR` draining & `OnceLock` language cache), removed redundant filesystem `stat` checks in `language_catalog`, and parallelized `.aff`/`.dic` dictionary downloads.
+- **React Rendering, Paint & Bundle (`src/`)**:
+  - Stabilized props and ref-bridged callbacks across `StatusBar`, `StudioHeader`, `Navigator`, `InspectorPanel`, and `PageEditor` so typing bypasses untouched subtrees; gated `useTableRead` and live spellcheck when inactive; scoped `window` mouse/pointer listeners strictly to active drags; created `ResizeObserver` once; lowered virtualization threshold to `> 6` pages; and added an O(1) fast-path in `applyTextEditPreservingStyles`.
+  - Code-split `InspectorPanel`, `TableReadBar`, `SplitViewPane`, and `ScriptContextMenu` via `React.lazy` (shrinking eager `index.js` from 395.5 kB to 373.9 kB), removed GPU `backdrop-filter: blur(...)` readbacks and offscreen placeholder `box-shadow`s, and added `font-display: block` + `<link rel="preload">` for Courier Prime.
+
+### Fixed
+- **Full-Stack Pre-Release Audit & Cleanup**:
+  - Hardened pagination, Unicode abbreviation & sentence-boundary dialogue splits, Production Sides speaker resolution, spellcheck canonicalization & security checks, OS drag-and-drop cleanup, Table Read voice/scroll edge cases, and removed dead legacy Tauri commands (`undo_cmd`, `redo_cmd`, `get_history_state_cmd`, `switch_cached_tab_cmd`) and orphan files.
+
 ## [0.2.0] - Production Upgrades, Importers, Localization & Engine Optimization
 
 ### Added

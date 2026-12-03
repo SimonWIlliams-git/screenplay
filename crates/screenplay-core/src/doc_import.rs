@@ -176,7 +176,7 @@ pub fn import_docx(docx_bytes: &[u8]) -> Result<Document, String> {
         }
         runs.push(TextRun {
             text: std::mem::take(txt),
-            style: st.clone(),
+            style: *st,
             font: None,
             size: None,
             color: None,
@@ -283,7 +283,7 @@ pub fn import_rtf(rtf_bytes: &[u8]) -> Result<Document, String> {
         }
         runs.push(TextRun {
             text: std::mem::take(buf),
-            style: st.clone(),
+            style: *st,
             font: None,
             size: None,
             color: None,
@@ -538,7 +538,7 @@ fn build_screenplay_from_styled_paragraphs(raw_paragraphs: Vec<Vec<TextRun>>) ->
         if trimmed.is_empty() {
             continue;
         }
-        let upper = trimmed.to_ascii_uppercase();
+        let upper = trimmed.to_uppercase();
         let el = classify_imported_line(trimmed, &upper, &prev_el);
         let mut para = Paragraph::new(el.clone(), "");
         para.runs = trim_runs(runs);

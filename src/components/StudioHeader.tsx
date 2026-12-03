@@ -13,6 +13,7 @@ import {
   FolderOpen,
   GitCompare,
   History,
+  Home,
   LayoutGrid,
   Lock,
   Maximize2,
@@ -29,8 +30,9 @@ import {
   Tag,
   Undo2,
   Unlock,
+  Volume2,
 } from "lucide-react";
-import { DocumentModel, UI_LANGUAGES, UiLanguage, UiTheme } from "../types";
+import { RevisionSet, UI_LANGUAGES, UiLanguage, UiTheme } from "../types";
 import { t } from "../i18n";
 
 export type StudioMenuKey = "file" | "edit" | "format" | "production" | null;
@@ -38,7 +40,10 @@ export type StudioViewMode = "script" | "cards" | "beats";
 export type StudioSplitMode = "none" | "script" | "beats" | "cards";
 
 interface StudioHeaderProps {
-  doc: DocumentModel;
+  revisionsActive: boolean;
+  activeRevisionSetId: number;
+  revisionSets: RevisionSet[];
+  pagesLocked: boolean;
   language: UiLanguage;
   uiTheme: UiTheme;
   dirty: boolean;
@@ -90,10 +95,16 @@ interface StudioHeaderProps {
   onSelectLanguage: (lang: UiLanguage) => void;
   availableUpdateVersion: string | null;
   onCheckForUpdates: () => void;
+  showTableRead: boolean;
+  onToggleTableRead: () => void;
+  onOpenWelcomeHub: () => void;
 }
 
 export const StudioHeader: React.FC<StudioHeaderProps> = React.memo(({
-  doc,
+  revisionsActive,
+  activeRevisionSetId,
+  revisionSets,
+  pagesLocked,
   language,
   uiTheme,
   dirty,
@@ -145,6 +156,9 @@ export const StudioHeader: React.FC<StudioHeaderProps> = React.memo(({
   onSelectLanguage,
   availableUpdateVersion,
   onCheckForUpdates,
+  showTableRead,
+  onToggleTableRead,
+  onOpenWelcomeHub,
 }) => {
   const runMenuAction = (fn: () => void) => {
     onSetOpenMenu(null);
@@ -213,6 +227,12 @@ export const StudioHeader: React.FC<StudioHeaderProps> = React.memo(({
             </button>
             {openMenu === "file" && (
               <div className="studio-dropdown">
+                <button className="menu-item" onClick={() => runMenuAction(onOpenWelcomeHub)}>
+                  <span className="menu-item-left">
+                    <Home size={14} /> {language === "it" ? "Welcome Hub…" : "Welcome Hub…"}
+                  </span>
+                </button>
+                <div className="menu-sep" />
                 <button className="menu-item" onClick={() => runMenuAction(onNew)}>
                   <span className="menu-item-left">
                     <FilePlus2 size={14} /> {t(language, "newFromTemplate")}
@@ -399,7 +419,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = React.memo(({
                 <button className="menu-item" onClick={() => runMenuAction(onToggleRevisionMode)}>
                   <span className="menu-item-left">
                     <Sparkles size={14} />{" "}
-                    {doc.revisions.active
+                    {revisionsActive
                       ? t(language, "revisionModeOff")
                       : t(language, "revisionModeOn")}
                   </span>
@@ -420,8 +440,8 @@ export const StudioHeader: React.FC<StudioHeaderProps> = React.memo(({
                 <div className="menu-sep" />
                 <button className="menu-item" onClick={() => runMenuAction(onToggleLockPages)}>
                   <span className="menu-item-left">
-                    {doc.locked_pages.pages_locked ? <Unlock size={14} /> : <Lock size={14} />}
-                    {doc.locked_pages.pages_locked
+                    {pagesLocked ? <Unlock size={14} /> : <Lock size={14} />}
+                    {pagesLocked
                       ? t(language, "unlockPagesMenu")
                       : t(language, "lockPagesMenu")}
                   </span>
@@ -456,6 +476,15 @@ export const StudioHeader: React.FC<StudioHeaderProps> = React.memo(({
                 >
                   <span className="menu-item-left">
                     <FileDown size={14} /> Export Breakdown .sex (Movie Magic)
+                  </span>
+                </button>
+                <div className="menu-sep" />
+                <button className="menu-item" onClick={() => runMenuAction(onToggleTableRead)}>
+                  <span className="menu-item-left">
+                    <Volume2 size={14} />{" "}
+                    {language === "it"
+                      ? "Table Read (Lettura per Personaggio)"
+                      : "Table Read (Voice Cast)"}
                   </span>
                 </button>
                 <div className="menu-sep" />
@@ -538,21 +567,33 @@ export const StudioHeader: React.FC<StudioHeaderProps> = React.memo(({
           </button>
         )}
 
-        {doc.revisions.active && (
+        {revisionsActive && (
           <select
             className="select-control"
             style={{ borderColor: "var(--danger)", fontSize: 11 }}
-            value={doc.revisions.active_set_id}
+            value={activeRevisionSetId}
             onChange={(e) => onSelectActiveRevisionSet(parseInt(e.target.value, 10))}
             title={language === "it" ? "Revisione attiva" : "Active Revision Set"}
           >
-            {doc.revisions.sets.map((s) => (
+            {revisionSets.map((s) => (
               <option key={s.id} value={s.id}>
                 * {s.name}
               </option>
             ))}
           </select>
         )}
+
+        <button
+          className={`btn ${showTableRead ? "active" : ""}`}
+          onClick={onToggleTableRead}
+          title={
+            language === "it"
+              ? "Table Read (Lettura vocale per personaggio)"
+              : "Table Read (Per-character voice read-through)"
+          }
+        >
+          <Volume2 size={14} />
+        </button>
 
         <button
           className={`btn ${showFindBar ? "active" : ""}`}

@@ -29,7 +29,11 @@ export function useAutoSave({
   onRequestClosePrompt,
 }: UseAutoSaveOptions) {
   // Sync dirty flag across ALL open tabs to Rust for native CloseRequested protection
+  // Skip redundant `set_dirty_state(false)` IPC on initial mount when nothing is dirty yet.
+  const prevSyncedDirtyRef = useRef<boolean>(false);
   useEffect(() => {
+    if (prevSyncedDirtyRef.current === anyTabDirty) return;
+    prevSyncedDirtyRef.current = anyTabDirty;
     invoke("set_dirty_state", { dirty: anyTabDirty }).catch(() => {});
   }, [anyTabDirty]);
 
