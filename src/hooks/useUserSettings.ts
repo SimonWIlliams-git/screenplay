@@ -135,7 +135,7 @@ export function useUserSettings() {
     document.documentElement.dataset.theme = uiTheme;
   }, [uiTheme]);
 
-  // Persist user settings automatically on change (skipping no-op hydration writes)
+  // Persist user settings automatically on change (debounced 300ms to prevent fsync storms on Ctrl+Wheel zoom)
   useEffect(() => {
     if (!settingsLoadedRef.current) return;
     const settings: UserSettings = {
@@ -158,8 +158,11 @@ export function useUserSettings() {
     };
     const serialized = JSON.stringify(settings);
     if (serialized === lastPersistedJsonRef.current) return;
-    lastPersistedJsonRef.current = serialized;
-    invoke("save_user_settings", { settings }).catch(() => {});
+    const timer = window.setTimeout(() => {
+      lastPersistedJsonRef.current = serialized;
+      invoke("save_user_settings", { settings }).catch(() => {});
+    }, 300);
+    return () => window.clearTimeout(timer);
   }, [
     paperTheme,
     zoom,

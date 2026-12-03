@@ -94,10 +94,17 @@ fn detect_mac_fdr_header(bytes: &[u8]) -> bool {
 fn extract_embedded_zlib_streams(bytes: &[u8]) -> Vec<Vec<u8>> {
     let mut out = Vec::new();
     let mut total_bytes = 0usize;
+    let mut total_work_bytes = 0usize;
+    let mut inflate_attempts = 0usize;
     let mut i = 0usize;
     let len = bytes.len();
 
-    while i + 6 < len && total_bytes < MAX_FDR_DECOMPRESSED_TOTAL && out.len() < 64 {
+    while i + 6 < len
+        && total_bytes < MAX_FDR_DECOMPRESSED_TOTAL
+        && total_work_bytes < MAX_FDR_DECOMPRESSED_TOTAL
+        && inflate_attempts < 256
+        && out.len() < 64
+    {
         let cmf = bytes[i];
         let flg = bytes[i + 1];
         // Standard deflate zlib headers: 0x78 followed by 0x01, 0x5E, 0x9C, or 0xDA
@@ -105,17 +112,21 @@ fn extract_embedded_zlib_streams(bytes: &[u8]) -> Vec<Vec<u8>> {
             && matches!(flg, 0x01 | 0x5E | 0x9C | 0xDA)
             && ((cmf as u16) * 256 + (flg as u16)).is_multiple_of(31)
         {
-            let remaining_cap = (MAX_FDR_DECOMPRESSED_TOTAL - total_bytes)
+            inflate_attempts += 1;
+            let remaining_cap = (MAX_FDR_DECOMPRESSED_TOTAL - total_work_bytes)
                 .min(MAX_FDR_SINGLE_STREAM as usize) as u64;
             let mut dec = ZlibDecoder::new(&bytes[i..]).take(remaining_cap + 1);
             let mut buf = Vec::new();
-            if dec.read_to_end(&mut buf).is_ok()
-                && buf.len() >= 32
-                && (buf.len() as u64) <= remaining_cap
-            {
-                let consumed = dec.into_inner().total_in() as usize;
-                total_bytes += buf.len();
+            let ok = dec.read_to_end(&mut buf).is_ok();
+            let consumed = dec.into_inner().total_in() as usize;
+            total_work_bytes = total_work_bytes.saturating_add(buf.len());
+            if ok && buf.len() >= 32 && (buf.len() as u64) <= remaining_cap {
+                total_bytes = total_bytes.saturating_add(buf.len());
                 out.push(buf);
+                i += consumed.max(2);
+                continue;
+            }
+            if (buf.len() as u64) > remaining_cap {
                 i += consumed.max(2);
                 continue;
             }

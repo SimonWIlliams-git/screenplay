@@ -230,12 +230,17 @@ fn parse_osf_xml(xml: &str) -> Result<Document, String> {
     let mut cur_title_centered = false;
     let mut cur_title_text = String::new();
 
-    // Dual dialogue state: collects consecutive dual-flagged paragraphs (case-insensitive)
-    let xml_lower = xml.to_ascii_lowercase();
-    let uses_two_column_dual = xml_lower.contains("dual=\"2\"")
-        || xml_lower.contains("dual='2'")
-        || xml_lower.contains("dualdialogue=\"2\"")
-        || xml_lower.contains("dual=\"right\"");
+    // Dual dialogue state: collects consecutive dual-flagged paragraphs (zero-alloc ASCII CI scan)
+    let contains_ascii_ci = |haystack: &[u8], needle: &[u8]| -> bool {
+        haystack
+            .windows(needle.len())
+            .any(|w| w.eq_ignore_ascii_case(needle))
+    };
+    let xml_bytes = xml.as_bytes();
+    let uses_two_column_dual = contains_ascii_ci(xml_bytes, b"dual=\"2\"")
+        || contains_ascii_ci(xml_bytes, b"dual='2'")
+        || contains_ascii_ci(xml_bytes, b"dualdialogue=\"2\"")
+        || contains_ascii_ci(xml_bytes, b"dual=\"right\"");
     let mut pending_dual_right: Option<Vec<Paragraph>> = None;
 
     let flush_dual = |doc: &mut Document, pending: &mut Option<Vec<Paragraph>>| {

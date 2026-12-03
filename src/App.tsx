@@ -29,7 +29,6 @@ import {
 import { useUserSettings } from "./hooks/useUserSettings";
 import { useAutoSave } from "./hooks/useAutoSave";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
-import { useTableRead } from "./hooks/useTableRead";
 
 const IndexCardsView = lazy(() =>
   import("./components/IndexCardsView").then((m) => ({ default: m.IndexCardsView }))
@@ -42,9 +41,6 @@ const InspectorPanel = lazy(() =>
 );
 const SplitViewPane = lazy(() =>
   import("./components/SplitViewPane").then((m) => ({ default: m.SplitViewPane }))
-);
-const TableReadBar = lazy(() =>
-  import("./components/TableReadBar").then((m) => ({ default: m.TableReadBar }))
 );
 const TitlePageModal = lazy(() =>
   import("./components/modals/DocumentModals").then((m) => ({ default: m.TitlePageModal }))
@@ -279,7 +275,6 @@ export const App: React.FC = () => {
   const [backups, setBackups] = useState<BackupEntry[]>([]);
   const [showWelcomeHub, setShowWelcomeHub] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
-  const [showTableRead, setShowTableRead] = useState(false);
   const [showUpdateModal, setShowUpdateModal] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
@@ -1100,7 +1095,6 @@ export const App: React.FC = () => {
 
   const handleNewFromTemplate = (templateId: string) => {
     guardUnsaved("creare un nuovo copione", "creating a new script", async () => {
-      tableRead.stop();
       try {
         const bundle = await invoke<DocumentBundle>("new_document_from_template", { templateId });
         applyBundle(bundle);
@@ -1140,7 +1134,6 @@ export const App: React.FC = () => {
   };
 
   const openFromPath = async (picked: string) => {
-    tableRead.stop();
     try {
       const lower = picked.toLowerCase();
       const cmd = resolveImportCommand(picked);
@@ -1164,9 +1157,11 @@ export const App: React.FC = () => {
   };
 
   // Native Tauri v2 OS Drag & Drop (and macOS Finder Open With) across the entire studio window
+  const dropInFlightRef = useRef(false);
   const dropHandlerRef = useRef<(paths: string[]) => Promise<void>>(async () => {});
   dropHandlerRef.current = async (paths: string[]) => {
-    const valid = paths.filter(isSupportedScriptPath);
+    if (dropInFlightRef.current) return;
+    const valid = paths.filter(isSupportedScriptPath).slice(0, 12);
     if (valid.length === 0) {
       setStatusMessage(
         language === "it"
@@ -1175,87 +1170,100 @@ export const App: React.FC = () => {
       );
       return;
     }
-    await flushPendingDelta();
-    tableRead.stop();
-    setShowWelcomeHub(false);
+    dropInFlightRef.current = true;
+    try {
+      await flushPendingDelta();
+      setShowWelcomeHub(false);
 
-    // Only replace the current tab when it is truly clean & untitled — NEVER discard unsaved edits!
-    const replaceCurrent = !dirty && !filePath;
-    let workingTabs = snapshotCurrentIntoTabs(tabsRef.current);
-    let lastActivatedTab: ScriptTab | null = null;
-    let currentRustTabId = activeTabId;
+      // Only replace the current tab when it is truly clean & untitled — NEVER discard unsaved edits!
+      const replaceCurrent = !dirty && !filePath;
+      let workingTabs = snapshotCurrentIntoTabs(tabsRef.current);
+      let lastActivatedTab: ScriptTab | null = null;
+      let currentRustTabId = activeTabId;
+      const MAX_OPEN_TABS = 16;
 
-    for (let i = 0; i < valid.length; i++) {
-      const picked = valid[i];
-      const existing = workingTabs.find(
-        (t) => t.filePath && t.filePath.toLowerCase() === picked.toLowerCase()
-      );
-      if (existing) {
-        lastActivatedTab = existing;
-        continue;
-      }
-
-      const lower = picked.toLowerCase();
-      const cmd = resolveImportCommand(picked);
-      const isFdx = lower.endsWith(".fdx");
-
-      if (i === 0 && replaceCurrent && activeTabId) {
-        try {
-          const bundle = await invoke<DocumentBundle>(cmd, { path: picked });
-          const words = countDocWords(bundle.document);
-          const replacedTab: ScriptTab = {
-            id: activeTabId,
-            doc: bundle.document,
-            layout: bundle.layout,
-            filePath: isFdx ? picked : null,
-            dirty: !isFdx,
-            selectedBlockIndex: 0,
-            initialWords: words,
-            currentWords: words,
-          };
-          workingTabs = workingTabs.map((t) => (t.id === activeTabId ? replacedTab : t));
-          if (!workingTabs.some((t) => t.id === activeTabId)) {
-            workingTabs = [...workingTabs, replacedTab];
-          }
-          lastActivatedTab = replacedTab;
-          currentRustTabId = activeTabId;
+      for (let i = 0; i < valid.length; i++) {
+        const picked = valid[i];
+        const existing = workingTabs.find(
+          (t) => t.filePath && t.filePath.toLowerCase() === picked.toLowerCase()
+        );
+        if (existing) {
+          lastActivatedTab = existing;
+          continue;
+        }
+        if (!(i === 0 && replaceCurrent && activeTabId) && workingTabs.length >= MAX_OPEN_TABS) {
           setStatusMessage(
-            `${isFdx ? "Opened" : "Imported"} ${picked} (${bundle.layout.total_pages} pages).`
+            language === "it"
+              ? `Limite massimo di ${MAX_OPEN_TABS} schede aperte raggiunto.`
+              : `Maximum of ${MAX_OPEN_TABS} open tabs reached.`
           );
-        } catch (err) {
-          setStatusMessage(`Open failed: ${String(err)}`);
+          break;
         }
-      } else {
-        const newTabId = crypto.randomUUID();
-        try {
-          await invoke("register_active_tab_id_cmd", { tabId: newTabId }).catch(() => {});
-          const bundle = await invoke<DocumentBundle>(cmd, { path: picked });
-          const words = countDocWords(bundle.document);
-          const newTab: ScriptTab = {
-            id: newTabId,
-            doc: bundle.document,
-            layout: bundle.layout,
-            filePath: isFdx ? picked : null,
-            dirty: !isFdx,
-            selectedBlockIndex: 0,
-            initialWords: words,
-            currentWords: words,
-          };
-          workingTabs = [...workingTabs, newTab];
-          lastActivatedTab = newTab;
-          currentRustTabId = newTabId;
-          setStatusMessage(`Opened in new tab: ${picked} (${bundle.layout.total_pages} pages).`);
-        } catch (err) {
-          await invoke("register_active_tab_id_cmd", { tabId: currentRustTabId }).catch(() => {});
-          setStatusMessage(`Open in new tab failed: ${String(err)}`);
+
+        const lower = picked.toLowerCase();
+        const cmd = resolveImportCommand(picked);
+        const isFdx = lower.endsWith(".fdx");
+
+        if (i === 0 && replaceCurrent && activeTabId) {
+          try {
+            const bundle = await invoke<DocumentBundle>(cmd, { path: picked });
+            const words = countDocWords(bundle.document);
+            const replacedTab: ScriptTab = {
+              id: activeTabId,
+              doc: bundle.document,
+              layout: bundle.layout,
+              filePath: isFdx ? picked : null,
+              dirty: !isFdx,
+              selectedBlockIndex: 0,
+              initialWords: words,
+              currentWords: words,
+            };
+            workingTabs = workingTabs.map((t) => (t.id === activeTabId ? replacedTab : t));
+            if (!workingTabs.some((t) => t.id === activeTabId)) {
+              workingTabs = [...workingTabs, replacedTab];
+            }
+            lastActivatedTab = replacedTab;
+            currentRustTabId = activeTabId;
+            setStatusMessage(
+              `${isFdx ? "Opened" : "Imported"} ${picked} (${bundle.layout.total_pages} pages).`
+            );
+          } catch (err) {
+            setStatusMessage(`Open failed: ${String(err)}`);
+          }
+        } else {
+          const newTabId = crypto.randomUUID();
+          try {
+            await invoke("register_active_tab_id_cmd", { tabId: newTabId }).catch(() => {});
+            const bundle = await invoke<DocumentBundle>(cmd, { path: picked });
+            const words = countDocWords(bundle.document);
+            const newTab: ScriptTab = {
+              id: newTabId,
+              doc: bundle.document,
+              layout: bundle.layout,
+              filePath: isFdx ? picked : null,
+              dirty: !isFdx,
+              selectedBlockIndex: 0,
+              initialWords: words,
+              currentWords: words,
+            };
+            workingTabs = [...workingTabs, newTab];
+            lastActivatedTab = newTab;
+            currentRustTabId = newTabId;
+            setStatusMessage(`Opened in new tab: ${picked} (${bundle.layout.total_pages} pages).`);
+          } catch (err) {
+            await invoke("register_active_tab_id_cmd", { tabId: currentRustTabId }).catch(() => {});
+            setStatusMessage(`Open in new tab failed: ${String(err)}`);
+          }
         }
       }
-    }
 
-    if (lastActivatedTab) {
-      tabsRef.current = workingTabs;
-      activateTabEntry(lastActivatedTab, workingTabs);
-      invoke<string[]>("list_recent_files").then(setRecentFiles).catch(() => {});
+      if (lastActivatedTab) {
+        tabsRef.current = workingTabs;
+        activateTabEntry(lastActivatedTab, workingTabs);
+        invoke<string[]>("list_recent_files").then(setRecentFiles).catch(() => {});
+      }
+    } finally {
+      dropInFlightRef.current = false;
     }
   };
 
@@ -1320,31 +1328,6 @@ export const App: React.FC = () => {
       if (unlistenOsOpen) unlistenOsOpen();
     };
   }, []);
-
-  // Per-Character Table Read (local OS TTS with live block highlight & auto-scroll)
-  // Keep selectedBlockIndex decoupled so PageLinesLayer's .table-read-active-para stays at opacity: 1
-  // Gate on `showTableRead && !focusMode` so closing Table Read does ZERO full-script cue scans on typing!
-  const handleTableReadBlockChange = useCallback((_blockIndex: number) => {
-    setViewMode("script");
-  }, []);
-  const tableRead = useTableRead(
-    doc,
-    spellcheckLanguage || language,
-    handleTableReadBlockChange,
-    showTableRead && !focusMode
-  );
-
-  useEffect(() => {
-    tableRead.stop();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTabId]);
-
-  useEffect(() => {
-    if (!showTableRead || focusMode) {
-      tableRead.stop();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [showTableRead, focusMode]);
 
   const handleOpenFdx = () => {
     guardUnsaved("aprire un altro file", "opening another file", async () => {
@@ -2586,7 +2569,7 @@ export const App: React.FC = () => {
       label,
       block_index: blockIndex,
       paragraph_id: blockIdAt(doc, blockIndex),
-      color: "#E8B94F",
+      color: "#71717A",
     };
     handleUpdateBookmarks([...(doc.bookmarks ?? []), next]);
     setStatusMessage(
@@ -2912,17 +2895,6 @@ export const App: React.FC = () => {
         run: () => setShowWelcomeHub(true),
       },
       {
-        id: "tableread",
-        label:
-          language === "it"
-            ? "Table Read (Lettura vocale per personaggio)"
-            : "Table Read (Per-Character Voice Cast)",
-        run: () => {
-          setViewMode("script");
-          setShowTableRead((v) => !v);
-        },
-      },
-      {
         id: "newtab",
         label: language === "it" ? "Nuova Scheda Copione" : "New Script Tab",
         shortcut: "Ctrl+T",
@@ -3220,10 +3192,6 @@ export const App: React.FC = () => {
           void uiHandlersRef.current.handleCheckForUpdates(false);
         }
       },
-      toggleTableRead: () => {
-        setViewMode("script");
-        setShowTableRead((v) => !v);
-      },
       openWelcomeHub: () => {
         invoke<string[]>("list_recent_files").then(setRecentFiles).catch(() => {});
         setShowWelcomeHub(true);
@@ -3349,8 +3317,6 @@ export const App: React.FC = () => {
           onSelectLanguage={setLanguage}
           availableUpdateVersion={updateInfo?.available && updateInfo.version ? updateInfo.version : null}
           onCheckForUpdates={stableUi.checkForUpdates}
-          showTableRead={showTableRead}
-          onToggleTableRead={stableUi.toggleTableRead}
           onOpenWelcomeHub={stableUi.openWelcomeHub}
         />
       )}
@@ -3450,7 +3416,6 @@ export const App: React.FC = () => {
       <div className="workspace">
         {!focusMode && showNavigator && (
           <Navigator
-            activeTabId={activeTabId}
             docRef={docRef}
             scenes={layout.scenes}
             sceneColors={sceneColorsMap}
@@ -3537,7 +3502,6 @@ export const App: React.FC = () => {
             onZoomDelta={handleZoomDelta}
             scrollToPageSignal={scrollToPageSignal}
             focusCaretSignal={focusCaretSignal}
-            tableReadBlockIndex={tableRead.activeBlockIndex}
             notesVersion={notesVersion}
           />
         )}
@@ -3856,38 +3820,6 @@ export const App: React.FC = () => {
         />
       )}
       </Suspense>
-
-      {showTableRead && !focusMode && (
-        <Suspense fallback={null}>
-          <TableReadBar
-            language={language}
-            supported={tableRead.supported}
-            voices={tableRead.voices}
-            characters={tableRead.characters}
-            effectiveCast={tableRead.effectiveCast}
-            isPlaying={tableRead.isPlaying}
-            isPaused={tableRead.isPaused}
-            rate={tableRead.rate}
-            includeAction={tableRead.includeAction}
-            includeParentheticals={tableRead.includeParentheticals}
-            currentCueIdx={tableRead.currentCueIdx}
-            totalCues={tableRead.cues.length}
-            activeCue={tableRead.activeCue}
-            selectedBlockIndex={selectedBlockIndex}
-            onPlay={() => tableRead.playFromBlock(selectedBlockIndex)}
-            onPause={tableRead.pause}
-            onStop={tableRead.stop}
-            onPrev={tableRead.stepPrev}
-            onNext={tableRead.stepNext}
-            onChangeRate={tableRead.setRate}
-            onToggleAction={tableRead.setIncludeAction}
-            onToggleParentheticals={tableRead.setIncludeParentheticals}
-            onUpdateVoice={tableRead.updateCharacterVoice}
-            onPreviewVoice={tableRead.previewVoice}
-            onClose={() => setShowTableRead(false)}
-          />
-        </Suspense>
-      )}
 
       {showWelcomeHub && (
         <WelcomeHub

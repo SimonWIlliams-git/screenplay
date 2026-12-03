@@ -11,6 +11,12 @@ import {
   UiLanguage,
 } from "../../types";
 import { t } from "../../i18n";
+import {
+  ColorPickerDropdown,
+  VIVID_COLOR_OPTIONS,
+  WGA_PAGE_COLOR_OPTIONS,
+  sanitizeHexColor,
+} from "../ColorPickerDropdown";
 
 export const ReportsModal: React.FC<{
   reports: ProductionReports;
@@ -169,7 +175,7 @@ export const ReportsModal: React.FC<{
                             width: 14,
                             height: 14,
                             borderRadius: 3,
-                            background: r.color_hex,
+                            backgroundColor: sanitizeHexColor(r.color_hex, "#71717A")!,
                             border: "1px solid #666",
                             verticalAlign: "middle",
                             marginRight: 6,
@@ -1347,21 +1353,29 @@ export const RevisionManagerModal: React.FC<{
                       />
                     </td>
                     <td style={{ textAlign: "center" }}>
-                      <input
-                        type="color"
-                        title={language === "it" ? "Colore testo revisione" : "Revision text color"}
+                      <ColorPickerDropdown
                         value={s.color_hex}
-                        onChange={(e) => updateSet(s.id, { color_hex: e.target.value })}
-                        style={{ width: 34, height: 24, border: "none", background: "transparent", cursor: "pointer" }}
+                        options={VIVID_COLOR_OPTIONS}
+                        language={language}
+                        compact
+                        align="right"
+                        title={language === "it" ? "Colore testo revisione" : "Revision text color"}
+                        onChange={(hex) => {
+                          if (hex) updateSet(s.id, { color_hex: hex });
+                        }}
                       />
                     </td>
                     <td style={{ textAlign: "center" }}>
-                      <input
-                        type="color"
-                        title={language === "it" ? "Colore pagina WGA" : "WGA page color"}
+                      <ColorPickerDropdown
                         value={s.page_color_hex}
-                        onChange={(e) => updateSet(s.id, { page_color_hex: e.target.value })}
-                        style={{ width: 34, height: 24, border: "none", background: "transparent", cursor: "pointer" }}
+                        options={WGA_PAGE_COLOR_OPTIONS}
+                        language={language}
+                        compact
+                        align="right"
+                        title={language === "it" ? "Colore pagina WGA" : "WGA page color"}
+                        onChange={(hex) => {
+                          if (hex) updateSet(s.id, { page_color_hex: hex });
+                        }}
                       />
                     </td>
                     <td>
@@ -1423,19 +1437,27 @@ export const RevisionManagerModal: React.FC<{
               onChange={(e) => setNewDate(e.target.value)}
               placeholder="YYYY-MM-DD"
             />
-            <input
-              type="color"
-              title={language === "it" ? "Colore testo revisione" : "Revision text color"}
+            <ColorPickerDropdown
               value={newTextColor}
-              onChange={(e) => setNewTextColor(e.target.value)}
-              style={{ width: 34, height: 28, border: "none", background: "transparent", cursor: "pointer" }}
+              options={VIVID_COLOR_OPTIONS}
+              language={language}
+              compact
+              align="right"
+              title={language === "it" ? "Colore testo revisione" : "Revision text color"}
+              onChange={(hex) => {
+                if (hex) setNewTextColor(hex);
+              }}
             />
-            <input
-              type="color"
-              title={language === "it" ? "Colore pagina WGA" : "WGA page color"}
+            <ColorPickerDropdown
               value={newPageColor}
-              onChange={(e) => setNewPageColor(e.target.value)}
-              style={{ width: 34, height: 28, border: "none", background: "transparent", cursor: "pointer" }}
+              options={WGA_PAGE_COLOR_OPTIONS}
+              language={language}
+              compact
+              align="right"
+              title={language === "it" ? "Colore pagina WGA" : "WGA page color"}
+              onChange={(hex) => {
+                if (hex) setNewPageColor(hex);
+              }}
             />
             <input
               className="search-input"

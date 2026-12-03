@@ -8,5 +8,5 @@
     "skipLibCheck": true,
     "outDir": "node_modules/.cache/fc-tests"
   },
-  "include": ["tests/frontend.test.ts", "src/richRuns.ts", "src/layoutUtils.ts", "src/types.ts", "src/tableReadUtils.ts"]
+  "include": ["tests/frontend.test.ts", "src/richRuns.ts", "src/layoutUtils.ts", "src/types.ts"]
 }

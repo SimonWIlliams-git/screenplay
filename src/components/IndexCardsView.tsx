@@ -37,6 +37,9 @@ export const IndexCardsView: React.FC<IndexCardsViewProps> = ({
   const startCardDrag = (fromOrd: number, startX: number, startY: number) => {
     dragCleanupRef.current?.();
     dragStateRef.current = { fromOrd, startX, startY, active: false };
+    let moveRaf = 0;
+    let lastClientX = startX;
+    let lastClientY = startY;
     const onPointerMove = (e: PointerEvent) => {
       const st = dragStateRef.current;
       if (!st) return;
@@ -45,16 +48,28 @@ export const IndexCardsView: React.FC<IndexCardsViewProps> = ({
         st.active = true;
         setDragFrom(st.fromOrd);
       }
-      const hit = document.elementFromPoint(e.clientX, e.clientY);
-      const cardEl = hit?.closest<HTMLElement>("[data-index-card-ord]");
-      const overOrd = cardEl ? parseInt(cardEl.dataset.indexCardOrd || "", 10) : NaN;
-      const nextOver = Number.isFinite(overOrd) ? overOrd : null;
-      if (dragOverRef.current !== nextOver) {
-        dragOverRef.current = nextOver;
-        setDragOver(nextOver);
+      lastClientX = e.clientX;
+      lastClientY = e.clientY;
+      if (!moveRaf) {
+        moveRaf = requestAnimationFrame(() => {
+          moveRaf = 0;
+          if (!dragStateRef.current?.active) return;
+          const hit = document.elementFromPoint(lastClientX, lastClientY);
+          const cardEl = hit?.closest<HTMLElement>("[data-index-card-ord]");
+          const overOrd = cardEl ? parseInt(cardEl.dataset.indexCardOrd || "", 10) : NaN;
+          const nextOver = Number.isFinite(overOrd) ? overOrd : null;
+          if (dragOverRef.current !== nextOver) {
+            dragOverRef.current = nextOver;
+            setDragOver(nextOver);
+          }
+        });
       }
     };
     const cleanup = () => {
+      if (moveRaf) {
+        cancelAnimationFrame(moveRaf);
+        moveRaf = 0;
+      }
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", endDrag);
       window.removeEventListener("pointercancel", endDrag);
@@ -108,9 +123,10 @@ export const IndexCardsView: React.FC<IndexCardsViewProps> = ({
         }
       }
 
-      const isNight = scene.heading.toUpperCase().includes("NIGHT");
-      const isExt = scene.heading.toUpperCase().startsWith("EXT.");
-      const accent = isNight ? "#5c7cfa" : isExt ? "#4cc38a" : "#e8b94f";
+      const sceneBlk = doc.blocks[scene.block_index];
+      const sceneColor =
+        sceneBlk?.kind === "Paragraph" ? sceneBlk.data.scene_properties?.color ?? null : null;
+      const accent = sceneColor || "var(--border)";
 
       return {
         ord,

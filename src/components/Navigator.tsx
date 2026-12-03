@@ -21,9 +21,9 @@ import {
   resolveBlockIndex,
 } from "../types";
 import { t } from "../i18n";
+import { ColorPickerDropdown, VIVID_COLOR_OPTIONS, sanitizeHexColor } from "./ColorPickerDropdown";
 
 interface NavigatorProps {
-  activeTabId: string;
   docRef: React.RefObject<DocumentModel | null>;
   scenes: SceneLayoutSummary[];
   sceneColors: Record<number, string>;
@@ -40,21 +40,9 @@ interface NavigatorProps {
   onUpdateBookmarks: (bookmarks: Bookmark[]) => void;
 }
 
-const OUTLINE_COLORS = ["#3B82F6", "#A855F7", "#10B981", "#F59E0B", "#EF4444", "#EC4899"];
-
-const SCENE_COLOR_OPTIONS: { hex: string; labelIt: string; labelEn: string }[] = [
-  { hex: "#3B82F6", labelIt: "Blu", labelEn: "Blue" },
-  { hex: "#06B6D4", labelIt: "Ciano", labelEn: "Cyan" },
-  { hex: "#10B981", labelIt: "Verde", labelEn: "Green" },
-  { hex: "#F59E0B", labelIt: "Ambra", labelEn: "Amber" },
-  { hex: "#F97316", labelIt: "Arancione", labelEn: "Orange" },
-  { hex: "#EF4444", labelIt: "Rosso", labelEn: "Red" },
-  { hex: "#EC4899", labelIt: "Rosa", labelEn: "Pink" },
-  { hex: "#A855F7", labelIt: "Viola", labelEn: "Purple" },
-];
+const DEFAULT_OUTLINE_COLOR = VIVID_COLOR_OPTIONS[7].hex; // Blue
 
 export const Navigator: React.FC<NavigatorProps> = React.memo(({
-  activeTabId,
   docRef,
   scenes,
   sceneColors,
@@ -96,6 +84,9 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
   const startSceneDrag = (fromOrd: number, startX: number, startY: number) => {
     navDragCleanupRef.current?.();
     navDragRef.current = { fromOrd, startX, startY, active: false };
+    let moveRaf = 0;
+    let lastClientX = startX;
+    let lastClientY = startY;
     const onPointerMove = (e: PointerEvent) => {
       const st = navDragRef.current;
       if (!st) return;
@@ -103,18 +94,29 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
         if (Math.hypot(e.clientX - st.startX, e.clientY - st.startY) < 6) return;
         st.active = true;
         setDragFromOrd(st.fromOrd);
-        setColorMenu(null);
       }
-      const hit = document.elementFromPoint(e.clientX, e.clientY);
-      const row = hit?.closest<HTMLElement>("[data-nav-scene-ord]");
-      const over = row ? parseInt(row.dataset.navSceneOrd || "", 10) : NaN;
-      const nextOver = Number.isFinite(over) ? over : null;
-      if (navDragOverRef.current !== nextOver) {
-        navDragOverRef.current = nextOver;
-        setDragOverOrd(nextOver);
+      lastClientX = e.clientX;
+      lastClientY = e.clientY;
+      if (!moveRaf) {
+        moveRaf = requestAnimationFrame(() => {
+          moveRaf = 0;
+          if (!navDragRef.current?.active) return;
+          const hit = document.elementFromPoint(lastClientX, lastClientY);
+          const row = hit?.closest<HTMLElement>("[data-nav-scene-ord]");
+          const over = row ? parseInt(row.dataset.navSceneOrd || "", 10) : NaN;
+          const nextOver = Number.isFinite(over) ? over : null;
+          if (navDragOverRef.current !== nextOver) {
+            navDragOverRef.current = nextOver;
+            setDragOverOrd(nextOver);
+          }
+        });
       }
     };
     const cleanup = () => {
+      if (moveRaf) {
+        cancelAnimationFrame(moveRaf);
+        moveRaf = 0;
+      }
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", endDrag);
       window.removeEventListener("pointercancel", endDrag);
@@ -146,33 +148,7 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
   const [newBookmarkLabel, setNewBookmarkLabel] = useState("");
   const [newGroupTitle, setNewGroupTitle] = useState("");
   const [newGroupKind, setNewGroupKind] = useState<"act" | "sequence">("act");
-  const [newGroupColor, setNewGroupColor] = useState(OUTLINE_COLORS[0]);
-  const [colorMenu, setColorMenu] = useState<{
-    blockIndex: number;
-    currentColor: string | null;
-    left: number;
-    top: number;
-  } | null>(null);
-
-  useEffect(() => {
-    setColorMenu(null);
-  }, [activeTabId, navTab]);
-
-  useEffect(() => {
-    if (!colorMenu) return;
-    const close = () => setColorMenu(null);
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setColorMenu(null);
-    };
-    window.addEventListener("click", close);
-    window.addEventListener("keydown", onKey);
-    window.addEventListener("scroll", close, true);
-    return () => {
-      window.removeEventListener("click", close);
-      window.removeEventListener("keydown", onKey);
-      window.removeEventListener("scroll", close, true);
-    };
-  }, [colorMenu]);
+  const [newGroupColor, setNewGroupColor] = useState(DEFAULT_OUTLINE_COLOR);
 
   const isFiltered = query.trim().length > 0;
   const queryLower = query.trim().toLowerCase();
@@ -275,7 +251,7 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
       label: newBookmarkLabel.trim() || fallback,
       block_index: selectedBlockIndex,
       paragraph_id: blockIdAt(curDoc, selectedBlockIndex),
-      color: "#E8B94F",
+      color: "#71717A",
     };
     onUpdateBookmarks([...bookmarks, bm]);
     setNewBookmarkLabel("");
@@ -297,7 +273,9 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
           dragOverOrd === ord && dragFromOrd !== ord ? "drag-over" : ""
         } ${sc.omitted ? "omitted" : ""}`}
         style={{
-          borderLeft: scColor ? `3px solid ${scColor}` : undefined,
+          borderLeftWidth: scColor ? 3 : undefined,
+          borderLeftStyle: scColor ? "solid" : undefined,
+          borderLeftColor: sanitizeHexColor(scColor) ?? undefined,
           paddingLeft: compact ? 10 : undefined,
           opacity: dragFromOrd === ord ? 0.55 : undefined,
         }}
@@ -342,41 +320,16 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
           >
             <Ban size={11} />
           </button>
-          <button
-            className="mini-icon-btn"
+          <ColorPickerDropdown
+            value={scColor}
+            options={VIVID_COLOR_OPTIONS}
+            language={language}
+            allowClear
+            compact
+            align="left"
             title={language === "it" ? "Scegli colore scena" : "Choose scene color"}
-            onClick={(e) => {
-              e.stopPropagation();
-              if (colorMenu?.blockIndex === sc.block_index) {
-                setColorMenu(null);
-                return;
-              }
-              const rect = e.currentTarget.getBoundingClientRect();
-              const menuHeight = 295;
-              const top =
-                rect.bottom + 6 + menuHeight > window.innerHeight
-                  ? Math.max(8, rect.top - menuHeight - 6)
-                  : rect.bottom + 6;
-              const left = Math.max(8, Math.min(rect.left, window.innerWidth - 170));
-              setColorMenu({
-                blockIndex: sc.block_index,
-                currentColor: scColor,
-                left,
-                top,
-              });
-            }}
-          >
-            <span
-              style={{
-                display: "inline-block",
-                width: 8,
-                height: 8,
-                borderRadius: "50%",
-                backgroundColor: scColor || "transparent",
-                border: scColor ? `1px solid ${scColor}` : "1px solid var(--text-muted)",
-              }}
-            />
-          </button>
+            onChange={(hex) => onSetSceneColor(sc.block_index, hex)}
+          />
         </div>
       </div>
     );
@@ -458,15 +411,16 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
               const liveIdx = curDoc
                 ? resolveBlockIndex(curDoc, bm.paragraph_id, bm.block_index)
                 : bm.block_index;
+              const safeBmColor = sanitizeHexColor(bm.color, "#71717A")!;
               return (
                 <div
                   key={bm.id}
                   className={`scene-item ${selectedBlockIndex === liveIdx ? "selected" : ""}`}
-                  style={{ borderLeft: `3px solid ${bm.color}` }}
+                  style={{ borderLeftWidth: 3, borderLeftStyle: "solid", borderLeftColor: safeBmColor }}
                   onClick={() => onJumpToBlock(liveIdx)}
                 >
                   <div className="scene-item-top">
-                    <span style={{ color: bm.color, fontWeight: 700, display: "flex", alignItems: "center", gap: 4 }}>
+                    <span style={{ color: safeBmColor, fontWeight: 700, display: "flex", alignItems: "center", gap: 4 }}>
                       <BookmarkIcon size={11} /> {bm.label}
                     </span>
                     <button
@@ -524,20 +478,16 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
                 }}
               />
             </div>
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-              <div style={{ display: "flex", gap: 4 }}>
-                {OUTLINE_COLORS.map((col) => (
-                  <button
-                    key={col}
-                    className="color-dot"
-                    style={{
-                      backgroundColor: col,
-                      outline: newGroupColor === col ? "2px solid #fff" : "none",
-                    }}
-                    onClick={() => setNewGroupColor(col)}
-                  />
-                ))}
-              </div>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+              <ColorPickerDropdown
+                value={newGroupColor}
+                options={VIVID_COLOR_OPTIONS}
+                language={language}
+                align="left"
+                onChange={(hex) => {
+                  if (hex) setNewGroupColor(hex);
+                }}
+              />
               <button
                 className="btn primary"
                 style={{ fontSize: 11, padding: "2px 8px" }}
@@ -559,7 +509,9 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
                     padding: "5px 7px",
                     borderRadius: 6,
                     background: "var(--bg-panel-elev)",
-                    borderLeft: `3px solid ${bucket.group.color}`,
+                    borderLeftWidth: 3,
+                    borderLeftStyle: "solid",
+                    borderLeftColor: sanitizeHexColor(bucket.group.color, "#3B82F6")!,
                     marginLeft: bucket.group.kind === "sequence" ? 10 : 0,
                     marginBottom: 4,
                     cursor: "pointer",
@@ -574,7 +526,7 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
                 >
                   <span style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 11, fontWeight: 700 }}>
                     {bucket.group.collapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
-                    <span style={{ color: bucket.group.color, textTransform: "uppercase" }}>
+                    <span style={{ color: sanitizeHexColor(bucket.group.color, "#3B82F6")!, textTransform: "uppercase" }}>
                       {bucket.group.title}
                     </span>
                     <span style={{ color: "var(--text-muted)", fontWeight: 400 }}>
@@ -610,44 +562,6 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
           ) : (
             filtered.map(({ scene: sc, ord }) => renderSceneCard(sc, ord, false))
           )}
-        </div>
-      )}
-      {colorMenu && (
-        <div
-          className="scene-color-dropdown"
-          style={{ left: colorMenu.left, top: colorMenu.top }}
-          onClick={(e) => e.stopPropagation()}
-        >
-          {SCENE_COLOR_OPTIONS.map((opt) => {
-            const isActive = colorMenu.currentColor === opt.hex;
-            return (
-              <button
-                key={opt.hex}
-                className={`scene-color-option ${isActive ? "active" : ""}`}
-                onClick={() => {
-                  onSetSceneColor(colorMenu.blockIndex, opt.hex);
-                  setColorMenu(null);
-                }}
-              >
-                <span className="scene-color-swatch" style={{ backgroundColor: opt.hex }} />
-                <span>{language === "it" ? opt.labelIt : opt.labelEn}</span>
-              </button>
-            );
-          })}
-          <div className="scene-color-divider" />
-          <button
-            className={`scene-color-option ${colorMenu.currentColor === null ? "active" : ""}`}
-            onClick={() => {
-              onSetSceneColor(colorMenu.blockIndex, null);
-              setColorMenu(null);
-            }}
-          >
-            <span
-              className="scene-color-swatch"
-              style={{ backgroundColor: "transparent", border: "1px dashed var(--text-muted)" }}
-            />
-            <span>{language === "it" ? "Nessun colore" : "No color"}</span>
-          </button>
         </div>
       )}
     </aside>

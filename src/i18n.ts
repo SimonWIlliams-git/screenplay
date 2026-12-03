@@ -47,7 +47,7 @@ const en = {
   watermarkLabel: "Diagonal Watermark (optional, e.g. CONFIDENTIAL — CAST)",
   revisedOnlyLabel: "Export Revised Pages Only (pages with * marks)",
   includeTitleLabel: "Include Title Page",
-  includeHighlightsLabel: "Include Character Highlighting (Table Read)",
+  includeHighlightsLabel: "Include Character Highlighting",
   exportNow: "Export PDF...",
   cancel: "Cancel",
   exportCsv: "Export CSV...",
@@ -65,7 +65,7 @@ const en = {
   beatEmptyTitle: "Visual 2D Beat Board",
   beatEmptyBody:
     "Double-click anywhere to drop a story beat, or click Sync from Scenes to lay out your screenplay structure.",
-  highlightTitle: "Table-Read Character Highlighting",
+  highlightTitle: "Character Highlighting",
   highlightHint:
     "Pick a color for any actor — highlighted live on script pages and inside exported PDFs!",
   noCharactersYet: "No speaking characters found yet.",
@@ -176,7 +176,7 @@ const dict: Record<UiLanguage, Record<I18nKey, string>> = {
     watermarkLabel: "Filigrana diagonale (opzionale, es. RISERVATO — CAST)",
     revisedOnlyLabel: "Esporta solo le pagine revisionate (pagine con *)",
     includeTitleLabel: "Includi Frontespizio (Title Page)",
-    includeHighlightsLabel: "Includi evidenziazioni personaggi (Table Read)",
+    includeHighlightsLabel: "Includi evidenziazioni personaggi",
     exportNow: "Esporta PDF...",
     cancel: "Annulla",
     exportCsv: "Esporta CSV...",
@@ -195,7 +195,7 @@ const dict: Record<UiLanguage, Record<I18nKey, string>> = {
     beatEmptyTitle: "Beat Board Visuale 2D",
     beatEmptyBody:
       "Fai doppio click ovunque per aggiungere un beat narrativo, oppure clicca Sincronizza dalle Scene per importare la scaletta.",
-    highlightTitle: "Evidenziazione Personaggi (Table Read)",
+    highlightTitle: "Evidenziazione Personaggi",
     highlightHint:
       "Scegli un colore per ogni attore — evidenziato dal vivo sulle pagine e nel PDF esportato!",
     noCharactersYet: "Nessun personaggio parlante trovato.",
@@ -300,7 +300,7 @@ const dict: Record<UiLanguage, Record<I18nKey, string>> = {
     watermarkLabel: "Marca de agua diagonal (opcional, ej. CONFIDENCIAL — REPARTO)",
     revisedOnlyLabel: "Exportar solo páginas revisadas (páginas con *)",
     includeTitleLabel: "Incluir Portada (Title Page)",
-    includeHighlightsLabel: "Incluir resaltado de personajes (Lectura de mesa)",
+    includeHighlightsLabel: "Incluir resaltado de personajes",
     exportNow: "Exportar PDF...",
     cancel: "Cancelar",
     exportCsv: "Exportar CSV...",
@@ -319,7 +319,7 @@ const dict: Record<UiLanguage, Record<I18nKey, string>> = {
     beatEmptyTitle: "Beat Board Visual 2D",
     beatEmptyBody:
       "Haz doble clic en cualquier lugar para crear un beat narrativo o pulsa Sincronizar Escenas para importar tu escaleta.",
-    highlightTitle: "Resaltado de Personajes (Lectura de mesa)",
+    highlightTitle: "Resaltado de Personajes",
     highlightHint:
       "Elige un color para cada actor — resaltado en vivo en las páginas y en el PDF exportado.",
     noCharactersYet: "Todavía no hay personajes con diálogo.",
@@ -425,7 +425,7 @@ const dict: Record<UiLanguage, Record<I18nKey, string>> = {
     watermarkLabel: "Filigrane diagonal (optionnel, ex. CONFIDENTIEL — CAST)",
     revisedOnlyLabel: "Exporter uniquement les pages révisées (pages avec *)",
     includeTitleLabel: "Inclure la Page de garde",
-    includeHighlightsLabel: "Inclure le surlignage des personnages (Lecture)",
+    includeHighlightsLabel: "Inclure le surlignage des personnages",
     exportNow: "Exporter PDF...",
     cancel: "Annuler",
     exportCsv: "Exporter CSV...",
@@ -444,7 +444,7 @@ const dict: Record<UiLanguage, Record<I18nKey, string>> = {
     beatEmptyTitle: "Beat Board Visuel 2D",
     beatEmptyBody:
       "Double-cliquez n'importe où pour déposer un beat narratif, ou cliquez sur Synchroniser Scènes pour importer votre séquencier.",
-    highlightTitle: "Surlignage des Personnages (Lecture)",
+    highlightTitle: "Surlignage des Personnages",
     highlightHint:
       "Choisissez une couleur par acteur — visible en direct sur les pages et dans le PDF exporté !",
     noCharactersYet: "Aucun personnage parlant détecté.",
@@ -549,7 +549,7 @@ const dict: Record<UiLanguage, Record<I18nKey, string>> = {
     watermarkLabel: "Diagonales Wasserzeichen (optional, z. B. VERTRAULICH — CAST)",
     revisedOnlyLabel: "Nur geänderte Seiten exportieren (Seiten mit *)",
     includeTitleLabel: "Deckblatt einschließen",
-    includeHighlightsLabel: "Figuren-Markierungen einschließen (Leseprobe)",
+    includeHighlightsLabel: "Figuren-Markierungen einschließen",
     exportNow: "PDF exportieren...",
     cancel: "Abbrechen",
     exportCsv: "CSV exportieren...",
@@ -568,7 +568,7 @@ const dict: Record<UiLanguage, Record<I18nKey, string>> = {
     beatEmptyTitle: "Visuelles 2D Beat Board",
     beatEmptyBody:
       "Doppelklicken Sie auf eine freie Stelle für einen Story-Beat oder klicken Sie auf Aus Szenen übernehmen.",
-    highlightTitle: "Figuren-Markierung (Leseprobe)",
+    highlightTitle: "Figuren-Markierung",
     highlightHint:
       "Farbe pro Rolle wählen — live auf den Drehbuchseiten und im exportierten PDF sichtbar!",
     noCharactersYet: "Noch keine sprechenden Figuren gefunden.",
@@ -673,7 +673,7 @@ const dict: Record<UiLanguage, Record<I18nKey, string>> = {
     watermarkLabel: "Marca d'água diagonal (opcional, ex. CONFIDENCIAL — ELENCO)",
     revisedOnlyLabel: "Exportar apenas páginas revisadas (páginas com *)",
     includeTitleLabel: "Incluir Folha de rosto",
-    includeHighlightsLabel: "Incluir destaque de personagens (Leitura de mesa)",
+    includeHighlightsLabel: "Incluir destaque de personagens",
     exportNow: "Exportar PDF...",
     cancel: "Cancelar",
     exportCsv: "Exportar CSV...",
@@ -692,7 +692,7 @@ const dict: Record<UiLanguage, Record<I18nKey, string>> = {
     beatEmptyTitle: "Beat Board Visual 2D",
     beatEmptyBody:
       "Dê um clique duplo em qualquer ponto para adicionar um beat narrativo ou clique em Sincronizar Cenas.",
-    highlightTitle: "Destaque de Personagens (Leitura de mesa)",
+    highlightTitle: "Destaque de Personagens",
     highlightHint:
       "Escolha uma cor para cada ator — destacado ao vivo nas páginas e no PDF exportado!",
     noCharactersYet: "Nenhum personagem com falas encontrado.",

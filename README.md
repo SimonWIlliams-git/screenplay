@@ -8,7 +8,7 @@
 [![Rust](https://img.shields.io/badge/Core-Rust-orange.svg)](https://www.rust-lang.org/)
 [![Tauri v2](https://img.shields.io/badge/Desktop-Tauri%20v2-24C8DB.svg)](https://v2.tauri.app/)
 
-Screenplay is a local-first, zero-account, **~3.3–4.6 MB** desktop screenwriting studio — paired with the **`screenplay-cli`** pure-Rust headless pipeline tool — designed for feature films, TV, stageplays, and production workflows. It delivers **~1 ms** deterministic Rust cinema pagination, lossless `.fdx` compatibility, bundled Courier Prime (SIL OFL) Unicode PDF export, **Batch Cast Sides**, **Per-Character Table Read**, a **Welcome Hub with OS Drag & Drop**, a **41-language** spellchecker, and Dark/Light Studio UI in **6 languages**.
+Screenplay is a local-first, zero-account, **~3.4–4.7 MB** desktop screenwriting studio — paired with the **~0.8 MB `screenplay-cli`** pure-Rust headless pipeline tool — designed for feature films, TV, stageplays, and production workflows. It delivers **~1 ms** deterministic Rust cinema pagination, lossless `.fdx` compatibility, bundled Courier Prime (SIL OFL) Unicode PDF export, **Batch Cast Sides**, a **Welcome Hub with OS Drag & Drop**, a **41-language** spellchecker, and a pure monochrome Dark/Light Studio UI in **6 languages**.
 
 ---
 
@@ -24,10 +24,9 @@ Screenplay is a local-first, zero-account, **~3.3–4.6 MB** desktop screenwriti
 
 ## Key Features
 
-### Studio Experience & Table Read
+### Studio Experience
 - **Welcome Hub & Global OS Drag & Drop**: Studio startup hub with recent screenplays (extension badges + folders), 1-click access to built-in templates and your saved Custom Format Presets, auto-backups, and full-window OS Drag & Drop for `.fdx`, `.fdr`, `.fadein`, `.osf`, `.highland`, `.fountain`, `.pdf`, `.docx`, and `.rtf`.
-- **Per-Character Table Read**: Built-in Web Speech voice read-through directly over the script page with automatic per-character voice & pitch assignment, live cast casting drawer with voice preview, play/pause/step controls, speed control (`0.85×`–`1.5×`), Action & Parenthetical toggles, and live auto-scrolling highlight on the active dialogue or Dual Dialogue block.
-- **Studio Dark & Light Themes & Full Preference Persistence**: Distraction-free Focus Mode (`F11`), Typewriter scrolling, paper tints (White / Warm / Night), persistent startup preferences (UI language, spellcheck language, default template/A4 preset, theme, panels, PDF defaults), and **6 UI languages** (**English, Italiano, Español, Français, Deutsch, Português**) with OS locale auto-detection.
+- **Monochrome Studio Dark & Light Themes & Full Preference Persistence**: Distraction-free monochrome studio chrome with an editorial serif wordmark (reserving vivid color exclusively for functional script color-coding via a unified high-contrast **12-color dropdown**), Focus Mode (`F11`), Typewriter scrolling, paper tints (White / Warm / Night), persistent startup preferences (UI language, spellcheck language, default template/A4 preset, theme, panels, PDF defaults), and **6 UI languages** (**English, Italiano, Español, Français, Deutsch, Português**) with OS locale auto-detection.
 
 ### Writing & Cinema Pagination
 - **Deterministic Rust Pagination Engine (~1 ms live typing on 115-page scripts)**: Exact US Letter (54 lines/page) & European A4 pagination with `(MORE)` / `(CONT'D)`, orphan/widow scene protection, element line spacing (`1.0` / `1.5` / `2.0` for Multi-Cam Sitcoms), sentence-boundary dialogue splitting, **`Arc<LayoutPage>` incremental scene-boundary checkpoints + dirty-block fast-path + suffix/tail convergence**, and **Locked Pages (`42A` / `42B`)** & **Locked A-Scenes**.
@@ -40,7 +39,7 @@ Screenplay is a local-first, zero-account, **~3.3–4.6 MB** desktop screenwriti
 ### Visual Planning & Revision Tools
 - **Pro Beat Board**: Freeform canvas + structural lane presets (**3-Act**, **Save the Cat**, **8 Sequences**), curved SVG arrows connecting beats, canvas zoom, scene sync, and pure-Rust vector `.svg` export.
 - **Index Cards & Split View**: Side-by-side `Script + Script`, `Script + Beat Board`, or `Script + Index Cards`.
-- **Hierarchical Outline & Bookmarks**: Acts, Sequences, color-coded Scenes (with quick color-picker popover), and immutable UUID-anchored Bookmarks.
+- **Hierarchical Outline, Cast Highlighting & Bookmarks**: Acts, Sequences, color-coded Scenes, Cast Dialogue Highlighting, Notes, Beat Board cards, and Revision colors — all powered by a unified high-contrast color dropdown — plus immutable UUID-anchored Bookmarks.
 - **Visual Script Diff (Track Changes)**: Word-level diff comparing `.fdx`, `.fountain`, or `.docx` drafts with red strikethrough deletions, blue underlined insertions, jump-to-block, **Diff PDF export**, and 1-click **Apply as Revisions (`*`)**.
 - **Revision Sets, Colored Revision Text & WGA Page Colors**: Manage custom colored revision drafts, render revised text & `*` marks in each revision set's ink color (on screen, in `.fdx`, and in PDF), and export revised-pages-only PDFs or Production Sides.
 
@@ -70,11 +69,11 @@ Pre-built native desktop installers and standalone **`screenplay-cli`** binaries
 
 | Operating System | Recommended Installer | Typical Size | Alternative / CLI |
 | :--- | :--- | :---: | :--- |
-| **Windows (64-bit)** | `Screenplay_*_x64-setup.exe` *(NSIS)* | **~3.3 MB** | `.msi` · `screenplay-cli-windows-x64.zip` |
-| **macOS (Apple Silicon)** | `Screenplay_*_aarch64.dmg` | **~4.1 MB** | `screenplay-cli-macos-aarch64.tar.gz` |
-| **macOS (Intel)** | `Screenplay_*_x64.dmg` | **~4.5 MB** | `screenplay-cli-macos-x64.tar.gz` |
-| **Linux (Ubuntu / Debian)** | `Screenplay_*_amd64.deb` | **~4.6 MB** | `.AppImage` · `screenplay-cli-linux-x64.tar.gz` |
-| **Linux (Fedora / RHEL / openSUSE)** | `Screenplay-*-1.x86_64.rpm` | **~4.6 MB** | `.AppImage` · `screenplay-cli-linux-x64.tar.gz` |
+| **Windows (64-bit)** | `Screenplay_*_x64-setup.exe` *(NSIS)* | **~3.4 MB** | `.msi` (~4.7 MB) · `screenplay-cli-windows-x64.zip` (~0.8 MB) |
+| **macOS (Apple Silicon)** | `Screenplay_*_aarch64.dmg` | **~4.2 MB** | `screenplay-cli-macos-aarch64.tar.gz` (~0.8 MB) |
+| **macOS (Intel)** | `Screenplay_*_x64.dmg` | **~4.6 MB** | `screenplay-cli-macos-x64.tar.gz` (~0.8 MB) |
+| **Linux (Ubuntu / Debian)** | `Screenplay_*_amd64.deb` | **~4.7 MB** | `.AppImage` · `screenplay-cli-linux-x64.tar.gz` (~0.8 MB) |
+| **Linux (Fedora / RHEL / openSUSE)** | `Screenplay-*-1.x86_64.rpm` | **~4.7 MB** | `.AppImage` · `screenplay-cli-linux-x64.tar.gz` (~0.8 MB) |
 
 - **Built-in 1-Click Auto-Updater**: Screenplay checks GitHub Releases silently in the background (offline-safe, zero telemetry) and lets you download, cryptographically verify (Ed25519), install, and restart in 1 click directly from inside the app (`File → Check for Updates...` or `Ctrl+K`).
 
@@ -109,7 +108,7 @@ cargo test --workspace
 # Rust static analysis (zero warnings across all targets)
 cargo clippy --workspace --all-targets -- -D warnings
 
-# Frontend unit tests (richRuns, screenplay parser, LayoutDelta, Shift+Arrow, Tab cycling, Table Read, i18n: 11 tests)
+# Frontend unit tests (richRuns, screenplay parser, LayoutDelta, Shift+Arrow, Tab cycling, i18n: 10 tests)
 npm test
 
 # Frontend TypeScript & Vite production build
@@ -130,7 +129,7 @@ Screenplay/
 ├── crates/screenplay-core/   # Pure-Rust engine (FDX/FDR/FadeIn/Highland/PDF/DOCX/RTF/Fountain, checkpoint paginator, PDF/TTF subsetter, Batch Cast Sides, Beat SVG, diff, reports)
 ├── crates/screenplay-cli/    # Standalone headless CLI companion (info, export, batch-sides, batch-pdf, diff)
 ├── src-tauri/                # Tauri v2 desktop bridge, Rust TabCache & 200-level delta Undo/Redo, 41-language native + pure-Rust Hunspell spellcheck, signed auto-updater
-├── src/                      # React + TypeScript Studio UI (Welcome Hub, Table Read, modular editor, Beat Board, Index Cards, Split View, 6 UI languages)
+├── src/                      # React + TypeScript Studio UI (Welcome Hub, modular editor, Beat Board, Index Cards, Split View, 6 UI languages)
 ├── tests/                    # Zero-dependency Node unit test suite for frontend logic
 └── samples/                  # Original public-domain demo screenplay
 ```

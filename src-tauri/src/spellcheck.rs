@@ -406,6 +406,19 @@ fn list_local_dictionary_tags() -> Vec<String> {
     tags
 }
 
+fn read_dict_text_bounded(path: &std::path::Path) -> Option<String> {
+    use std::io::Read;
+    let file = fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(MAX_DICTIONARY_FILE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > MAX_DICTIONARY_FILE_BYTES {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
 fn load_local_dictionary_by_tag(canonical_tag: &str) -> Option<Arc<spellbook::Dictionary>> {
     if !is_safe_lang_tag(canonical_tag) {
         return None;
@@ -419,15 +432,13 @@ fn load_local_dictionary_by_tag(canonical_tag: &str) -> Option<Arc<spellbook::Di
     if !aff_path.is_file() || !dic_path.is_file() {
         return None;
     }
-    let aff_len = fs::metadata(&aff_path).ok()?.len() as usize;
-    let dic_len = fs::metadata(&dic_path).ok()?.len() as usize;
-    if aff_len > MAX_DICTIONARY_FILE_BYTES || dic_len > MAX_DICTIONARY_FILE_BYTES {
-        return None;
-    }
-    let aff = fs::read_to_string(&aff_path).ok()?;
-    let dic = fs::read_to_string(&dic_path).ok()?;
+    let aff = read_dict_text_bounded(&aff_path)?;
+    let dic = read_dict_text_bounded(&dic_path)?;
     let parsed = Arc::new(spellbook::Dictionary::new(&aff, &dic).ok()?);
     if let Ok(mut cache) = local_dicts_cache().lock() {
+        if cache.len() >= 3 && !cache.contains_key(canonical_tag) {
+            cache.clear();
+        }
         cache.insert(canonical_tag.to_string(), Arc::clone(&parsed));
     }
     Some(parsed)
@@ -490,27 +501,41 @@ fn is_valid_single_or_elision(
     word: &str,
     extra_wl: &HashSet<String>,
 ) -> bool {
-    if is_whitelisted_word(word, extra_wl) {
+    if word.chars().count() > 128 {
         return true;
     }
-    if check_single_word_in_dict(dict, word) {
+    if is_whitelisted_word(word, extra_wl) || check_single_word_in_dict(dict, word) {
         return true;
     }
 
     // Handle Romance-language elisions (e.g. Italian `l'uomo`, `dell'arte`, French `c'est`, `qu'il`,
-    // and chained elisions like `d'un'altra`) without blindly accepting arbitrary gibberish.
-    let norm_apos = word.replace('’', "'");
-    if let Some((left, right)) = norm_apos.split_once('\'') {
-        if !left.is_empty() && !right.is_empty() && left.chars().count() <= 8 {
-            let left_lower = left.to_lowercase();
-            let left_with_apos = format!("{}'", left);
-            let left_ok = KNOWN_ELISION_PREFIXES.contains(&left_lower.as_str())
-                || check_single_word_in_dict(dict, &left_with_apos)
-                || check_single_word_in_dict(dict, left);
-            if left_ok && is_valid_single_or_elision(dict, right, extra_wl) {
-                return true;
-            }
+    // and chained elisions like `d'un'altra`) iteratively with a strict depth cap (max 3 splits)
+    // to prevent stack-overflow / quadratic allocation DoS on adversarial repeated apostrophes.
+    let norm_apos = if word.contains('’') {
+        Cow::Owned(word.replace('’', "'"))
+    } else {
+        Cow::Borrowed(word)
+    };
+    let mut rest: &str = norm_apos.as_ref();
+    for _depth in 0..3 {
+        let Some((left, right)) = rest.split_once('\'') else {
+            break;
+        };
+        if left.is_empty() || right.is_empty() || left.chars().count() > 8 {
+            break;
         }
+        let left_lower = left.to_lowercase();
+        let left_with_apos = format!("{}'", left);
+        let left_ok = KNOWN_ELISION_PREFIXES.contains(&left_lower.as_str())
+            || check_single_word_in_dict(dict, &left_with_apos)
+            || check_single_word_in_dict(dict, left);
+        if !left_ok {
+            break;
+        }
+        if is_whitelisted_word(right, extra_wl) || check_single_word_in_dict(dict, right) {
+            return true;
+        }
+        rest = right;
     }
     false
 }
@@ -779,14 +804,15 @@ mod platform_impl {
     fn drain_enum_string(en: &IEnumString, limit: usize) -> Vec<String> {
         let mut out = Vec::new();
         let mut buf = [PWSTR::null(); 8];
-        let mut fetched = 0u32;
         while out.len() < limit {
             let want = (limit - out.len()).min(buf.len());
+            let mut fetched = 0u32;
             let hr = unsafe { en.Next(&mut buf[..want], Some(&mut fetched)) };
             if hr.is_err() || fetched == 0 {
                 break;
             }
-            for slot in buf.iter_mut().take(fetched as usize) {
+            let count = (fetched as usize).min(want);
+            for slot in buf.iter_mut().take(count) {
                 if !slot.is_null() {
                     if let Ok(s) = unsafe { slot.to_string() } {
                         if !s.is_empty() && !out.contains(&s) && out.len() < limit {
@@ -797,7 +823,7 @@ mod platform_impl {
                     *slot = PWSTR::null();
                 }
             }
-            if (fetched as usize) < want {
+            if count < want {
                 break;
             }
         }
@@ -1224,7 +1250,9 @@ mod platform_impl {
         CACHED_LANGS
             .get_or_init(|| {
                 type SendFn = unsafe extern "C" fn(ObjcId, ObjcSel) -> ObjcId;
-                let _guard = macos_checker_lock().lock().ok();
+                let _guard = macos_checker_lock()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
                 let _pool = AutoreleasePool::new();
                 unsafe {
                     let checker = shared_spell_checker();
@@ -1271,7 +1299,9 @@ mod platform_impl {
             .find(|l| l.replace('_', "-").eq_ignore_ascii_case(os_lang))
             .cloned()
             .unwrap_or_else(|| os_lang.replace('-', "_"));
-        let _guard = macos_checker_lock().lock().ok();
+        let _guard = macos_checker_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let _pool = AutoreleasePool::new();
 
         unsafe {
@@ -1505,6 +1535,7 @@ mod platform_impl {
         fn spawn(kind: BackendKind, raw_dict: &str) -> Option<Self> {
             if raw_dict.is_empty()
                 || raw_dict.len() > 48
+                || raw_dict.starts_with('-')
                 || !raw_dict
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
@@ -1550,16 +1581,25 @@ mod platform_impl {
             extra_wl: &HashSet<String>,
             max_suggestions: usize,
         ) -> Result<Vec<SpellIssue>, ()> {
-            let single_line = text.replace(['\r', '\n', '\0'], " ");
+            let single_line: String = text
+                .replace(['\r', '\n', '\0'], " ")
+                .chars()
+                .take(16_384)
+                .collect();
             if writeln!(self.stdin, "^{}", single_line).is_err() || self.stdin.flush().is_err() {
                 return Err(());
             }
             let mut issues = Vec::new();
             let mut buf = String::new();
+            let mut lines_read = 0usize;
             loop {
+                lines_read += 1;
+                if lines_read > 2048 {
+                    return Err(());
+                }
                 buf.clear();
                 let n = self.stdout.read_line(&mut buf).map_err(|_| ())?;
-                if n == 0 {
+                if n == 0 || buf.len() > 65_536 {
                     return Err(());
                 }
                 let trimmed = buf.trim_end_matches(['\r', '\n']);
@@ -2002,12 +2042,19 @@ pub async fn install_dictionary(requested_lang: &str) -> Result<SpellLanguageInf
         let _ = rustls::crypto::ring::default_provider().install_default();
     }
 
-    let client = reqwest::Client::builder()
-        .https_only(true)
-        .timeout(Duration::from_secs(25))
-        .user_agent(concat!("Screenplay/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(|e| format!("Failed to initialize HTTP client: {}", e))?;
+    static DICT_HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    let client = if let Some(c) = DICT_HTTP_CLIENT.get() {
+        c.clone()
+    } else {
+        let built = reqwest::Client::builder()
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(25))
+            .user_agent(concat!("Screenplay/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .map_err(|e| format!("Failed to initialize HTTP client: {}", e))?;
+        DICT_HTTP_CLIENT.get_or_init(|| built).clone()
+    };
 
     let aff_url = format!(
         "https://raw.githubusercontent.com/wooorm/dictionaries/main/dictionaries/{}/index.aff",
@@ -2021,7 +2068,13 @@ pub async fn install_dictionary(requested_lang: &str) -> Result<SpellLanguageInf
     let client_for_aff = client.clone();
     let aff_task =
         tauri::async_runtime::spawn(async move { download_text_file(&client_for_aff, &aff_url).await });
-    let dic = download_text_file(&client, &dic_url).await?;
+    let dic = match download_text_file(&client, &dic_url).await {
+        Ok(d) => d,
+        Err(e) => {
+            aff_task.abort();
+            return Err(e);
+        }
+    };
     let aff = aff_task
         .await
         .map_err(|e| format!("Dictionary download task failed: {}", e))??;
@@ -2029,6 +2082,7 @@ pub async fn install_dictionary(requested_lang: &str) -> Result<SpellLanguageInf
     // Parse & validate on a blocking thread, then save atomically under a lock with unique temp paths.
     let tag_for_save = entry.tag.to_string();
     tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        use std::io::Write;
         let parsed = Arc::new(
             spellbook::Dictionary::new(&aff, &dic)
                 .map_err(|e| format!("Invalid Hunspell dictionary '{}': {:?}", tag_for_save, e))?,
@@ -2050,10 +2104,28 @@ pub async fn install_dictionary(requested_lang: &str) -> Result<SpellLanguageInf
         let dic_tmp = dir.join(format!("{}.{}.{}.dic.tmp", tag_for_save, std::process::id(), nonce));
 
         let save_res = (|| -> Result<(), String> {
-            fs::write(&aff_tmp, aff.as_bytes())
+            let mut f_aff = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&aff_tmp)
+                .map_err(|e| format!("Failed creating .aff temp file: {}", e))?;
+            f_aff
+                .write_all(aff.as_bytes())
                 .map_err(|e| format!("Failed writing .aff file: {}", e))?;
-            fs::write(&dic_tmp, dic.as_bytes())
+            let _ = f_aff.sync_all();
+            drop(f_aff);
+
+            let mut f_dic = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&dic_tmp)
+                .map_err(|e| format!("Failed creating .dic temp file: {}", e))?;
+            f_dic
+                .write_all(dic.as_bytes())
                 .map_err(|e| format!("Failed writing .dic file: {}", e))?;
+            let _ = f_dic.sync_all();
+            drop(f_dic);
+
             fs::rename(&aff_tmp, &aff_path)
                 .map_err(|e| format!("Failed saving .aff file: {}", e))?;
             fs::rename(&dic_tmp, &dic_path)
@@ -2066,6 +2138,9 @@ pub async fn install_dictionary(requested_lang: &str) -> Result<SpellLanguageInf
             return Err(err);
         }
         if let Ok(mut cache) = local_dicts_cache().lock() {
+            if cache.len() >= 3 && !cache.contains_key(&tag_for_save) {
+                cache.clear();
+            }
             cache.insert(tag_for_save, parsed);
         }
         Ok(())

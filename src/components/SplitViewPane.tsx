@@ -34,6 +34,69 @@ interface SplitViewPaneProps {
   onJumpToBlock: (blockIndex: number) => void;
 }
 
+const SplitScriptPage: React.FC<{
+  pg: LayoutDocument["pages"][number];
+  language: UiLanguage;
+  onJumpToBlock: (blockIndex: number) => void;
+}> = React.memo(({ pg, language, onJumpToBlock }) => (
+  <div
+    style={{
+      marginBottom: 14,
+      contentVisibility: "auto",
+      containIntrinsicSize: "0 460px",
+    }}
+  >
+    <div
+      style={{
+        fontSize: 10,
+        color: "var(--accent)",
+        fontWeight: 700,
+        borderBottom: "1px solid var(--border)",
+        paddingBottom: 3,
+        marginBottom: 6,
+      }}
+    >
+      PAGE {pg.label}
+    </div>
+    {pg.lines
+      .filter(
+        (ln) =>
+          ln.kind === "Content" ||
+          ln.kind === "DualDialogueLeft" ||
+          ln.kind === "DualDialogueRight"
+      )
+      .map((ln, idx) => (
+        <div
+          key={`sp-${pg.index}-${idx}`}
+          className="split-script-block"
+          style={{
+            fontWeight: ln.element_type === "SceneHeading" ? 700 : 400,
+            paddingLeft:
+              ln.element_type === "Character"
+                ? 60
+                : ln.element_type === "Dialogue"
+                ? 30
+                : ln.element_type === "Parenthetical"
+                ? 44
+                : 6,
+            color:
+              ln.element_type === "SceneHeading"
+                ? "var(--accent)"
+                : "var(--text-main)",
+          }}
+          onClick={() => onJumpToBlock(ln.block_index)}
+          title={
+            language === "it"
+              ? "Clicca per saltare a questa riga nell'editor principale"
+              : "Click to jump to this line in main editor"
+          }
+        >
+          {ln.text}
+        </div>
+      ))}
+  </div>
+));
+
 export const SplitViewPane: React.FC<SplitViewPaneProps> = React.memo(({
   doc,
   layout,
@@ -160,64 +223,13 @@ export const SplitViewPane: React.FC<SplitViewPaneProps> = React.memo(({
           onScroll={handleScriptScroll}
         >
           {visibleSplitPages.map((pg) => (
-              <div
-                key={`split-${pg.index}-${pg.label}`}
-                style={{
-                  marginBottom: 14,
-                  contentVisibility: "auto",
-                  containIntrinsicSize: "0 460px",
-                }}
-              >
-                <div
-                  style={{
-                    fontSize: 10,
-                    color: "var(--accent)",
-                    fontWeight: 700,
-                    borderBottom: "1px solid var(--border)",
-                    paddingBottom: 3,
-                    marginBottom: 6,
-                  }}
-                >
-                  PAGE {pg.label}
-                </div>
-                {pg.lines
-                  .filter(
-                    (ln) =>
-                      ln.kind === "Content" ||
-                      ln.kind === "DualDialogueLeft" ||
-                      ln.kind === "DualDialogueRight"
-                  )
-                  .map((ln, idx) => (
-                    <div
-                      key={`sp-${pg.index}-${idx}`}
-                      className="split-script-block"
-                      style={{
-                        fontWeight: ln.element_type === "SceneHeading" ? 700 : 400,
-                        paddingLeft:
-                          ln.element_type === "Character"
-                            ? 60
-                            : ln.element_type === "Dialogue"
-                            ? 30
-                            : ln.element_type === "Parenthetical"
-                            ? 44
-                            : 6,
-                        color:
-                          ln.element_type === "SceneHeading"
-                            ? "var(--accent)"
-                            : "var(--text-main)",
-                      }}
-                      onClick={() => onJumpToBlock(ln.block_index)}
-                      title={
-                        language === "it"
-                          ? "Clicca per saltare a questa riga nell'editor principale"
-                          : "Click to jump to this line in main editor"
-                      }
-                    >
-                      {ln.text}
-                    </div>
-                  ))}
-              </div>
-            ))}
+            <SplitScriptPage
+              key={`split-${pg.index}-${pg.label}`}
+              pg={pg}
+              language={language}
+              onJumpToBlock={onJumpToBlock}
+            />
+          ))}
           {visibleSplitPages.length < filteredPages.length && (
             <div style={{ textAlign: "center", padding: "8px 0 14px" }}>
               <button

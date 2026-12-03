@@ -19,9 +19,21 @@ use std::sync::Arc;
 
 /// Defensive parser limits against maliciously crafted PDFs (zlib bombs, deep recursion, OOM).
 const MAX_PDF_STREAM_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_PDF_TOTAL_DECOMPRESSED_BYTES: usize = 64 * 1024 * 1024;
+const MAX_PDF_PAGE_STREAM_BYTES: usize = 16 * 1024 * 1024;
 const MAX_PDF_PAGE_TREE_DEPTH: usize = 64;
 const MAX_PDF_TOTAL_PAGES: usize = 5000;
 const MAX_PDF_CTM_STACK: usize = 256;
+const MAX_PDF_XOBJECT_CALLS: usize = 1024;
+const MAX_PDF_TOTAL_FRAGMENTS: usize = 500_000;
+const MAX_PDF_CMAP_ENTRIES: usize = 65_536;
+
+#[derive(Debug, Default)]
+struct PdfParseBudget {
+    total_decompressed_bytes: usize,
+    xobject_calls: usize,
+    total_fragments: usize,
+}
 
 #[derive(Debug, Clone)]
 pub struct ExtractedPdfPage {
@@ -265,6 +277,7 @@ pub fn extract_universal_pdf_pages_checked(
             .map(|(&id, _)| id)
             .collect();
         ids.sort_unstable();
+        ids.truncate(MAX_PDF_TOTAL_PAGES);
         for id in ids {
             let mb = objects
                 .get(&id)
@@ -274,8 +287,14 @@ pub fn extract_universal_pdf_pages_checked(
         }
     }
 
+    let mut budget = PdfParseBudget::default();
     let mut pages_out: Vec<ExtractedPdfPage> = Vec::new();
     for (page_id, media_box, inherited_res) in page_ids {
+        if budget.total_decompressed_bytes >= MAX_PDF_TOTAL_DECOMPRESSED_BYTES
+            || budget.total_fragments >= MAX_PDF_TOTAL_FRAGMENTS
+        {
+            break;
+        }
         let Some(page_obj) = objects.get(&page_id) else {
             continue;
         };
@@ -298,8 +317,21 @@ pub fn extract_universal_pdf_pages_checked(
         let content_ids = parse_contents_refs(&objects, &page_obj.dict_text);
         let mut combined_stream = Vec::new();
         for cid in content_ids {
+            if combined_stream.len() >= MAX_PDF_PAGE_STREAM_BYTES
+                || budget.total_decompressed_bytes >= MAX_PDF_TOTAL_DECOMPRESSED_BYTES
+            {
+                break;
+            }
             if let Some(cobj) = objects.get(&cid) {
                 if let Some(decoded) = decode_object_stream(cobj) {
+                    budget.total_decompressed_bytes = budget
+                        .total_decompressed_bytes
+                        .saturating_add(decoded.len());
+                    if combined_stream.len().saturating_add(decoded.len())
+                        > MAX_PDF_PAGE_STREAM_BYTES
+                    {
+                        break;
+                    }
                     if !combined_stream.is_empty() {
                         combined_stream.push(b'\n');
                     }
@@ -321,8 +353,10 @@ pub fn extract_universal_pdf_pages_checked(
             &mut font_cache,
             &mut state,
             &mut frags,
+            &mut budget,
             0,
         );
+        budget.total_fragments = budget.total_fragments.saturating_add(frags.len());
 
         // Filter obvious running header/footer page numbers & off-page artifacts
         let page_w_in = page_w / 72.0;
@@ -330,6 +364,9 @@ pub fn extract_universal_pdf_pages_checked(
         let filtered: Vec<PdfStyledFragment> = frags
             .into_iter()
             .filter(|f| {
+                if !f.x_in.is_finite() || !f.y_in.is_finite() {
+                    return false;
+                }
                 let t = f.text.trim();
                 if t.is_empty() {
                     return false;
@@ -652,7 +689,11 @@ fn expand_object_streams(objects: &mut HashMap<usize, PdfObject>) {
         .collect();
 
     let mut extracted: Vec<(usize, PdfObject)> = Vec::new();
+    let mut total_objstm_bytes = 0usize;
     for oid in objstm_ids {
+        if total_objstm_bytes >= MAX_PDF_TOTAL_DECOMPRESSED_BYTES {
+            break;
+        }
         let Some(obj) = objects.get(&oid) else {
             continue;
         };
@@ -665,6 +706,7 @@ fn expand_object_streams(objects: &mut HashMap<usize, PdfObject>) {
         let Some(decoded) = decode_object_stream(obj) else {
             continue;
         };
+        total_objstm_bytes = total_objstm_bytes.saturating_add(decoded.len());
         if first > decoded.len() {
             continue;
         }
@@ -1097,7 +1139,7 @@ fn parse_full_tounicode_cmap(content: &str, info: &mut PdfFontInfo) {
         let bytes = section.as_bytes();
         let mut i = 0usize;
 
-        while i < bytes.len() {
+        while i < bytes.len() && info.to_unicode.len() < MAX_PDF_CMAP_ENTRIES {
             let Some((lo_hex, next1)) = next_hex_token(section, i) else {
                 break;
             };
@@ -1127,6 +1169,9 @@ fn parse_full_tounicode_cmap(content: &str, info: &mut PdfFontInfo) {
                     .unwrap_or(bytes.len());
                 let arr_toks = extract_hex_strings(&section[arr_start..arr_end]);
                 for (offset, dst_hex) in arr_toks.iter().enumerate() {
+                    if info.to_unicode.len() >= MAX_PDF_CMAP_ENTRIES {
+                        break;
+                    }
                     let Some(code) = lo.checked_add(offset as u32) else {
                         break;
                     };
@@ -1142,6 +1187,9 @@ fn parse_full_tounicode_cmap(content: &str, info: &mut PdfFontInfo) {
                 // Range form: `<lo> <hi> <dstStart>`
                 if let Ok(dst_base) = u32::from_str_radix(&dst_hex, 16) {
                     for offset in 0..=(hi - lo) {
+                        if info.to_unicode.len() >= MAX_PDF_CMAP_ENTRIES {
+                            break;
+                        }
                         if let (Some(src), Some(cp)) =
                             (lo.checked_add(offset), dst_base.checked_add(offset))
                         {
@@ -1387,9 +1435,13 @@ fn interpret_content_stream(
     font_cache: &mut HashMap<usize, Arc<PdfFontInfo>>,
     st: &mut TextGraphicsState,
     frags: &mut Vec<PdfStyledFragment>,
+    budget: &mut PdfParseBudget,
     depth: usize,
 ) {
-    if depth > 6 {
+    if depth > 6
+        || budget.total_decompressed_bytes >= MAX_PDF_TOTAL_DECOMPRESSED_BYTES
+        || budget.total_fragments.saturating_add(frags.len()) >= MAX_PDF_TOTAL_FRAGMENTS
+    {
         return;
     }
     let tokens = tokenize_content_stream(stream);
@@ -1531,12 +1583,18 @@ fn interpret_content_stream(
                             st.tm = mul_matrix([1.0, 0.0, 0.0, 1.0, char_adv, 0.0], st.tm);
                         }
                     }
-                    "Do" => {
+                    "Do" if budget.xobject_calls < MAX_PDF_XOBJECT_CALLS
+                        && budget.total_decompressed_bytes < MAX_PDF_TOTAL_DECOMPRESSED_BYTES =>
+                    {
                         if let Some(PdfTok::Name(xname)) = operands.last() {
                             if let Some(&xid) = xobjects.get(xname) {
                                 if let Some(xobj) = objects.get(&xid) {
                                     if xobj.dict_text.contains("/Form") {
+                                        budget.xobject_calls += 1;
                                         if let Some(decoded) = decode_object_stream(xobj) {
+                                            budget.total_decompressed_bytes = budget
+                                                .total_decompressed_bytes
+                                                .saturating_add(decoded.len());
                                             let saved_ctm = st.ctm;
                                             if let Some(fm) =
                                                 parse_matrix_array(&xobj.dict_text, "/Matrix")
@@ -1561,6 +1619,7 @@ fn interpret_content_stream(
                                                 font_cache,
                                                 st,
                                                 frags,
+                                                budget,
                                                 depth + 1,
                                             );
                                             st.ctm = saved_ctm;
@@ -1703,7 +1762,7 @@ fn tokenize_content_stream(data: &[u8]) -> Vec<PdfTok> {
             continue;
         }
         let word = String::from_utf8_lossy(&data[start..i]);
-        if let Ok(n) = word.parse::<f64>() {
+        if let Some(n) = word.parse::<f64>().ok().filter(|v| v.is_finite()) {
             out.push(PdfTok::Num(n));
         } else {
             out.push(PdfTok::Op(word.into_owned()));
@@ -1826,7 +1885,9 @@ fn parse_pdf_array(data: &[u8], start: usize) -> (Vec<PdfTok>, usize) {
             }
             let word = String::from_utf8_lossy(&data[w_start..i]);
             if let Ok(n) = word.parse::<f64>() {
-                items.push(PdfTok::Num(n));
+                if n.is_finite() {
+                    items.push(PdfTok::Num(n));
+                }
             }
         }
     }
@@ -2000,7 +2061,7 @@ fn parse_mediabox(dict: &str) -> Option<[f64; 4]> {
     let close = rest[open..].find(']')?;
     let nums: Vec<f64> = rest[open + 1..open + close]
         .split_whitespace()
-        .filter_map(|t| t.parse::<f64>().ok())
+        .filter_map(|t| t.parse::<f64>().ok().filter(|v| v.is_finite()))
         .collect();
     if nums.len() == 4 {
         Some([
@@ -2021,7 +2082,7 @@ fn parse_matrix_array(dict: &str, key: &str) -> Option<[f64; 6]> {
     let close = rest[open..].find(']')?;
     let nums: Vec<f64> = rest[open + 1..open + close]
         .split_whitespace()
-        .filter_map(|t| t.parse::<f64>().ok())
+        .filter_map(|t| t.parse::<f64>().ok().filter(|v| v.is_finite()))
         .collect();
     if nums.len() == 6 {
         Some([nums[0], nums[1], nums[2], nums[3], nums[4], nums[5]])

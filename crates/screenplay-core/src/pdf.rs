@@ -202,8 +202,9 @@ pub fn sanitize_pdf_filename_stem(raw: &str) -> String {
         return "Recipient".to_string();
     }
     let upper = stem.to_ascii_uppercase();
+    let base_prefix = upper.split('.').next().unwrap_or(upper.as_str());
     let is_win_reserved = matches!(
-        upper.as_str(),
+        base_prefix,
         "CON"
             | "PRN"
             | "AUX"
@@ -649,7 +650,7 @@ where
                         (a.trim().parse::<usize>(), b.trim().parse::<usize>())
                     {
                         let (lo, hi) = if start <= end { (start, end) } else { (end, start) };
-                        for n in lo..=hi.min(lo + 500) {
+                        for n in lo..=hi.min(lo.saturating_add(500)) {
                             wanted.insert(n.to_string());
                         }
                         continue;
@@ -1475,7 +1476,7 @@ fn compute_sides_page_indices(
                 if let (Ok(start), Ok(end)) = (a.trim().parse::<usize>(), b.trim().parse::<usize>())
                 {
                     let (lo, hi) = if start <= end { (start, end) } else { (end, start) };
-                    for n in lo..=hi.min(lo + 500) {
+                    for n in lo..=hi.min(lo.saturating_add(500)) {
                         wanted.insert(n.to_string());
                     }
                     continue;

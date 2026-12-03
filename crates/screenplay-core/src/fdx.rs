@@ -30,7 +30,9 @@ fn attr_str(e: &BytesStart<'_>, key: &[u8]) -> Option<String> {
 }
 
 fn attr_f64(e: &BytesStart<'_>, key: &[u8]) -> Option<f64> {
-    attr_str(e, key).and_then(|s| s.trim().parse::<f64>().ok())
+    attr_str(e, key)
+        .and_then(|s| s.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite())
 }
 
 fn attr_u32(e: &BytesStart<'_>, key: &[u8]) -> Option<u32> {
@@ -182,8 +184,9 @@ fn parse_paragraph(
                     note_para_count = 0;
                     current_note_text.clear();
                     current_note_author = attr_str(&e, b"Author").unwrap_or_default();
-                    current_note_color =
-                        attr_str(&e, b"Color").unwrap_or_else(|| "#FFE680".to_string());
+                    current_note_color = attr_str(&e, b"Color")
+                        .map(|c| sanitize_hex_color(&c, "#FFE14D"))
+                        .unwrap_or_else(|| "#FFE14D".to_string());
                 }
                 _ => {}
             },
@@ -364,10 +367,13 @@ pub fn parse_fdx(xml: &str) -> Result<Document, FdxError> {
                                         title: attr_str(&me, b"Title").unwrap_or_default(),
                                         body: attr_str(&me, b"Body").unwrap_or_default(),
                                         color: attr_str(&me, b"Color")
-                                            .unwrap_or_else(|| "#FFF3B0".to_string()),
-                                        x: attr_f64(&me, b"X").unwrap_or(40.0),
-                                        y: attr_f64(&me, b"Y").unwrap_or(40.0),
-                                        width: attr_f64(&me, b"Width").unwrap_or(240.0),
+                                            .map(|c| sanitize_hex_color(&c, "#FFE14D"))
+                                            .unwrap_or_else(|| "#FFE14D".to_string()),
+                                        x: attr_f64(&me, b"X").unwrap_or(40.0).clamp(0.0, 20_000.0),
+                                        y: attr_f64(&me, b"Y").unwrap_or(40.0).clamp(0.0, 20_000.0),
+                                        width: attr_f64(&me, b"Width")
+                                            .unwrap_or(240.0)
+                                            .clamp(140.0, 800.0),
                                         linked_scene_index: attr_u32(&me, b"SceneIndex")
                                             .map(|v| v as usize),
                                     });
@@ -376,8 +382,10 @@ pub fn parse_fdx(xml: &str) -> Result<Document, FdxError> {
                                     if let (Some(ch), Some(col)) =
                                         (attr_str(&me, b"Character"), attr_str(&me, b"Color"))
                                     {
-                                        doc.character_highlights
-                                            .insert(ch.to_ascii_uppercase(), col);
+                                        if let Some(safe) = try_sanitize_hex_color(&col) {
+                                            doc.character_highlights
+                                                .insert(ch.to_ascii_uppercase(), safe);
+                                        }
                                     }
                                 }
                                 b"OutlineGroup" => {
@@ -390,6 +398,7 @@ pub fn parse_fdx(xml: &str) -> Result<Document, FdxError> {
                                             .unwrap_or_else(|| "act".to_string()),
                                         title: attr_str(&me, b"Title").unwrap_or_default(),
                                         color: attr_str(&me, b"Color")
+                                            .map(|c| sanitize_hex_color(&c, "#3B82F6"))
                                             .unwrap_or_else(|| "#3B82F6".to_string()),
                                         start_block_index: sb,
                                         paragraph_id: pid,
@@ -407,7 +416,8 @@ pub fn parse_fdx(xml: &str) -> Result<Document, FdxError> {
                                         block_index: bi,
                                         paragraph_id: pid,
                                         color: attr_str(&me, b"Color")
-                                            .unwrap_or_else(|| "#E8B94F".to_string()),
+                                            .map(|c| sanitize_hex_color(&c, "#71717A"))
+                                            .unwrap_or_else(|| "#71717A".to_string()),
                                     });
                                 }
                                 b"Tag" => {
@@ -427,13 +437,15 @@ pub fn parse_fdx(xml: &str) -> Result<Document, FdxError> {
                                     if let (Some(bi), Some(col)) =
                                         (attr_u32(&me, b"BlockIndex"), attr_str(&me, b"Color"))
                                     {
-                                        if let Some(ContentBlock::Paragraph(p)) =
-                                            doc.blocks.get_mut(bi as usize)
-                                        {
-                                            let sp = p
-                                                .scene_properties
-                                                .get_or_insert_with(SceneProperties::default);
-                                            sp.color = Some(col);
+                                        if let Some(safe) = try_sanitize_hex_color(&col) {
+                                            if let Some(ContentBlock::Paragraph(p)) =
+                                                doc.blocks.get_mut(bi as usize)
+                                            {
+                                                let sp = p
+                                                    .scene_properties
+                                                    .get_or_insert_with(SceneProperties::default);
+                                                sp.color = Some(safe);
+                                            }
                                         }
                                     }
                                 }
@@ -630,8 +642,9 @@ fn parse_paragraph_or_dual(
                     note_para_count = 0;
                     current_note_text.clear();
                     current_note_author = attr_str(&e, b"Author").unwrap_or_default();
-                    current_note_color =
-                        attr_str(&e, b"Color").unwrap_or_else(|| "#FFE680".to_string());
+                    current_note_color = attr_str(&e, b"Color")
+                        .map(|c| sanitize_hex_color(&c, "#FFE14D"))
+                        .unwrap_or_else(|| "#FFE14D".to_string());
                 }
                 _ => {}
             },
@@ -1167,32 +1180,48 @@ fn parse_revisions(
     Ok(())
 }
 
+/// Validate `#RRGGBB` or FDX 16-bit `#RRRRGGGGBBBB` strictly against ASCII hex digits.
+fn try_sanitize_hex_color(c: &str) -> Option<String> {
+    let s = c.trim();
+    let hex = s.strip_prefix('#')?;
+    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    if hex.len() == 12 {
+        Some(format!("#{}{}{}", &hex[0..2], &hex[4..6], &hex[8..10]))
+    } else if hex.len() == 6 {
+        Some(format!("#{}", hex))
+    } else {
+        None
+    }
+}
+
+fn sanitize_hex_color(c: &str, fallback: &str) -> String {
+    try_sanitize_hex_color(c).unwrap_or_else(|| fallback.to_string())
+}
+
 /// FDX uses 16-bit per channel colors like `#FFFFFFFFFFFF`; convert to 8-bit `#RRGGBB`.
 fn normalize_fdx_color(c: &str) -> String {
-    let s = c.trim();
-    if s.is_ascii() && s.len() == 13 && s.starts_with('#') {
-        format!("#{}{}{}", &s[1..3], &s[5..7], &s[9..11])
-    } else if s.is_ascii() && s.len() == 7 && s.starts_with('#') {
-        s.to_string()
-    } else {
-        "#FFFFFF".to_string()
-    }
+    sanitize_hex_color(c, "#FFFFFF")
 }
 
 fn to_fdx_color(c: &str) -> String {
     let s = c.trim();
-    if s.is_ascii() && s.len() == 7 && s.starts_with('#') {
-        format!(
-            "#{0}{0}{1}{1}{2}{2}",
-            &s[1..3],
-            &s[3..5],
-            &s[5..7]
-        )
-    } else if s.is_ascii() && s.len() == 13 && s.starts_with('#') {
-        s.to_string()
-    } else {
-        "#000000000000".to_string()
+    if let Some(hex) = s.strip_prefix('#') {
+        if hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            if hex.len() == 6 {
+                return format!(
+                    "#{0}{0}{1}{1}{2}{2}",
+                    &hex[0..2],
+                    &hex[2..4],
+                    &hex[4..6]
+                );
+            } else if hex.len() == 12 {
+                return format!("#{}", hex);
+            }
+        }
     }
+    "#000000000000".to_string()
 }
 
 fn parse_smart_type(
@@ -1203,6 +1232,12 @@ fn parse_smart_type(
     let mut in_item = false;
     let mut current = String::new();
     let mut buf = Vec::new();
+    let mut seen_chars: std::collections::HashSet<String> = st.characters.iter().cloned().collect();
+    let mut seen_exts: std::collections::HashSet<String> = st.extensions.iter().cloned().collect();
+    let mut seen_intros: std::collections::HashSet<String> = st.scene_intros.iter().cloned().collect();
+    let mut seen_locs: std::collections::HashSet<String> = st.locations.iter().cloned().collect();
+    let mut seen_times: std::collections::HashSet<String> = st.times_of_day.iter().cloned().collect();
+    let mut seen_trans: std::collections::HashSet<String> = st.transitions.iter().cloned().collect();
     loop {
         buf.clear();
         match reader.read_event_into(&mut buf)? {
@@ -1228,16 +1263,16 @@ fn parse_smart_type(
                     let val = current.trim().to_string();
                     if !val.is_empty() {
                         let target = match section.as_str() {
-                            "Characters" => Some(&mut st.characters),
-                            "Extensions" => Some(&mut st.extensions),
-                            "SceneIntros" => Some(&mut st.scene_intros),
-                            "Locations" => Some(&mut st.locations),
-                            "TimesOfDay" => Some(&mut st.times_of_day),
-                            "Transitions" => Some(&mut st.transitions),
+                            "Characters" => Some((&mut st.characters, &mut seen_chars)),
+                            "Extensions" => Some((&mut st.extensions, &mut seen_exts)),
+                            "SceneIntros" => Some((&mut st.scene_intros, &mut seen_intros)),
+                            "Locations" => Some((&mut st.locations, &mut seen_locs)),
+                            "TimesOfDay" => Some((&mut st.times_of_day, &mut seen_times)),
+                            "Transitions" => Some((&mut st.transitions, &mut seen_trans)),
                             _ => None,
                         };
-                        if let Some(list) = target {
-                            if !list.contains(&val) {
+                        if let Some((list, seen)) = target {
+                            if seen.insert(val.clone()) {
                                 list.push(val);
                             }
                         }

@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
 import {
@@ -22,6 +22,11 @@ import {
   UiLanguage,
 } from "../types";
 import { t } from "../i18n";
+import { ColorPickerDropdown, HIGHLIGHT_COLOR_OPTIONS, sanitizeHexColor } from "./ColorPickerDropdown";
+
+function clampFinite(val: number, min: number, max: number, fallback: number): number {
+  return Number.isFinite(val) ? Math.max(min, Math.min(max, val)) : fallback;
+}
 
 interface BeatBoardViewProps {
   doc: DocumentModel;
@@ -33,14 +38,7 @@ interface BeatBoardViewProps {
   onOpenSceneInScript: (scene: SceneLayoutSummary) => void;
 }
 
-const BEAT_COLORS = [
-  "#FFF3B0", // Warm Yellow
-  "#D8ECFF", // Studio Blue
-  "#FFE0EB", // Revision Pink
-  "#D4F5DD", // Mint Green
-  "#EDE0FF", // Lavender
-  "#FFE5CC", // Peach
-];
+const BEAT_COLORS = HIGHLIGHT_COLOR_OPTIONS.map((o) => o.hex);
 
 interface LaneDef {
   titleIt: string;
@@ -194,6 +192,16 @@ export const BeatBoardView: React.FC<BeatBoardViewProps> = ({
 
   const dragRafRef = useRef<number>(0);
   const pendingDragCoordsRef = useRef<{ x: number; y: number } | null>(null);
+  const boardRectRef = useRef<DOMRect | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (dragRafRef.current) {
+        cancelAnimationFrame(dragRafRef.current);
+        dragRafRef.current = 0;
+      }
+    };
+  }, []);
 
   const syncFromScenes = () => {
     const cols = Math.max(1, lanes.length || 4);
@@ -282,11 +290,11 @@ export const BeatBoardView: React.FC<BeatBoardViewProps> = ({
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!dragging || !boardRef.current) return;
-    const rect = boardRef.current.getBoundingClientRect();
+    const rect = boardRectRef.current ?? boardRef.current.getBoundingClientRect();
     const curX = (e.clientX - rect.left + boardRef.current.scrollLeft) / boardZoom;
     const curY = (e.clientY - rect.top + boardRef.current.scrollTop) / boardZoom;
-    const nx = Math.max(8, Math.round(curX - dragging.offsetX));
-    const ny = Math.max(8, Math.round(curY - dragging.offsetY));
+    const nx = clampFinite(Math.round(curX - dragging.offsetX), 8, 20000, 16);
+    const ny = clampFinite(Math.round(curY - dragging.offsetY), 8, 20000, 16);
     pendingDragCoordsRef.current = { x: nx, y: ny };
     if (!dragRafRef.current) {
       dragRafRef.current = requestAnimationFrame(() => {
@@ -303,6 +311,7 @@ export const BeatBoardView: React.FC<BeatBoardViewProps> = ({
   };
 
   const commitDrag = () => {
+    boardRectRef.current = null;
     if (dragRafRef.current) {
       cancelAnimationFrame(dragRafRef.current);
       dragRafRef.current = 0;
@@ -325,21 +334,26 @@ export const BeatBoardView: React.FC<BeatBoardViewProps> = ({
 
   const canvasHeight = Math.max(
     960,
-    beats.reduce((m, b) => Math.max(m, b.y + 260), 960)
+    beats.reduce((m, b) => Math.max(m, clampFinite(b.y, 0, 20000, 40) + 260), 960)
   );
   const canvasWidth = Math.max(
     1480,
     lanes.reduce((m, ln) => Math.max(m, ln.x + ln.width + 40), 1480),
-    beats.reduce((m, b) => Math.max(m, b.x + b.width + 120), 1480)
+    beats.reduce(
+      (m, b) =>
+        Math.max(m, clampFinite(b.x, 0, 20000, 40) + clampFinite(b.width, 140, 800, 240) + 120),
+      1480
+    )
   );
 
   // Compute live anchor positions (reflecting active drag smoothly!)
   const livePosMap = useMemo(() => {
     const map = new Map<string, { x: number; y: number; w: number; h: number }>();
     for (const b of beats) {
-      const x = dragging?.id === b.id ? dragging.x : b.x;
-      const y = dragging?.id === b.id ? dragging.y : b.y;
-      map.set(b.id, { x, y, w: b.width, h: 146 });
+      const x = dragging?.id === b.id ? dragging.x : clampFinite(b.x, 0, 20000, 40);
+      const y = dragging?.id === b.id ? dragging.y : clampFinite(b.y, 0, 20000, 40);
+      const w = clampFinite(b.width, 140, 800, 240);
+      map.set(b.id, { x, y, w, h: 146 });
     }
     return map;
   }, [beats, dragging]);
@@ -603,8 +617,10 @@ export const BeatBoardView: React.FC<BeatBoardViewProps> = ({
                 b.linked_scene_index !== null ? layout.scenes[b.linked_scene_index] : undefined;
               const isDraggingThis = dragging?.id === b.id;
               const isConnectSource = connectingFromId === b.id;
-              const cardX = isDraggingThis ? dragging.x : b.x;
-              const cardY = isDraggingThis ? dragging.y : b.y;
+              const cardX = isDraggingThis ? dragging.x : clampFinite(b.x, 0, 20000, 40);
+              const cardY = isDraggingThis ? dragging.y : clampFinite(b.y, 0, 20000, 40);
+              const cardW = clampFinite(b.width, 140, 800, 240);
+              const safeCardColor = sanitizeHexColor(b.color, "#FFE14D")!;
               return (
                 <div
                   key={b.id}
@@ -614,8 +630,8 @@ export const BeatBoardView: React.FC<BeatBoardViewProps> = ({
                   style={{
                     left: cardX,
                     top: cardY,
-                    width: b.width,
-                    backgroundColor: b.color,
+                    width: cardW,
+                    backgroundColor: safeCardColor,
                   }}
                   onClick={(e) => {
                     if (connectingFromId && connectingFromId !== b.id) {
@@ -630,31 +646,29 @@ export const BeatBoardView: React.FC<BeatBoardViewProps> = ({
                       if ((e.target as HTMLElement | null)?.closest("button")) return;
                       if (!boardRef.current || connectingFromId) return;
                       const rect = boardRef.current.getBoundingClientRect();
+                      boardRectRef.current = rect;
                       const curX = (e.clientX - rect.left + boardRef.current.scrollLeft) / boardZoom;
                       const curY = (e.clientY - rect.top + boardRef.current.scrollTop) / boardZoom;
                       setDragging({
                         id: b.id,
-                        offsetX: curX - b.x,
-                        offsetY: curY - b.y,
-                        x: b.x,
-                        y: b.y,
+                        offsetX: curX - cardX,
+                        offsetY: curY - cardY,
+                        x: cardX,
+                        y: cardY,
                       });
                     }}
                   >
-                    <div className="beat-swatches">
-                      {BEAT_COLORS.map((col) => (
-                        <button
-                          key={col}
-                          className={`beat-swatch ${b.color === col ? "active" : ""}`}
-                          style={{ backgroundColor: col }}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            updateBeat(b.id, { color: col });
-                          }}
-                          title="Card color"
-                        />
-                      ))}
-                    </div>
+                    <ColorPickerDropdown
+                      value={b.color}
+                      options={HIGHLIGHT_COLOR_OPTIONS}
+                      language={language}
+                      compact
+                      align="left"
+                      title="Card color"
+                      onChange={(hex) => {
+                        if (hex) updateBeat(b.id, { color: hex });
+                      }}
+                    />
                     <div style={{ display: "flex", gap: 4 }}>
                       <button
                         className={`beat-icon-btn ${isConnectSource ? "active-link" : ""}`}

@@ -23,14 +23,15 @@ export interface NormalizedCrossSel {
   eo: number;
 }
 
+import { sanitizeHexColor } from "./ColorPickerDropdown";
+
 export function revisionColorForPaper(hex: string, paperTheme: PaperTheme): string {
-  if (paperTheme !== "night") return hex;
-  const clean = hex.trim().replace(/^#/, "");
-  if (clean.length !== 6) return hex;
+  const safeHex = sanitizeHexColor(hex, "#3B82F6")!;
+  if (paperTheme !== "night") return safeHex;
+  const clean = safeHex.slice(1);
   const r = parseInt(clean.slice(0, 2), 16);
   const g = parseInt(clean.slice(2, 4), 16);
   const b = parseInt(clean.slice(4, 6), 16);
-  if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return hex;
   // Blend dark print ink 54% toward white so it stays vivid and readable on dark night paper
   const lift = (v: number) => Math.min(255, Math.round(v + (255 - v) * 0.54));
   return `rgb(${lift(r)}, ${lift(g)}, ${lift(b)})`;
@@ -57,7 +58,6 @@ interface PageLinesLayerProps {
   multiSelectOnThisPage: [number, number] | null;
   crossSelectionOnThisPage: NormalizedCrossSel | null;
   searchFocusOnThisPage: number | null;
-  tableReadBlockOnThisPage: number | null;
   queryLower: string;
   tagsByBlock: Map<number, BlockTagMark[]>;
   notePins: PageNotePin[];
@@ -174,7 +174,6 @@ export const PageLinesLayer: React.FC<PageLinesLayerProps> = React.memo(
     multiSelectOnThisPage,
     crossSelectionOnThisPage,
     searchFocusOnThisPage,
-    tableReadBlockOnThisPage,
     queryLower,
     tagsByBlock,
     notePins,
@@ -325,10 +324,6 @@ export const PageLinesLayer: React.FC<PageLinesLayerProps> = React.memo(
             !isSynthetic &&
             searchFocusOnThisPage !== null &&
             searchFocusOnThisPage === line.block_index;
-          const isTableReadActive =
-            !isSynthetic &&
-            tableReadBlockOnThisPage !== null &&
-            tableReadBlockOnThisPage === line.block_index;
 
           const textAlign: React.CSSProperties["textAlign"] =
             line.alignment === "Right"
@@ -413,8 +408,6 @@ export const PageLinesLayer: React.FC<PageLinesLayerProps> = React.memo(
                 className={`script-line ${isSelected ? "selected-para" : ""} ${
                   isMultiSelected ? "multi-selected-para" : ""
                 } ${isSearchFocus ? "search-active-para" : ""} ${
-                  isTableReadActive ? "table-read-active-para" : ""
-                } ${
                   isSynthetic ? "synthetic" : ""
                 }`}
                 data-block-index={!isSynthetic ? line.block_index : undefined}

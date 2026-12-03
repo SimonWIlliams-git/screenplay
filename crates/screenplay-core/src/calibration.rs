@@ -570,8 +570,18 @@ fn parse_tounicode_cmap(content: &str, cmap: &mut HashMap<u16, char>) {
             j += 1;
         }
         for triple in vals.as_chunks::<3>().0 {
+            if cmap.len() >= 65_536 {
+                break;
+            }
             let (s_code, e_code, d_start) = (triple[0], triple[1], triple[2]);
-            for offset in 0..=(e_code.saturating_sub(s_code)) {
+            let span = e_code.saturating_sub(s_code);
+            if e_code < s_code || span > 2048 {
+                continue;
+            }
+            for offset in 0..=span {
+                if cmap.len() >= 65_536 {
+                    break;
+                }
                 if let Some(ch) = char::from_u32((d_start as u32) + (offset as u32)) {
                     cmap.insert(s_code + offset, ch);
                 }

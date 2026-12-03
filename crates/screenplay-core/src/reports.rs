@@ -429,10 +429,19 @@ pub fn breakdown_to_csv(doc: &Document, layout: &LayoutDocument) -> String {
 /// Export Production Script Breakdown as Movie Magic Scheduling `.sex` / XML format.
 pub fn breakdown_to_movie_magic_sex(doc: &Document, layout: &LayoutDocument) -> String {
     let xml_esc = |s: &str| {
-        s.replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-            .replace('"', "&quot;")
+        let mut out = String::with_capacity(s.len());
+        for ch in s.chars() {
+            match ch {
+                '&' => out.push_str("&amp;"),
+                '<' => out.push_str("&lt;"),
+                '>' => out.push_str("&gt;"),
+                '"' => out.push_str("&quot;"),
+                '\t' | '\n' | '\r' => out.push(ch),
+                c if (c as u32) < 0x20 => {}
+                c => out.push(c),
+            }
+        }
+        out
     };
     let mut out = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ScriptBreakdown Generator=\"Screenplay\" Format=\"MovieMagicScheduling\">\n",

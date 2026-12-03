@@ -12,6 +12,7 @@ import {
   resolveBlockIndex,
 } from "../types";
 import { t } from "../i18n";
+import { ColorPickerDropdown, HIGHLIGHT_COLOR_OPTIONS, sanitizeHexColor } from "./ColorPickerDropdown";
 
 interface InspectorPanelProps {
   doc: DocumentModel;
@@ -39,8 +40,7 @@ interface InspectorPanelProps {
   notesVersion?: number;
 }
 
-const NOTE_COLORS = ["#FFE680", "#A8E6CF", "#FFAAA5", "#A0C4FF", "#E0BBE4"];
-const HIGHLIGHT_COLORS = ["#FFF3B0", "#D4F5DD", "#D8ECFF", "#FFE0EB", "#EDE0FF", "#FFE5CC"];
+const DEFAULT_NOTE_COLOR = HIGHLIGHT_COLOR_OPTIONS[0].hex;
 
 export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
   doc,
@@ -67,7 +67,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
   const [tab, setTab] = useState<"notes" | "tuner" | "highlight" | "breakdown">(initialTab);
   const [noteText, setNoteText] = useState("");
   const [noteAuthor, setNoteAuthor] = useState("Writer");
-  const [noteColor, setNoteColor] = useState(NOTE_COLORS[0]);
+  const [noteColor, setNoteColor] = useState(DEFAULT_NOTE_COLOR);
   const [selectedCharacter, setSelectedCharacter] = useState<string>("");
   const [tagText, setTagText] = useState(prefillTagText || "");
   const [tagCategory, setTagCategory] = useState("Props");
@@ -115,9 +115,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
   const activeParagraph = activeBlock?.kind === "Paragraph" ? activeBlock.data : null;
 
   // All ScriptNotes across the entire screenplay — keyed on notesVersion so typing never scans 3,000 blocks!
+  // Reads live `doc.blocks` (NOT deferredDoc) so newly added/deleted notes appear immediately!
   const allNotes = useMemo(() => {
     const out: { blockIndex: number; snippet: string; note: ScriptNote }[] = [];
-    deferredDoc.blocks.forEach((blk, idx) => {
+    doc.blocks.forEach((blk, idx) => {
       if (blk.kind === "Paragraph" && blk.data.notes.length > 0) {
         const snippet = paragraphPlainText(blk.data).slice(0, 42);
         for (const n of blk.data.notes) {
@@ -479,7 +480,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
               {characters.map((ch) => {
-                const current = doc.character_highlights?.[ch] ?? null;
+                const current = sanitizeHexColor(doc.character_highlights?.[ch]);
                 return (
                   <div
                     key={ch}
@@ -493,31 +494,15 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                     }}
                   >
                     <strong style={{ fontSize: 12, fontFamily: "var(--script-font)" }}>{ch}</strong>
-                    <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
-                      {HIGHLIGHT_COLORS.map((col) => (
-                        <button
-                          key={col}
-                          className="color-dot"
-                          style={{
-                            backgroundColor: col,
-                            outline: current === col ? "2px solid var(--accent)" : "none",
-                          }}
-                          onClick={() =>
-                            onSetCharacterHighlight(ch, current === col ? null : col)
-                          }
-                          title={`Highlight ${ch}`}
-                        />
-                      ))}
-                      {current && (
-                        <button
-                          className="mini-icon-btn"
-                          onClick={() => onSetCharacterHighlight(ch, null)}
-                          title="Clear highlight"
-                        >
-                          <X size={11} />
-                        </button>
-                      )}
-                    </div>
+                    <ColorPickerDropdown
+                      value={current}
+                      options={HIGHLIGHT_COLOR_OPTIONS}
+                      language={language}
+                      allowClear
+                      align="right"
+                      title={`Highlight ${ch}`}
+                      onChange={(hex) => onSetCharacterHighlight(ch, hex)}
+                    />
                   </div>
                 );
               })}
@@ -537,19 +522,15 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
               onChange={(e) => setNoteAuthor(e.target.value)}
               placeholder="Author"
             />
-            <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
-              {NOTE_COLORS.map((c) => (
-                <button
-                  key={c}
-                  className="color-dot"
-                  style={{
-                    backgroundColor: c,
-                    outline: noteColor === c ? "2px solid var(--accent)" : "none",
-                  }}
-                  onClick={() => setNoteColor(c)}
-                />
-              ))}
-            </div>
+            <ColorPickerDropdown
+              value={noteColor}
+              options={HIGHLIGHT_COLOR_OPTIONS}
+              language={language}
+              align="right"
+              onChange={(hex) => {
+                if (hex) setNoteColor(hex);
+              }}
+            />
           </div>
           <textarea
             className="search-input"

@@ -5,8 +5,8 @@ pub const PT_PER_INCH: f64 = 72.0;
 
 /// Deterministic character advance width in points for 12pt screenplay Courier.
 pub fn char_width_pt(layout: &PageLayout, font_size_pt: f64) -> f64 {
-    let base_12pt = if let Some(custom) = layout.custom_char_width_pt {
-        custom
+    let base_12pt = if let Some(custom) = layout.custom_char_width_pt.filter(|v| v.is_finite()) {
+        custom.clamp(2.0, 36.0)
     } else {
         match layout.font_profile {
             // Empirically calibrated against Final Draft 13 real PDF output:
@@ -18,7 +18,12 @@ pub fn char_width_pt(layout: &PageLayout, font_size_pt: f64) -> f64 {
             FontProfile::StrictTypewriter10Cpi => 7.20,
         }
     };
-    base_12pt * (font_size_pt / 12.0)
+    let safe_size = if font_size_pt.is_finite() {
+        font_size_pt.clamp(4.0, 72.0)
+    } else {
+        12.0
+    };
+    base_12pt * (safe_size / 12.0)
 }
 
 /// Deterministic vertical line height in points for the active LineSpacingMode.
@@ -29,14 +34,27 @@ pub fn line_height_pt(layout: &PageLayout) -> f64 {
 /// Maximum printable body lines on a single page between top and bottom margins.
 pub fn max_lines_per_page(layout: &PageLayout) -> usize {
     if let Some(ov) = layout.max_lines_override {
-        return ov.max(20);
+        return ov.clamp(20, 200);
     }
-    let body_height_pt =
-        (layout.page_height_in - layout.top_margin_in - layout.bottom_margin_in).max(1.0)
-            * PT_PER_INCH;
+    let h = if layout.page_height_in.is_finite() {
+        layout.page_height_in.clamp(3.0, 36.0)
+    } else {
+        11.0
+    };
+    let tm = if layout.top_margin_in.is_finite() {
+        layout.top_margin_in.clamp(0.0, 6.0)
+    } else {
+        1.0
+    };
+    let bm = if layout.bottom_margin_in.is_finite() {
+        layout.bottom_margin_in.clamp(0.0, 6.0)
+    } else {
+        1.0
+    };
+    let body_height_pt = (h - tm - bm).max(1.0) * PT_PER_INCH;
     let lh = line_height_pt(layout);
     // Standard US Letter (11" - 1" - 1" = 9" = 648 pt) / 12 pt = 54.0 lines (Final Draft Normal = 54 lines).
-    (body_height_pt / lh + 1e-6).floor() as usize
+    ((body_height_pt / lh + 1e-6).floor() as usize).clamp(10, 200)
 }
 
 /// A styled text fragment inside a single wrapped line.
@@ -541,7 +559,10 @@ pub fn split_runs_at_sentence_with_wrapped(
             font_size_pt,
             paragraph_revision_id,
         );
-        if left_wrapped.len() < min_before || left_wrapped.len() > available_lines {
+        if left_wrapped.len() < min_before {
+            break;
+        }
+        if left_wrapped.len() > available_lines {
             continue;
         }
 

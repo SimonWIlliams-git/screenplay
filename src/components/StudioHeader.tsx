@@ -30,7 +30,6 @@ import {
   Tag,
   Undo2,
   Unlock,
-  Volume2,
 } from "lucide-react";
 import { RevisionSet, UI_LANGUAGES, UiLanguage, UiTheme } from "../types";
 import { t } from "../i18n";
@@ -95,8 +94,6 @@ interface StudioHeaderProps {
   onSelectLanguage: (lang: UiLanguage) => void;
   availableUpdateVersion: string | null;
   onCheckForUpdates: () => void;
-  showTableRead: boolean;
-  onToggleTableRead: () => void;
   onOpenWelcomeHub: () => void;
 }
 
@@ -156,8 +153,6 @@ export const StudioHeader: React.FC<StudioHeaderProps> = React.memo(({
   onSelectLanguage,
   availableUpdateVersion,
   onCheckForUpdates,
-  showTableRead,
-  onToggleTableRead,
   onOpenWelcomeHub,
 }) => {
   const runMenuAction = (fn: () => void) => {
@@ -188,31 +183,31 @@ export const StudioHeader: React.FC<StudioHeaderProps> = React.memo(({
           >
             <defs>
               <linearGradient id="sp-bg" x1="0" y1="0" x2="1" y2="1">
-                <stop offset="0%" stopColor="#1B2232" />
-                <stop offset="100%" stopColor="#0C1018" />
+                <stop offset="0%" stopColor="#23262E" />
+                <stop offset="100%" stopColor="#0C0D10" />
               </linearGradient>
-              <linearGradient id="sp-gold" x1="0" y1="0" x2="1" y2="1">
-                <stop offset="0%" stopColor="#F7CF68" />
-                <stop offset="100%" stopColor="#D49428" />
+              <linearGradient id="sp-mono" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stopColor="#F4F5F7" />
+                <stop offset="100%" stopColor="#B8BDC7" />
               </linearGradient>
             </defs>
-            <rect x="8" y="8" width="240" height="240" rx="54" fill="url(#sp-bg)" stroke="url(#sp-gold)" strokeWidth="10" />
+            <rect x="8" y="8" width="240" height="240" rx="54" fill="url(#sp-bg)" stroke="url(#sp-mono)" strokeWidth="10" />
             <g transform="translate(56, 44) rotate(-8 72 18)">
-              <rect x="0" y="0" width="144" height="30" rx="6" fill="url(#sp-gold)" />
-              <polygon points="20,0 38,0 24,30 6,30" fill="#121722" />
-              <polygon points="58,0 76,0 62,30 44,30" fill="#121722" />
-              <polygon points="96,0 114,0 100,30 82,30" fill="#121722" />
+              <rect x="0" y="0" width="144" height="30" rx="6" fill="url(#sp-mono)" />
+              <polygon points="20,0 38,0 24,30 6,30" fill="#121419" />
+              <polygon points="58,0 76,0 62,30 44,30" fill="#121419" />
+              <polygon points="96,0 114,0 100,30 82,30" fill="#121419" />
             </g>
             <rect x="58" y="76" width="140" height="134" rx="12" fill="#F8FAFC" />
-            <rect x="58" y="76" width="14" height="134" rx="4" fill="url(#sp-gold)" />
-            <rect x="84" y="96" width="96" height="11" rx="4" fill="#161C28" />
-            <rect x="84" y="119" width="96" height="7" rx="3" fill="#64748B" />
-            <rect x="84" y="133" width="76" height="7" rx="3" fill="#64748B" />
-            <rect x="110" y="152" width="44" height="9" rx="3.5" fill="#D49428" />
-            <rect x="96" y="170" width="72" height="7" rx="3" fill="#334155" />
-            <rect x="96" y="184" width="60" height="7" rx="3" fill="#334155" />
+            <rect x="58" y="76" width="14" height="134" rx="4" fill="#A1A7B3" />
+            <rect x="84" y="96" width="96" height="11" rx="4" fill="#14161A" />
+            <rect x="84" y="119" width="96" height="7" rx="3" fill="#646A75" />
+            <rect x="84" y="133" width="76" height="7" rx="3" fill="#646A75" />
+            <rect x="110" y="152" width="44" height="9" rx="3.5" fill="#14161A" />
+            <rect x="96" y="170" width="72" height="7" rx="3" fill="#3B404A" />
+            <rect x="96" y="184" width="60" height="7" rx="3" fill="#3B404A" />
           </svg>
-          <span>SCREENPLAY</span>
+          <span className="brand-wordmark">Screenplay</span>
           <span className="brand-badge">STUDIO</span>
         </div>
 
@@ -479,15 +474,6 @@ export const StudioHeader: React.FC<StudioHeaderProps> = React.memo(({
                   </span>
                 </button>
                 <div className="menu-sep" />
-                <button className="menu-item" onClick={() => runMenuAction(onToggleTableRead)}>
-                  <span className="menu-item-left">
-                    <Volume2 size={14} />{" "}
-                    {language === "it"
-                      ? "Table Read (Lettura per Personaggio)"
-                      : "Table Read (Voice Cast)"}
-                  </span>
-                </button>
-                <div className="menu-sep" />
                 <button className="menu-item" onClick={() => runMenuAction(onOpenCalibration)}>
                   <span className="menu-item-left">
                     <CheckCircle2 size={14} /> {t(language, "calibration")}
@@ -582,18 +568,6 @@ export const StudioHeader: React.FC<StudioHeaderProps> = React.memo(({
             ))}
           </select>
         )}
-
-        <button
-          className={`btn ${showTableRead ? "active" : ""}`}
-          onClick={onToggleTableRead}
-          title={
-            language === "it"
-              ? "Table Read (Lettura vocale per personaggio)"
-              : "Table Read (Per-character voice read-through)"
-          }
-        >
-          <Volume2 size={14} />
-        </button>
 
         <button
           className={`btn ${showFindBar ? "active" : ""}`}

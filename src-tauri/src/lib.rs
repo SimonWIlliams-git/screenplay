@@ -592,11 +592,37 @@ fn validate_ipc_path_ext(path: &Path, allowed_exts: &[&str]) -> Result<(), Strin
     let raw = path.to_string_lossy();
     if raw.is_empty()
         || raw.contains('\0')
+        || raw.starts_with(r"\\")
+        || raw.starts_with("//")
         || path
             .components()
             .any(|c| matches!(c, std::path::Component::ParentDir))
     {
         return Err("Invalid file path.".to_string());
+    }
+    #[cfg(windows)]
+    {
+        for comp in path.components() {
+            match comp {
+                std::path::Component::Prefix(p) => {
+                    if matches!(
+                        p.kind(),
+                        std::path::Prefix::UNC(..)
+                            | std::path::Prefix::VerbatimUNC(..)
+                            | std::path::Prefix::DeviceNS(..)
+                    ) {
+                        return Err("Network/device paths are not permitted.".to_string());
+                    }
+                }
+                std::path::Component::Normal(seg) => {
+                    // Block Windows Alternate Data Streams (e.g. `foo.exe:bar.txt`)
+                    if seg.to_string_lossy().contains(':') {
+                        return Err("Invalid file path.".to_string());
+                    }
+                }
+                _ => {}
+            }
+        }
     }
     let ext = path
         .extension()
@@ -617,6 +643,11 @@ fn read_bytes_bounded(path: &str, allowed_exts: &[&str]) -> Result<Vec<u8>, Stri
     use std::io::Read;
     let p = Path::new(path);
     validate_ipc_path_ext(p, allowed_exts)?;
+    let sym_meta =
+        fs::symlink_metadata(p).map_err(|e| format!("Failed to stat {}: {}", path, e))?;
+    if sym_meta.file_type().is_symlink() {
+        return Err(format!("Symbolic links are not permitted: {}", path));
+    }
     let file = fs::File::open(p).map_err(|e| format!("Failed to open {}: {}", path, e))?;
     let meta = file
         .metadata()
@@ -835,9 +866,20 @@ fn resolve_doc_and_layout_arcs(
         .ok_or_else(|| "No active document cached in Rust state".to_string())
 }
 
+fn read_small_text_capped(path: &Path, max_bytes: u64) -> Option<String> {
+    use std::io::Read;
+    let file = fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(max_bytes + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > max_bytes {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
 fn read_settings_from_disk() -> UserSettings {
     let path = settings_json_path();
-    let Ok(raw) = fs::read_to_string(path) else {
+    let Some(raw) = read_small_text_capped(&path, 4 * 1024 * 1024) else {
         return UserSettings::default();
     };
     serde_json::from_str::<UserSettings>(&raw).unwrap_or_default()
@@ -1317,7 +1359,7 @@ fn switch_cached_tab_inner(
             let prev_id = store.active_tab_id.clone();
             if prev_id != tab_id && store.tabs.len() > 2 {
                 if let Some(prev_tab) = store.tabs.get_mut(&prev_id) {
-                    prev_tab.wrap_cache.clear();
+                    prev_tab.wrap_cache = PaginationWrapCache::new();
                     // Trim heavy Snapshot entries on inactive background tabs (cap at 10) to keep multi-tab RAM lean
                     const BG_SNAPSHOT_CAP: usize = 10;
                     for stack in [&mut prev_tab.undo_stack, &mut prev_tab.redo_stack] {
@@ -1888,7 +1930,11 @@ async fn export_batch_watermarked_pdfs_cmd(
     state: State<'_, AppRuntimeState>,
 ) -> Result<BatchPdfExportResult, String> {
     let dir_raw = output_dir.trim();
-    if dir_raw.is_empty() || dir_raw.contains('\0') {
+    if dir_raw.is_empty()
+        || dir_raw.contains('\0')
+        || dir_raw.starts_with(r"\\")
+        || dir_raw.starts_with("//")
+    {
         return Err("Invalid output directory path.".to_string());
     }
     let dir_path = PathBuf::from(dir_raw);
@@ -1897,9 +1943,6 @@ async fn export_batch_watermarked_pdfs_cmd(
         .any(|c| matches!(c, std::path::Component::ParentDir))
     {
         return Err("Invalid output directory path.".to_string());
-    }
-    if !dir_path.is_dir() {
-        return Err("Selected output path is not an existing directory.".to_string());
     }
     let cleaned_recipients: Vec<String> = recipients
         .into_iter()
@@ -1913,6 +1956,9 @@ async fn export_batch_watermarked_pdfs_cmd(
 
     let (doc_arc, cached_layout) = resolve_doc_and_layout_arcs(doc, &state)?;
     tauri::async_runtime::spawn_blocking(move || {
+        if !dir_path.is_dir() {
+            return Err("Selected output path is not an existing directory.".to_string());
+        }
         let layout_arc = cached_layout.unwrap_or_else(|| {
             let mut wc = PaginationWrapCache::new();
             Arc::new(paginate_with_cache(&doc_arc, &mut wc))
@@ -1926,6 +1972,12 @@ async fn export_batch_watermarked_pdfs_cmd(
             date_stamp.as_deref(),
             &options,
             |filename, bytes| {
+                let mut comps = Path::new(&filename).components();
+                if !matches!(comps.next(), Some(std::path::Component::Normal(_)))
+                    || comps.next().is_some()
+                {
+                    return Err("Invalid generated output filename.".to_string());
+                }
                 let target = dir_path.join(&filename);
                 // Atomic temp+rename without per-file fsync storm across up to 500 PDFs
                 write_bytes_atomic_opts(&target, &bytes, false)?;
@@ -2245,7 +2297,11 @@ fn apply_history_step_delta(
                 }
             };
             let prev_layout = Arc::clone(&tab.layout);
-            let next_layout = Arc::new(paginate_with_cache(&tab.doc, &mut tab.wrap_cache));
+            let next_layout = Arc::new(paginate_with_cache_dirty(
+                &tab.doc,
+                &mut tab.wrap_cache,
+                if applied { Some(block_index) } else { None },
+            ));
             tab.layout = Arc::clone(&next_layout);
             if applied {
                 selected_block_index = Some(block_index);
@@ -2595,9 +2651,15 @@ fn load_user_settings(state: State<'_, AppRuntimeState>) -> Arc<UserSettings> {
 
 #[tauri::command]
 async fn save_user_settings(
-    settings: UserSettings,
+    mut settings: UserSettings,
     state: State<'_, AppRuntimeState>,
 ) -> Result<(), String> {
+    settings.custom_presets.truncate(50);
+    for p in &mut settings.custom_presets {
+        p.name = p.name.trim().chars().take(64).collect();
+    }
+    settings.custom_dictionary.truncate(5000);
+    settings.custom_dictionary.retain(|w| !w.trim().is_empty() && w.chars().count() <= 64);
     mutate_settings_async(&state, |s| {
         *s = settings;
         Ok(())
@@ -2817,7 +2879,7 @@ async fn list_backups() -> Vec<BackupEntry> {
 
 fn read_recent_files_raw() -> Vec<String> {
     let path = recent_json_path();
-    let Ok(raw) = fs::read_to_string(path) else {
+    let Some(raw) = read_small_text_capped(&path, 512 * 1024) else {
         return Vec::new();
     };
     serde_json::from_str::<Vec<String>>(&raw).unwrap_or_default()
@@ -2964,6 +3026,9 @@ async fn spellcheck_text_cmd(
     extra_ignore: Option<Vec<String>>,
     state: State<'_, AppRuntimeState>,
 ) -> Result<Vec<SpellIssue>, String> {
+    if text.len() > 65_536 {
+        return Ok(Vec::new());
+    }
     let settings = get_cached_settings(&state);
     let extra = extra_ignore.unwrap_or_default();
     // Always merge active document SmartType (characters + locations) on the Rust side so the
@@ -3014,15 +3079,16 @@ async fn add_custom_dictionary_word_cmd(
     word: String,
     state: State<'_, AppRuntimeState>,
 ) -> Result<Vec<String>, String> {
-    let clean = word.trim().to_string();
+    let clean: String = word.trim().chars().take(64).collect();
     if clean.is_empty() {
         return Ok(get_cached_settings(&state).custom_dictionary.clone());
     }
     let updated = mutate_settings_async(&state, |settings| {
-        if !settings
-            .custom_dictionary
-            .iter()
-            .any(|w| w.eq_ignore_ascii_case(&clean))
+        if settings.custom_dictionary.len() < 5000
+            && !settings
+                .custom_dictionary
+                .iter()
+                .any(|w| w.eq_ignore_ascii_case(&clean))
         {
             settings.custom_dictionary.push(clean);
             settings.custom_dictionary.sort_by_key(|w| w.to_lowercase());
@@ -3217,6 +3283,15 @@ async fn install_update_cmd(
     state: State<'_, AppRuntimeState>,
     pending: State<'_, PendingUpdateState>,
 ) -> Result<(), String> {
+    struct InstallingGuard<'a>(&'a Mutex<bool>);
+    impl Drop for InstallingGuard<'_> {
+        fn drop(&mut self) {
+            if let Ok(mut busy) = self.0.lock() {
+                *busy = false;
+            }
+        }
+    }
+
     {
         let mut busy = pending.installing.lock().map_err(|e| e.to_string())?;
         if *busy {
@@ -3224,6 +3299,7 @@ async fn install_update_cmd(
         }
         *busy = true;
     }
+    let _installing_guard = InstallingGuard(&pending.installing);
 
     let cached = {
         let mut guard = pending.pending.lock().await;
@@ -3233,32 +3309,51 @@ async fn install_update_cmd(
     let update = match cached {
         Some(u) => u,
         None => {
-            let updater = match app.updater() {
-                Ok(u) => u,
-                Err(e) => {
-                    if let Ok(mut busy) = pending.installing.lock() {
-                        *busy = false;
-                    }
-                    return Err(format!("Updater initialization failed: {e}"));
-                }
-            };
+            let updater = app
+                .updater()
+                .map_err(|e| format!("Updater initialization failed: {e}"))?;
             match updater.check().await {
                 Ok(Some(u)) => u,
-                Ok(None) => {
-                    if let Ok(mut busy) = pending.installing.lock() {
-                        *busy = false;
-                    }
-                    return Err("No update available.".to_string());
-                }
-                Err(e) => {
-                    if let Ok(mut busy) = pending.installing.lock() {
-                        *busy = false;
-                    }
-                    return Err(format!("Update check failed: {e}"));
-                }
+                Ok(None) => return Err("No update available.".to_string()),
+                Err(e) => return Err(format!("Update check failed: {e}")),
             }
         }
     };
+
+    // Flush emergency backups for all dirty tabs BEFORE `download_and_install` because
+    // on Windows (`installMode: "passive"`) the NSIS/MSI installer terminates the process
+    // immediately inside `download_and_install` right after `on_before_exit`!
+    let dirty_docs: Vec<Arc<Document>> = state
+        .tab_store
+        .lock()
+        .map(|store| {
+            store
+                .tabs
+                .values()
+                .filter(|t| t.dirty)
+                .map(|t| Arc::clone(&t.doc))
+                .collect()
+        })
+        .unwrap_or_default();
+    if !dirty_docs.is_empty() {
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            let dir = backups_dir();
+            if fs::create_dir_all(&dir).is_ok() {
+                let epoch = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                for (i, d) in dirty_docs.into_iter().enumerate() {
+                    if let Ok(xml) = serialize_fdx(&d) {
+                        let stem = sanitize_filename(&d.title_page.title);
+                        let p = dir.join(format!("{}_preupdate_{}_{}.fdx", stem, epoch, i));
+                        let _ = write_bytes_atomic(&p, xml.as_bytes());
+                    }
+                }
+            }
+        })
+        .await;
+    }
 
     let mut downloaded: u64 = 0;
     let win_dl = window.clone();
@@ -3300,43 +3395,7 @@ async fn install_update_cmd(
         if let Ok(mut allow) = state.allow_close.lock() {
             *allow = false;
         }
-        if let Ok(mut busy) = pending.installing.lock() {
-            *busy = false;
-        }
         return Err(format!("Update installation failed: {e}"));
-    }
-
-    // Flush emergency backups for all dirty tabs before the updater restarts the app.
-    let dirty_docs: Vec<Arc<Document>> = state
-        .tab_store
-        .lock()
-        .map(|store| {
-            store
-                .tabs
-                .values()
-                .filter(|t| t.dirty)
-                .map(|t| Arc::clone(&t.doc))
-                .collect()
-        })
-        .unwrap_or_default();
-    if !dirty_docs.is_empty() {
-        let _ = tauri::async_runtime::spawn_blocking(move || {
-            let dir = backups_dir();
-            if fs::create_dir_all(&dir).is_ok() {
-                let epoch = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0);
-                for (i, d) in dirty_docs.into_iter().enumerate() {
-                    if let Ok(xml) = serialize_fdx(&d) {
-                        let stem = sanitize_filename(&d.title_page.title);
-                        let p = dir.join(format!("{}_preupdate_{}_{}.fdx", stem, epoch, i));
-                        let _ = write_bytes_atomic(&p, xml.as_bytes());
-                    }
-                }
-            }
-        })
-        .await;
     }
 
     if let Ok(mut allow) = state.allow_close.lock() {

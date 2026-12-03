@@ -441,15 +441,15 @@ impl PageBuilder {
                     self.base_page_number = num;
                     self.a_page_suffix = parse_alpha_suffix(suffix_str);
                 } else {
-                    self.base_page_number += 1;
+                    self.base_page_number = self.base_page_number.saturating_add(1);
                     self.a_page_suffix = 0;
                 }
             }
         } else if doc.locked_pages.pages_locked {
             // Overflow on a locked page produces A-Page (42 -> 42A -> 42B)
-            self.a_page_suffix += 1;
+            self.a_page_suffix = self.a_page_suffix.saturating_add(1);
         } else {
-            self.base_page_number += 1;
+            self.base_page_number = self.base_page_number.saturating_add(1);
             self.a_page_suffix = 0;
         }
 
@@ -529,7 +529,12 @@ fn parse_alpha_suffix(s: &str) -> u32 {
 
 fn space_before_lines(setting: &ElementSetting, para: &Paragraph) -> usize {
     let pt = para.space_before_override.unwrap_or(setting.space_before_pt);
-    (pt / 12.0).round().max(0.0) as usize
+    let safe_pt = if pt.is_finite() {
+        pt.clamp(0.0, 288.0)
+    } else {
+        0.0
+    };
+    (safe_pt / 12.0).round() as usize
 }
 
 fn revision_mark_for(doc: &Document, rev_id: Option<u32>) -> Option<String> {
@@ -581,6 +586,7 @@ struct PaginationCheckpoint {
 /// Eliminates both duplicate lookahead wraps and re-paginating untouched pages before the edited scene!
 #[derive(Debug, Clone, Default)]
 pub struct PaginationWrapCache {
+    one_shot: bool,
     layout_fingerprint: u64,
     pagination_fingerprint: u64,
     entries: HashMap<String, CachedWrap>,
@@ -593,6 +599,13 @@ pub struct PaginationWrapCache {
 impl PaginationWrapCache {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn new_one_shot() -> Self {
+        Self {
+            one_shot: true,
+            ..Self::default()
+        }
     }
 
     pub fn clear(&mut self) {
@@ -769,7 +782,7 @@ fn wrap_paragraph_with_doc<'a>(
     cache: &mut PaginationWrapCache,
 ) -> (Cow<'a, ElementSetting>, Arc<Vec<WrappedLine>>) {
     let setting = doc.setting_for_ref(&para.element_type);
-    if !para.id.is_empty() {
+    if !cache.one_shot && !para.id.is_empty() {
         if let Some(entry) = cache.entries.get(para.id.as_str()) {
             if entry.element_type == para.element_type
                 && entry.left_indent_override == para.left_indent_override
@@ -813,7 +826,7 @@ fn wrap_paragraph_with_doc<'a>(
         para.revision_id,
     ));
 
-    if !para.id.is_empty() {
+    if !cache.one_shot && !para.id.is_empty() {
         cache.entries.insert(
             para.id.clone(),
             CachedWrap {
@@ -832,9 +845,9 @@ fn wrap_paragraph_with_doc<'a>(
 }
 
 /// Paginate an entire `Document` deterministically using Final Draft 13 screenplay layout rules.
-/// Uses one-shot mode (skips persistent fingerprint & checkpoint snapshots).
+/// Uses one-shot mode (skips persistent wrap cache cloning & checkpoint snapshots).
 pub fn paginate(doc: &Document) -> LayoutDocument {
-    let mut cache = PaginationWrapCache::new();
+    let mut cache = PaginationWrapCache::new_one_shot();
     paginate_impl(doc, &mut cache, None, true)
 }
 
@@ -1157,17 +1170,7 @@ fn paginate_impl(
                             if let Ok(num) = trimmed[..num_end].parse::<u32>() {
                                 pb.base_page_number = num;
                                 let alpha = &trimmed[num_end..];
-                                pb.a_page_suffix = if alpha.is_empty() {
-                                    0
-                                } else {
-                                    let mut suf = 0u32;
-                                    for b in alpha.bytes() {
-                                        if b.is_ascii_alphabetic() {
-                                            suf = suf * 26 + (b.to_ascii_uppercase() - b'A') as u32 + 1;
-                                        }
-                                    }
-                                    suf
-                                };
+                                pb.a_page_suffix = parse_alpha_suffix(alpha);
                             }
                         }
                     } else if (para.starts_new_page
@@ -1682,8 +1685,9 @@ fn layout_standard_paragraph(
         // paragraph cleanly to the next page instead of splitting mid-sentence!
         if doc.page_layout.break_dialogue_and_action_at_sentences {
             if avail_after_sb >= 2 {
-                if let Some((left_wl, _right_runs, right_wl)) = split_runs_at_sentence(
+                if let Some((left_wl, _right_runs, right_wl)) = split_runs_at_sentence_with_wrapped(
                     &para.runs,
+                    Some(lines.as_slice()),
                     &setting.style,
                     left_in,
                     right_in,
@@ -2598,6 +2602,7 @@ pub fn number_and_lock_scenes(doc: &mut Document) {
     let mut a_suffix: u32 = 0;
     let mut seq: usize = 0;
 
+    let last_locked_idx = existing_nums.iter().rposition(|o| o.is_some());
     for idx in 0..doc.blocks.len() {
         let is_heading = matches!(
             &doc.blocks[idx],
@@ -2615,16 +2620,16 @@ pub fn number_and_lock_scenes(doc: &mut Document) {
             continue;
         }
 
-        let has_locked_ahead = existing_nums[idx + 1..].iter().any(|o| o.is_some());
+        let has_locked_ahead = last_locked_idx.is_some_and(|last| idx < last);
         let assigned = if has_locked_ahead {
-            a_suffix += 1;
+            a_suffix = a_suffix.saturating_add(1);
             let sfx = alpha_suffix(a_suffix);
             match &last_base {
                 Some(base) => format!("{}{}", base, sfx),
                 None => format!("{}1", sfx),
             }
         } else {
-            seq += 1;
+            seq = seq.saturating_add(1);
             a_suffix = 0;
             let lbl = seq.to_string();
             last_base = Some(lbl.clone());

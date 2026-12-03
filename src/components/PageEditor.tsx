@@ -105,7 +105,6 @@ interface PageEditorProps {
   onZoomDelta: (delta: number) => void;
   scrollToPageSignal: { pageLabel: string; nonce: number } | null;
   focusCaretSignal: { blockIndex: number; caretPos?: number; nonce: number } | null;
-  tableReadBlockIndex?: number | null;
   notesVersion?: number;
 }
 
@@ -194,7 +193,6 @@ export const PageEditor: React.FC<PageEditorProps> = ({
   onZoomDelta,
   scrollToPageSignal,
   focusCaretSignal,
-  tableReadBlockIndex = null,
   notesVersion = 0,
 }) => {
   const inlineRef = useRef<HTMLTextAreaElement | null>(null);
@@ -418,52 +416,6 @@ export const PageEditor: React.FC<PageEditorProps> = ({
     setElementPickerOpen(false);
   }, [selectedBlockIndex, activeText]);
 
-  // Locate the page hosting the active Table Read block (even when virtualized off-screen on 16+ page scripts)
-  const tableReadPageInfo = useMemo(() => {
-    if (tableReadBlockIndex === null) return null;
-    for (const pg of layout.pages) {
-      if (pg.lines.some((l) => l.block_index === tableReadBlockIndex)) {
-        return { pageIndex: pg.index, pageLabel: pg.label };
-      }
-    }
-    return null;
-  }, [layout.pages, tableReadBlockIndex]);
-
-  // Auto-scroll active Table Read block smoothly into view (with page-sheet fallback if still mounting)
-  const tableReadPageLabel = tableReadPageInfo?.pageLabel ?? null;
-  useEffect(() => {
-    if (tableReadBlockIndex === null) return;
-    const container = scrollContainerRef.current;
-    if (!container) return;
-    const scrollNow = () => {
-      const target = container.querySelector<HTMLElement>(
-        `.script-line[data-block-index="${tableReadBlockIndex}"]`
-      );
-      if (target) {
-        target.scrollIntoView({ behavior: "smooth", block: "center" });
-        return true;
-      }
-      if (tableReadPageLabel) {
-        const escaped =
-          typeof CSS !== "undefined" && typeof CSS.escape === "function"
-            ? CSS.escape(tableReadPageLabel)
-            : tableReadPageLabel.replace(/["\\]/g, "\\$&");
-        const sheet = container.querySelector<HTMLElement>(
-          `.page-sheet[data-page-label="${escaped}"]`
-        );
-        if (sheet) {
-          sheet.scrollIntoView({ behavior: "smooth", block: "center" });
-        }
-      }
-      return false;
-    };
-    if (!scrollNow()) {
-      const raf = requestAnimationFrame(() => {
-        scrollNow();
-      });
-      return () => cancelAnimationFrame(raf);
-    }
-  }, [tableReadBlockIndex, tableReadPageLabel]);
   const activeElementTypeKey = activeParagraph
     ? elementTypeKey(activeParagraph.element_type)
     : null;
@@ -1035,9 +987,12 @@ export const PageEditor: React.FC<PageEditorProps> = ({
   };
 
   // Smart multi-paragraph screenplay paste: delegated to Rust screenplay-core!
+  const MAX_PASTE_CHARS = 512_000;
   const handleInlinePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    const pasted = e.clipboardData.getData("text/plain");
-    if (!pasted || !pasted.includes("\n")) return;
+    const rawPasted = e.clipboardData.getData("text/plain");
+    if (!rawPasted) return;
+    const pasted = rawPasted.length > MAX_PASTE_CHARS ? rawPasted.slice(0, MAX_PASTE_CHARS) : rawPasted;
+    if (!pasted.includes("\n")) return;
     const nonEmptyLines = pasted
       .replace(/\r\n/g, "\n")
       .replace(/\r/g, "\n")
@@ -1357,7 +1312,6 @@ export const PageEditor: React.FC<PageEditorProps> = ({
             (pagePosIdx >= visiblePageRange[0] && pagePosIdx <= visiblePageRange[1]) ||
             activeAnchor?.pageIndex === page.index ||
             activeDualAnchor?.pageIndex === page.index ||
-            tableReadPageInfo?.pageIndex === page.index ||
             scrollToPageSignal?.pageLabel === page.label;
 
           if (!isVirtualizedIn) {
@@ -1415,12 +1369,6 @@ export const PageEditor: React.FC<PageEditorProps> = ({
             activeSearchBlockIndex <= pageMaxBlk
               ? activeSearchBlockIndex
               : null;
-          const tableReadBlockOnThisPage =
-            tableReadBlockIndex !== null &&
-            tableReadBlockIndex >= pageMinBlk &&
-            tableReadBlockIndex <= pageMaxBlk
-              ? tableReadBlockIndex
-              : null;
 
           return (
             <div
@@ -1459,7 +1407,6 @@ export const PageEditor: React.FC<PageEditorProps> = ({
                 multiSelectOnThisPage={multiSelectOnThisPage}
                 crossSelectionOnThisPage={crossSelectionOnThisPage}
                 searchFocusOnThisPage={searchFocusOnThisPage}
-                tableReadBlockOnThisPage={tableReadBlockOnThisPage}
                 queryLower={queryLower}
                 tagsByBlock={tagsByBlock}
                 notePins={notePinsOnPage}
@@ -1475,9 +1422,7 @@ export const PageEditor: React.FC<PageEditorProps> = ({
                 activeAnchor.pageIndex === page.index &&
                 !crossSelection && (
                   <div
-                    className={`inline-editor-anchor ${
-                      tableReadBlockIndex === selectedBlockIndex ? "table-read-active-anchor" : ""
-                    }`}
+                    className="inline-editor-anchor"
                     style={{
                       left: activeAnchor.firstLine.x_pt * scale,
                       top:
@@ -1560,7 +1505,7 @@ export const PageEditor: React.FC<PageEditorProps> = ({
                             : activeAnchor.firstLine.alignment === "Center"
                             ? "center"
                             : "left",
-                        caretColor: paperTheme === "night" ? "#e8b94f" : "#111111",
+                        caretColor: paperTheme === "night" ? "#f2f3f5" : "#111111",
                       }}
                     />
 
@@ -1721,10 +1666,12 @@ export const PageEditor: React.FC<PageEditorProps> = ({
               setCrossSelection(null);
             }}
             onPasteClipboardAtBlock={async (blockIdx) => {
+              const savedCaretOffset = contextMenu.caretOffset;
               try {
+                const rawTxt = await navigator.clipboard.readText();
+                const txt = rawTxt.length > MAX_PASTE_CHARS ? rawTxt.slice(0, MAX_PASTE_CHARS) : rawTxt;
                 const blk = doc.blocks[blockIdx];
                 const para = blk?.kind === "Paragraph" ? blk.data : null;
-                const txt = await navigator.clipboard.readText();
                 if (txt && para) {
                   const nonEmptyLines = txt
                     .replace(/\r\n/g, "\n")
@@ -1735,7 +1682,7 @@ export const PageEditor: React.FC<PageEditorProps> = ({
                     onPasteRawText(blockIdx, txt);
                   } else {
                     const cur = paragraphPlainText(para);
-                    const pos = Math.max(0, Math.min(contextMenu.caretOffset, cur.length));
+                    const pos = Math.max(0, Math.min(savedCaretOffset, cur.length));
                     onUpdateParagraphText(blockIdx, cur.slice(0, pos) + txt + cur.slice(pos));
                   }
                 }
