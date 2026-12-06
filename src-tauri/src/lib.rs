@@ -279,6 +279,7 @@ pub struct TabStore {
     pub active_tab_id: String,
     pub tabs: HashMap<String, TabCache>,
     pub closed_tabs: std::collections::HashSet<String>,
+    pub tab_op_tokens: HashMap<String, u64>,
 }
 
 impl Default for TabStore {
@@ -287,6 +288,7 @@ impl Default for TabStore {
             active_tab_id: "default".to_string(),
             tabs: HashMap::new(),
             closed_tabs: std::collections::HashSet::new(),
+            tab_op_tokens: HashMap::new(),
         }
     }
 }
@@ -820,6 +822,32 @@ fn set_global_dirty(state: &State<'_, AppRuntimeState>, any_dirty: bool) {
     }
 }
 
+fn claim_tab_op_token_in_store(store: &mut TabStore, key: &str, op_token: Option<u64>) {
+    if let Some(tok) = op_token {
+        let entry = store.tab_op_tokens.entry(key.to_string()).or_insert(0);
+        if tok > *entry {
+            *entry = tok;
+        }
+    }
+}
+
+fn claim_tab_op_token(state: &State<'_, AppRuntimeState>, key: &str, op_token: Option<u64>) {
+    if op_token.is_some() {
+        if let Ok(mut store) = state.tab_store.lock() {
+            claim_tab_op_token_in_store(&mut store, key, op_token);
+        }
+    }
+}
+
+fn is_tab_op_token_stale(store: &TabStore, key: &str, op_token: Option<u64>) -> bool {
+    op_token.is_some_and(|tok| {
+        store
+            .tab_op_tokens
+            .get(key)
+            .is_some_and(|&latest| tok < latest)
+    })
+}
+
 fn cache_doc_and_layout_for_key(
     state: &State<'_, AppRuntimeState>,
     key: String,
@@ -827,9 +855,11 @@ fn cache_doc_and_layout_for_key(
     layout: Arc<LayoutDocument>,
     wrap_cache: PaginationWrapCache,
     dirty: bool,
+    op_token: Option<u64>,
 ) {
     let any_dirty = if let Ok(mut store) = state.tab_store.lock() {
-        if !store.closed_tabs.contains(&key) {
+        if !store.closed_tabs.contains(&key) && !is_tab_op_token_stale(&store, &key, op_token) {
+            claim_tab_op_token_in_store(&mut store, &key, op_token);
             store
                 .tabs
                 .insert(key, TabCache::new(doc, layout, wrap_cache, dirty));
@@ -962,8 +992,13 @@ fn build_doc_for_template_id(template_id: &str, settings: &UserSettings) -> Docu
 }
 
 #[tauri::command]
-fn new_document(tab_id: Option<String>, state: State<'_, AppRuntimeState>) -> DocumentBundle {
+fn new_document(
+    tab_id: Option<String>,
+    op_token: Option<u64>,
+    state: State<'_, AppRuntimeState>,
+) -> DocumentBundle {
     let target_key = tab_id.unwrap_or_else(|| active_tab_key(&state));
+    claim_tab_op_token(&state, &target_key, op_token);
     let settings = get_cached_settings(&state);
     let mut doc = build_doc_for_template_id(&settings.default_template_id, &settings);
     doc.refresh_smart_type();
@@ -975,6 +1010,7 @@ fn new_document(tab_id: Option<String>, state: State<'_, AppRuntimeState>) -> Do
         Arc::clone(&layout_arc),
         wc,
         false,
+        op_token,
     );
     DocumentBundle {
         document: doc_arc,
@@ -1196,9 +1232,11 @@ fn splice_blocks_delta_cmd(
 fn new_document_from_template(
     template_id: String,
     tab_id: Option<String>,
+    op_token: Option<u64>,
     state: State<'_, AppRuntimeState>,
 ) -> DocumentBundle {
     let target_key = tab_id.unwrap_or_else(|| active_tab_key(&state));
+    claim_tab_op_token(&state, &target_key, op_token);
     let settings = get_cached_settings(&state);
     let mut doc = build_doc_for_template_id(&template_id, &settings);
     doc.refresh_smart_type();
@@ -1210,6 +1248,7 @@ fn new_document_from_template(
         Arc::clone(&layout_arc),
         wc,
         false,
+        op_token,
     );
     DocumentBundle {
         document: doc_arc,
@@ -1223,8 +1262,11 @@ fn new_document_from_template(
 fn apply_format_template_cmd(
     doc: Option<Document>,
     template_id: String,
+    op_token: Option<u64>,
     state: State<'_, AppRuntimeState>,
 ) -> Result<DocumentBundle, String> {
+    let target_key = active_tab_key(&state);
+    claim_tab_op_token(&state, &target_key, op_token);
     let custom_opt = {
         let settings = get_cached_settings(&state);
         settings
@@ -1447,6 +1489,7 @@ fn switch_cached_tab_with_history_cmd(
 fn close_cached_tab_cmd(tab_id: String, state: State<'_, AppRuntimeState>) {
     let any_dirty = if let Ok(mut store) = state.tab_store.lock() {
         store.tabs.remove(&tab_id);
+        store.tab_op_tokens.remove(&tab_id);
         if tab_id != "default" {
             store.closed_tabs.insert(tab_id.clone());
         }
@@ -1550,9 +1593,11 @@ fn get_startup_file(state: State<'_, AppRuntimeState>) -> Option<String> {
 async fn import_docx_file(
     path: String,
     tab_id: Option<String>,
+    op_token: Option<u64>,
     state: State<'_, AppRuntimeState>,
 ) -> Result<DocumentBundle, String> {
     let target_key = tab_id.unwrap_or_else(|| active_tab_key(&state));
+    claim_tab_op_token(&state, &target_key, op_token);
     let path_for_recent = path.clone();
     let (doc_arc, layout_arc, wc) = tauri::async_runtime::spawn_blocking(move || {
         let bytes = read_bytes_bounded(&path, &["docx"])?;
@@ -1571,6 +1616,7 @@ async fn import_docx_file(
         Arc::clone(&layout_arc),
         wc,
         true,
+        op_token,
     );
     Ok(DocumentBundle {
         document: doc_arc,
@@ -1582,9 +1628,11 @@ async fn import_docx_file(
 async fn import_rtf_file(
     path: String,
     tab_id: Option<String>,
+    op_token: Option<u64>,
     state: State<'_, AppRuntimeState>,
 ) -> Result<DocumentBundle, String> {
     let target_key = tab_id.unwrap_or_else(|| active_tab_key(&state));
+    claim_tab_op_token(&state, &target_key, op_token);
     let path_for_recent = path.clone();
     let (doc_arc, layout_arc, wc) = tauri::async_runtime::spawn_blocking(move || {
         let bytes = read_bytes_bounded(&path, &["rtf"])?;
@@ -1603,6 +1651,7 @@ async fn import_rtf_file(
         Arc::clone(&layout_arc),
         wc,
         true,
+        op_token,
     );
     Ok(DocumentBundle {
         document: doc_arc,
@@ -1614,9 +1663,11 @@ async fn import_rtf_file(
 async fn import_fdr_file(
     path: String,
     tab_id: Option<String>,
+    op_token: Option<u64>,
     state: State<'_, AppRuntimeState>,
 ) -> Result<DocumentBundle, String> {
     let target_key = tab_id.unwrap_or_else(|| active_tab_key(&state));
+    claim_tab_op_token(&state, &target_key, op_token);
     let path_for_recent = path.clone();
     let (doc_arc, layout_arc, wc) = tauri::async_runtime::spawn_blocking(move || {
         let bytes = read_bytes_bounded(&path, &["fdr", "fdt"])?;
@@ -1635,6 +1686,7 @@ async fn import_fdr_file(
         Arc::clone(&layout_arc),
         wc,
         true,
+        op_token,
     );
     Ok(DocumentBundle {
         document: doc_arc,
@@ -1646,9 +1698,11 @@ async fn import_fdr_file(
 async fn import_fadein_file(
     path: String,
     tab_id: Option<String>,
+    op_token: Option<u64>,
     state: State<'_, AppRuntimeState>,
 ) -> Result<DocumentBundle, String> {
     let target_key = tab_id.unwrap_or_else(|| active_tab_key(&state));
+    claim_tab_op_token(&state, &target_key, op_token);
     let path_for_recent = path.clone();
     let (doc_arc, layout_arc, wc) = tauri::async_runtime::spawn_blocking(move || {
         let bytes = read_bytes_bounded(&path, &["fadein", "osf"])?;
@@ -1667,6 +1721,7 @@ async fn import_fadein_file(
         Arc::clone(&layout_arc),
         wc,
         true,
+        op_token,
     );
     Ok(DocumentBundle {
         document: doc_arc,
@@ -1678,9 +1733,11 @@ async fn import_fadein_file(
 async fn import_highland_file(
     path: String,
     tab_id: Option<String>,
+    op_token: Option<u64>,
     state: State<'_, AppRuntimeState>,
 ) -> Result<DocumentBundle, String> {
     let target_key = tab_id.unwrap_or_else(|| active_tab_key(&state));
+    claim_tab_op_token(&state, &target_key, op_token);
     let path_for_recent = path.clone();
     let (doc_arc, layout_arc, wc) = tauri::async_runtime::spawn_blocking(move || {
         let bytes = read_bytes_bounded(&path, &["highland"])?;
@@ -1699,6 +1756,7 @@ async fn import_highland_file(
         Arc::clone(&layout_arc),
         wc,
         true,
+        op_token,
     );
     Ok(DocumentBundle {
         document: doc_arc,
@@ -1736,9 +1794,11 @@ async fn export_breakdown_file(
 async fn import_pdf_file(
     path: String,
     tab_id: Option<String>,
+    op_token: Option<u64>,
     state: State<'_, AppRuntimeState>,
 ) -> Result<DocumentBundle, String> {
     let target_key = tab_id.unwrap_or_else(|| active_tab_key(&state));
+    claim_tab_op_token(&state, &target_key, op_token);
     let path_for_recent = path.clone();
     let (doc_arc, layout_arc, wc) = tauri::async_runtime::spawn_blocking(move || {
         let bytes = read_bytes_bounded(&path, &["pdf"])?;
@@ -1757,6 +1817,7 @@ async fn import_pdf_file(
         Arc::clone(&layout_arc),
         wc,
         true,
+        op_token,
     );
     Ok(DocumentBundle {
         document: doc_arc,
@@ -1768,9 +1829,11 @@ async fn import_pdf_file(
 async fn open_fdx(
     path: String,
     tab_id: Option<String>,
+    op_token: Option<u64>,
     state: State<'_, AppRuntimeState>,
 ) -> Result<DocumentBundle, String> {
     let target_key = tab_id.unwrap_or_else(|| active_tab_key(&state));
+    claim_tab_op_token(&state, &target_key, op_token);
     let path_for_recent = path.clone();
     let (doc_arc, layout_arc, wc) = tauri::async_runtime::spawn_blocking(move || {
         let xml = read_text_bounded(&path, &["fdx", "xml"])?;
@@ -1789,6 +1852,7 @@ async fn open_fdx(
         Arc::clone(&layout_arc),
         wc,
         false,
+        op_token,
     );
     Ok(DocumentBundle {
         document: doc_arc,
@@ -1885,9 +1949,11 @@ async fn save_fdx(
 async fn import_fountain_file(
     path: String,
     tab_id: Option<String>,
+    op_token: Option<u64>,
     state: State<'_, AppRuntimeState>,
 ) -> Result<DocumentBundle, String> {
     let target_key = tab_id.unwrap_or_else(|| active_tab_key(&state));
+    claim_tab_op_token(&state, &target_key, op_token);
     let path_for_recent = path.clone();
     let (doc_arc, layout_arc, wc) = tauri::async_runtime::spawn_blocking(move || {
         let txt = read_text_bounded(&path, &["fountain", "spmd", "txt"])?;
@@ -1906,6 +1972,7 @@ async fn import_fountain_file(
         Arc::clone(&layout_arc),
         wc,
         true,
+        op_token,
     );
     Ok(DocumentBundle {
         document: doc_arc,
@@ -2141,9 +2208,11 @@ async fn export_report_csv(
 async fn compare_with_fdx(
     doc: Option<Document>,
     baseline_path: String,
+    op_token: Option<u64>,
     state: State<'_, AppRuntimeState>,
 ) -> Result<CompareResult, String> {
     let (target_key, doc_arc) = resolve_doc_arc_with_key(doc, &state)?;
+    claim_tab_op_token(&state, &target_key, op_token);
     let (next_doc, next_layout, wc, changed_paragraphs, revised_pages) =
         tauri::async_runtime::spawn_blocking(move || {
             let xml = read_text_bounded(&baseline_path, &["fdx", "xml"])?;
@@ -2159,18 +2228,23 @@ async fn compare_with_fdx(
         .map_err(|e| format!("Compare FDX task failed: {}", e))??;
 
     let any_dirty = if let Ok(mut store) = state.tab_store.lock() {
-        if let Some(tab) = store.tabs.get_mut(&target_key) {
-            let prev = Arc::clone(&tab.doc);
-            tab.record_undo(HistoryEntry::Snapshot { doc: prev });
-            tab.doc = Arc::clone(&next_doc);
-            tab.layout = Arc::clone(&next_layout);
-            tab.wrap_cache = wc;
-            tab.bump_edit_revision();
-        } else if !store.closed_tabs.contains(&target_key) {
-            store.tabs.insert(
-                target_key,
-                TabCache::new(Arc::clone(&next_doc), Arc::clone(&next_layout), wc, true),
-            );
+        if !store.closed_tabs.contains(&target_key)
+            && !is_tab_op_token_stale(&store, &target_key, op_token)
+        {
+            claim_tab_op_token_in_store(&mut store, &target_key, op_token);
+            if let Some(tab) = store.tabs.get_mut(&target_key) {
+                let prev = Arc::clone(&tab.doc);
+                tab.record_undo(HistoryEntry::Snapshot { doc: prev });
+                tab.doc = Arc::clone(&next_doc);
+                tab.layout = Arc::clone(&next_layout);
+                tab.wrap_cache = wc;
+                tab.bump_edit_revision();
+            } else {
+                store.tabs.insert(
+                    target_key,
+                    TabCache::new(Arc::clone(&next_doc), Arc::clone(&next_layout), wc, true),
+                );
+            }
         }
         store.tabs.values().any(|t| t.dirty)
     } else {
@@ -2494,8 +2568,11 @@ fn redo_delta_cmd(state: State<'_, AppRuntimeState>) -> Result<Option<UndoRedoDe
 #[tauri::command]
 fn clear_revisions_cmd(
     doc: Option<Document>,
+    op_token: Option<u64>,
     state: State<'_, AppRuntimeState>,
 ) -> Result<DocumentBundle, String> {
+    let target_key = active_tab_key(&state);
+    claim_tab_op_token(&state, &target_key, op_token);
     let (bundle, _) = mutate_active_doc(doc, &state, clear_all_revisions)?;
     Ok(bundle)
 }
@@ -2946,6 +3023,7 @@ async fn generate_calibration_fdx(
         Arc::clone(&layout_arc),
         wc,
         false,
+        None,
     );
     Ok(DocumentBundle {
         document: doc_arc,
@@ -3137,7 +3215,7 @@ async fn compare_with_fd_pdf(
     let doc_arc = resolve_doc_arc(doc, &state)?;
     tauri::async_runtime::spawn_blocking(move || {
         let pdf_bytes = read_bytes_bounded(&pdf_path, &["pdf"])?;
-        Ok(compare_with_reference_pdf(&doc_arc, &pdf_bytes))
+        compare_with_reference_pdf(&doc_arc, &pdf_bytes)
     })
     .await
     .map_err(|e| format!("PDF calibration task failed: {}", e))?
@@ -3597,5 +3675,19 @@ mod tests {
             tab.record_splice_undo(idx + 1, Vec::new(), vec![ins], false);
         }
         assert_eq!(tab.undo_stack.len(), 81);
+    }
+
+    #[test]
+    fn tab_op_tokens_reject_stale_replacements() {
+        let mut store = TabStore::default();
+        claim_tab_op_token_in_store(&mut store, "tab-1", Some(1));
+        assert!(!is_tab_op_token_stale(&store, "tab-1", Some(1)));
+        claim_tab_op_token_in_store(&mut store, "tab-1", Some(2));
+        assert!(is_tab_op_token_stale(&store, "tab-1", Some(1)));
+        assert!(!is_tab_op_token_stale(&store, "tab-1", Some(2)));
+        // Claiming an older token after a newer one must not regress the high-water mark
+        claim_tab_op_token_in_store(&mut store, "tab-1", Some(1));
+        assert!(is_tab_op_token_stale(&store, "tab-1", Some(1)));
+        assert!(!is_tab_op_token_stale(&store, "tab-1", None));
     }
 }

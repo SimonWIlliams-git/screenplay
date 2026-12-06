@@ -354,6 +354,7 @@ fn parse_osf_xml(xml: &str) -> Result<Document, String> {
                         in_note = true;
                         cur_note_text.clear();
                         cur_note_color = attr_val(&e, b"color")
+                            .map(|c| c.trim().to_string())
                             .filter(|c| is_valid_hex_color(c))
                             .unwrap_or_else(|| "#F59E0B".to_string());
                         cur_note_author = attr_val(&e, b"author")

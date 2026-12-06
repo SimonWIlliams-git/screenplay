@@ -495,6 +495,20 @@ fn parse_name_field(dict: &str, key: &str) -> Option<String> {
     None
 }
 
+fn skip_pdf_space_and_comments(mut s: &str) -> &str {
+    loop {
+        s = s.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '\0' || c == '\x0C');
+        if let Some(after_pct) = s.strip_prefix('%') {
+            match after_pct.find(['\r', '\n']) {
+                Some(nl) => s = &after_pct[nl + 1..],
+                None => return "",
+            }
+        } else {
+            return s;
+        }
+    }
+}
+
 fn extract_subdict_str(dict: &str, key: &str) -> Option<String> {
     let mut pos = 0usize;
     while let Some(rel) = dict[pos..].find(key) {
@@ -508,7 +522,7 @@ fn extract_subdict_str(dict: &str, key: &str) -> Option<String> {
                 continue;
             }
         }
-        let trimmed = rest.trim_start();
+        let trimmed = skip_pdf_space_and_comments(rest);
         if !trimmed.starts_with("<<") {
             pos = after_idx;
             continue;
@@ -1152,8 +1166,9 @@ mod tests {
             .any(|b| matches!(b, crate::model::ContentBlock::Paragraph(p) if p.element_type == crate::model::ElementType::Character && p.plain_text() == "MARA")));
 
         // 3b. `/CF` subdict lookup must ignore prefix collisions like `/CFM` or `/CF2` appearing earlier
+        //     and must allow PDF `%` comments between `/CF` and `<<`.
         let enc4_prefix = format!(
-            "<< /Filter /Standard /V 4 /R 4 /Length 128 /CFM /V2 /CF2 << /Foo /Bar >> /CF << /StdCF << /CFM /AESV2 /Length 16 >> >> /StmF /StdCF /StrF /StdCF /O <{}> /U <{}> /P {} >>",
+            "<< /Filter /Standard /V 4 /R 4 /Length 128 /CFM /V2 /CF2 << /Foo /Bar >> /CF % crypt filter\n << /StdCF << /CFM /AESV2 /Length 16 >> >> /StmF /StdCF /StrF /StdCF /O <{}> /U <{}> /P {} >>",
             to_hex(&o_bytes),
             to_hex(&u3),
             p_r3

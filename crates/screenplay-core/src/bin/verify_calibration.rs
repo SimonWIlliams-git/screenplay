@@ -13,7 +13,10 @@ fn main() {
     let xml = fs::read_to_string(&args[1]).expect("read fdx");
     let pdf = fs::read(&args[2]).expect("read pdf");
     let doc = parse_fdx(&xml).expect("parse fdx");
-    let report = compare_with_reference_pdf(&doc, &pdf);
+    let report = compare_with_reference_pdf(&doc, &pdf).unwrap_or_else(|e| {
+        eprintln!("Calibration failed: {}", e);
+        std::process::exit(1);
+    });
 
     println!("Screenplay pages: {}", report.screenplay_pages);
     println!("FD13 PDF pages:   {}", report.reference_pages);
@@ -60,7 +63,11 @@ fn main() {
                     );
                 }
             }
-            let ref_pages = screenplay_core::calibration::extract_pdf_page_lines(&pdf);
+            let ref_pages =
+                screenplay_core::calibration::extract_pdf_page_lines(&pdf).unwrap_or_else(|e| {
+                    eprintln!("PDF extraction failed: {}", e);
+                    std::process::exit(1);
+                });
             if let Some(ref_pg) = ref_pages.get(p.saturating_sub(1)) {
                 println!("=== FD13 PDF PAGE {} ({} lines) ===", p, ref_pg.len());
                 for (i, line) in ref_pg.iter().enumerate() {

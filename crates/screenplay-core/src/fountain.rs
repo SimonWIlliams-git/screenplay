@@ -398,7 +398,8 @@ fn parse_fountain_inline_runs(input: &str) -> Vec<TextRun> {
             continue;
         }
         if bytes[i..].starts_with(b"***")
-            && (style.bold && style.italic || input[i + 3..].contains("***"))
+            && ((style.bold && style.italic)
+                || (!style.bold && !style.italic && input[i + 3..].contains("***")))
         {
             flush(&mut buf, &style, &mut runs);
             let next = !(style.bold && style.italic);
@@ -421,8 +422,13 @@ fn parse_fountain_inline_runs(input: &str) -> Vec<TextRun> {
         }
         if bytes[i] == b'_'
             && (style.underline
-                || (input[i + 1..].contains('_')
-                    && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())))
+                || input[i + 1..].find('_').is_some_and(|rel| {
+                    let close = i + 1 + rel;
+                    let left_boundary = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+                    let right_boundary =
+                        close + 1 >= bytes.len() || !bytes[close + 1].is_ascii_alphanumeric();
+                    left_boundary || right_boundary
+                }))
         {
             flush(&mut buf, &style, &mut runs);
             style.underline = !style.underline;
@@ -559,44 +565,120 @@ fn format_fountain_runs(runs: &[TextRun], uppercase: bool) -> String {
         merged.push((chunk, b, i, u));
     }
 
-    let mut out = String::new();
-    for (txt, bold, italic, underline) in merged {
+    let mut segments: Vec<(&str, bool, bool, bool)> = Vec::with_capacity(merged.len());
+    for (txt, bold, italic, underline) in &merged {
+        let (bold, italic, underline) = (*bold, *italic, *underline);
         if (!bold && !italic && !underline) || txt.trim().is_empty() {
-            out.push_str(&txt);
+            segments.push((txt.as_str(), false, false, false));
             continue;
         }
         let lead_len = txt.len() - txt.trim_start().len();
         let tail_start = txt.trim_end().len().max(lead_len);
         let (lead, rest) = txt.split_at(lead_len);
         let (core, trail) = rest.split_at(tail_start - lead_len);
-        out.push_str(lead);
-        if underline {
-            out.push('_');
+        if !lead.is_empty() {
+            segments.push((lead, false, false, false));
         }
-        let marker = if bold && italic {
-            "***"
-        } else if bold {
-            "**"
-        } else if italic {
-            "*"
-        } else {
-            ""
-        };
-        out.push_str(marker);
-        out.push_str(core);
-        out.push_str(marker);
-        if underline {
-            out.push('_');
+        segments.push((core, bold, italic, underline));
+        if !trail.is_empty() {
+            segments.push((trail, false, false, false));
         }
-        out.push_str(trail);
     }
+
+    // Only keep underline markers on contiguous underlined spans where at least one side
+    // sits at a non-alphanumeric boundary (matching `parse_fountain_inline_runs`).
+    let mut i = 0;
+    while i < segments.len() {
+        if !segments[i].3 {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < segments.len() && segments[i].3 {
+            i += 1;
+        }
+        let end = i - 1;
+        let left_boundary = start == 0
+            || !segments[start - 1]
+                .0
+                .ends_with(|c: char| c.is_ascii_alphanumeric());
+        let right_boundary = end + 1 == segments.len()
+            || !segments[end + 1]
+                .0
+                .starts_with(|c: char| c.is_ascii_alphanumeric());
+        if !left_boundary && !right_boundary {
+            for seg in &mut segments[start..=end] {
+                seg.3 = false;
+            }
+        }
+    }
+
+    let transition = |out: &mut String,
+                      cur_b: &mut bool,
+                      cur_i: &mut bool,
+                      cur_u: &mut bool,
+                      want_b: bool,
+                      want_i: bool,
+                      want_u: bool| {
+        if *cur_b && *cur_i && !want_b && !want_i {
+            out.push_str("***");
+            *cur_b = false;
+            *cur_i = false;
+        } else {
+            if *cur_b && !want_b {
+                out.push_str("**");
+                *cur_b = false;
+            }
+            if *cur_i && !want_i {
+                out.push('*');
+                *cur_i = false;
+            }
+        }
+        if *cur_u && !want_u {
+            out.push('_');
+            *cur_u = false;
+        }
+        if !*cur_u && want_u {
+            out.push('_');
+            *cur_u = true;
+        }
+        if !*cur_b && !*cur_i && want_b && want_i {
+            out.push_str("***");
+            *cur_b = true;
+            *cur_i = true;
+        } else {
+            if !*cur_b && want_b {
+                out.push_str("**");
+                *cur_b = true;
+            }
+            if !*cur_i && want_i {
+                out.push('*');
+                *cur_i = true;
+            }
+        }
+    };
+
+    let mut out = String::new();
+    let (mut cur_b, mut cur_i, mut cur_u) = (false, false, false);
+    for (txt, want_b, want_i, want_u) in segments {
+        transition(
+            &mut out, &mut cur_b, &mut cur_i, &mut cur_u, want_b, want_i, want_u,
+        );
+        out.push_str(txt);
+    }
+    transition(
+        &mut out, &mut cur_b, &mut cur_i, &mut cur_u, false, false, false,
+    );
     out
 }
 
 fn append_fountain_notes(out: &mut String, notes: &[ScriptNote]) {
     for note in notes {
         let cleaned = note.text.replace(['\r', '\n'], " ");
-        let trimmed = cleaned.trim().replace("]]", "] ]");
+        let mut trimmed = cleaned.trim().to_string();
+        while trimmed.contains("]]") {
+            trimmed = trimmed.replace("]]", "] ]");
+        }
         if !trimmed.is_empty() {
             out.push_str(" [[");
             out.push_str(&trimmed);
@@ -609,14 +691,14 @@ fn write_fountain_para(out: &mut String, p: &Paragraph, dual_caret: bool) {
     if p.starts_new_page {
         out.push_str("\n===\n\n");
     }
-    let plain = p.plain_text();
     match p.element_type {
         ElementType::SceneHeading => {
             out.push('\n');
-            if !is_scene_heading(&plain) {
+            let formatted = format_fountain_runs(&p.runs, true);
+            if !is_scene_heading(&formatted) {
                 out.push('.');
             }
-            out.push_str(&format_fountain_runs(&p.runs, true));
+            out.push_str(&formatted);
             if let Some(num) = p
                 .scene_properties
                 .as_ref()
@@ -658,10 +740,11 @@ fn write_fountain_para(out: &mut String, p: &Paragraph, dual_caret: bool) {
         }
         ElementType::Transition => {
             out.push('\n');
-            if !is_transition(&plain) {
+            let formatted = format_fountain_runs(&p.runs, true);
+            if !is_transition(&formatted) {
                 out.push_str("> ");
             }
-            out.push_str(&format_fountain_runs(&p.runs, true));
+            out.push_str(&formatted);
             append_fountain_notes(out, &p.notes);
             out.push_str("\n\n");
         }

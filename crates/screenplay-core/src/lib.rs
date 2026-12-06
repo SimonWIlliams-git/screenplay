@@ -185,7 +185,8 @@ mod tests {
         assert!(pdf_bytes.starts_with(b"%PDF-1.4"));
 
         // Self-verify our own PDF extractor & parity checker against our deterministic PDF!
-        let report = compare_layout_with_reference_pdf(&layout, &pdf_bytes);
+        let report = compare_layout_with_reference_pdf(&layout, &pdf_bytes)
+            .expect("calibration comparison");
         assert_eq!(report.screenplay_pages, report.reference_pages);
         assert_eq!(report.page_42_matches, Some(true));
         assert_eq!(report.parity_percentage, 100.0);
@@ -689,7 +690,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let pink_pages = extract_pdf_page_lines(&pink_pdf);
+        let pink_pages = extract_pdf_page_lines(&pink_pdf).expect("extract pink pdf lines");
         assert_eq!(pink_pages.len(), 1);
         assert!(pink_pages[0].iter().any(|l| l.contains("Pink revision line")));
 
@@ -2573,6 +2574,127 @@ ET\n",
                     .any(|r| r.text == "loudly" && r.style.bold && r.style.italic && r.style.underline));
             }
             _ => panic!("expected centered action"),
+        }
+    }
+
+    #[test]
+    fn fountain_export_handles_styled_headings_transitions_adjacent_styles_and_notes() {
+        let mut doc = Document::new_us_letter_screenplay();
+        doc.blocks.clear();
+
+        // Bold SceneHeading must emit forcing `.` prefix
+        let mut sh = Paragraph::new(ElementType::SceneHeading, "");
+        sh.runs = vec![TextRun {
+            text: "INT. LAB - NIGHT".to_string(),
+            style: TextStyle {
+                bold: true,
+                ..Default::default()
+            },
+            font: None,
+            size: None,
+            color: None,
+            revision_id: None,
+        }];
+        doc.blocks.push(ContentBlock::Paragraph(sh));
+
+        // Adjacent Bold + Bold-Italic, intraword underline, literal snake_case, and `]]]` in note
+        let mut act = Paragraph::new(ElementType::Action, "");
+        act.runs = vec![
+            TextRun {
+                text: "A".to_string(),
+                style: TextStyle {
+                    bold: true,
+                    ..Default::default()
+                },
+                font: None,
+                size: None,
+                color: None,
+                revision_id: None,
+            },
+            TextRun {
+                text: "B".to_string(),
+                style: TextStyle {
+                    bold: true,
+                    italic: true,
+                    ..Default::default()
+                },
+                font: None,
+                size: None,
+                color: None,
+                revision_id: None,
+            },
+            TextRun::plain(" pre"),
+            TextRun {
+                text: "fix".to_string(),
+                style: TextStyle {
+                    underline: true,
+                    ..Default::default()
+                },
+                font: None,
+                size: None,
+                color: None,
+                revision_id: None,
+            },
+            TextRun::plain(" foo_bar_baz"),
+        ];
+        act.notes.push(ScriptNote {
+            id: "n2".to_string(),
+            author: "Alex".to_string(),
+            color: "#F59E0B".to_string(),
+            text: "Use ]]] here".to_string(),
+        });
+        doc.blocks.push(ContentBlock::Paragraph(act));
+
+        // Bold Transition must emit forcing `> ` prefix
+        let mut tr = Paragraph::new(ElementType::Transition, "");
+        tr.runs = vec![TextRun {
+            text: "CUT TO:".to_string(),
+            style: TextStyle {
+                bold: true,
+                ..Default::default()
+            },
+            font: None,
+            size: None,
+            color: None,
+            revision_id: None,
+        }];
+        doc.blocks.push(ContentBlock::Paragraph(tr));
+
+        let exported = export_fountain(&doc);
+        assert!(exported.contains(".**INT. LAB - NIGHT**"), "exported:\n{exported}");
+        assert!(exported.contains("**A*B***"), "exported:\n{exported}");
+        assert!(exported.contains("> **CUT TO:**"), "exported:\n{exported}");
+        assert!(exported.contains("[[Use ] ] ] here]]"), "exported:\n{exported}");
+
+        let reimported = import_fountain(&exported);
+        assert_eq!(reimported.blocks.len(), 3);
+        match &reimported.blocks[0] {
+            ContentBlock::Paragraph(p) => {
+                assert_eq!(p.element_type, ElementType::SceneHeading);
+                assert_eq!(p.plain_text(), "INT. LAB - NIGHT");
+                assert!(p.runs.iter().all(|r| r.style.bold));
+            }
+            _ => panic!("expected bold scene heading"),
+        }
+        match &reimported.blocks[1] {
+            ContentBlock::Paragraph(p) => {
+                assert_eq!(p.plain_text(), "AB prefix foo_bar_baz");
+                assert!(p.runs.iter().any(|r| r.text == "A" && r.style.bold && !r.style.italic));
+                assert!(p.runs.iter().any(|r| r.text == "B" && r.style.bold && r.style.italic));
+                assert!(p.runs.iter().any(|r| r.text == "fix" && r.style.underline));
+                assert!(p.runs.iter().any(|r| r.text.contains("foo_bar_baz") && !r.style.underline));
+                assert_eq!(p.notes.len(), 1);
+                assert_eq!(p.notes[0].text, "Use ] ] ] here");
+            }
+            _ => panic!("expected action paragraph"),
+        }
+        match &reimported.blocks[2] {
+            ContentBlock::Paragraph(p) => {
+                assert_eq!(p.element_type, ElementType::Transition);
+                assert_eq!(p.plain_text(), "CUT TO:");
+                assert!(p.runs.iter().all(|r| r.style.bold));
+            }
+            _ => panic!("expected bold transition"),
         }
     }
 

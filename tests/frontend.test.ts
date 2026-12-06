@@ -398,6 +398,18 @@ export const frontendTestCases: { name: string; run: () => void }[] = [
       assertEq(edited[2].text, " ", "space preserved");
       assertEq(edited[3].text, "world", "trailing styled run preserved");
       assertEq(edited[3].style.bold, true, "trailing bold preserved");
+
+      // Deletion immediately before/after an emoji under active revision must keep surrogate pair intact
+      const delBefore = applyTextEditPreservingStyles([plainRun("A🎬B")], "🎬B", 7);
+      assertEq(delBefore[0].text, "🎬", "deletion before emoji marks complete surrogate pair");
+      assertEq(delBefore[0].revision_id, 7, "emoji marked revised after preceding deletion");
+      assertEq(delBefore[1].text, "B", "trailing character keeps original revision");
+      assertEq(delBefore[1].revision_id, null, "trailing character stays unrevised");
+
+      const delAfter = applyTextEditPreservingStyles([plainRun("🎬B")], "🎬", 7);
+      assertEq(delAfter.length, 1, "deletion after emoji keeps single intact emoji run");
+      assertEq(delAfter[0].text, "🎬", "complete surrogate pair preserved after trailing deletion");
+      assertEq(delAfter[0].revision_id, 7, "emoji marked revised after trailing deletion");
     },
   },
 ];

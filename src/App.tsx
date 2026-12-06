@@ -145,6 +145,16 @@ function countBlockWords(blk: ContentBlock): number {
   return total;
 }
 
+const IS_WINDOWS_CLIENT =
+  typeof navigator !== "undefined" && /win/i.test(navigator.platform || navigator.userAgent);
+
+function isSameFilePath(a: string, b: string): boolean {
+  if (IS_WINDOWS_CLIENT) {
+    return a.replace(/\//g, "\\").toLowerCase() === b.replace(/\//g, "\\").toLowerCase();
+  }
+  return a === b;
+}
+
 function isSupportedScriptPath(filePath: string): boolean {
   const lower = filePath.toLowerCase();
   return (
@@ -1050,9 +1060,7 @@ export const App: React.FC = () => {
       await flushPendingDelta();
       const updated = snapshotCurrentIntoTabs(tabsRef.current);
       // If already open in another tab, jump straight to it!
-      const existing = updated.find(
-        (t) => t.filePath && t.filePath.toLowerCase() === picked.toLowerCase()
-      );
+      const existing = updated.find((t) => t.filePath && isSameFilePath(t.filePath, picked));
       if (existing) {
         activateTabEntry(existing, updated);
         return;
@@ -1148,6 +1156,7 @@ export const App: React.FC = () => {
         const bundle = await invoke<DocumentBundle>("new_document_from_template", {
           templateId,
           tabId: originTabId || null,
+          opToken: opSeq,
         });
         if (opSeq !== docOpSeqRef.current || originTabId !== latestRef.current.activeTabId) {
           return;
@@ -1176,6 +1185,7 @@ export const App: React.FC = () => {
       const bundle = await invoke<DocumentBundle>("apply_format_template_cmd", {
         doc: null,
         templateId,
+        opToken: opSeq,
       });
       if (opSeq !== docOpSeqRef.current || originTabId !== latestRef.current.activeTabId) return;
       applyBundle(bundle);
@@ -1201,6 +1211,7 @@ export const App: React.FC = () => {
       const bundle = await invoke<DocumentBundle>(cmd, {
         path: picked,
         tabId: originTabId || null,
+        opToken: opSeq,
       });
       if (opSeq !== docOpSeqRef.current || originTabId !== latestRef.current.activeTabId) return;
       applyBundle(bundle);
@@ -1248,9 +1259,7 @@ export const App: React.FC = () => {
 
       for (let i = 0; i < valid.length; i++) {
         const picked = valid[i];
-        const existing = workingTabs.find(
-          (t) => t.filePath && t.filePath.toLowerCase() === picked.toLowerCase()
-        );
+        const existing = workingTabs.find((t) => t.filePath && isSameFilePath(t.filePath, picked));
         if (existing) {
           lastActivatedTab = existing;
           continue;
@@ -2281,6 +2290,7 @@ export const App: React.FC = () => {
         const res = await invoke<CompareResult>("compare_with_fdx", {
           doc: null,
           baselinePath: diffState.baselinePath,
+          opToken: opSeq,
         });
         if (opSeq !== docOpSeqRef.current || originTabId !== latestRef.current.activeTabId) return;
         applyBundle(res.bundle);
@@ -2533,10 +2543,11 @@ export const App: React.FC = () => {
   };
 
   const handleAddAlternate = async (blockIndex: number) => {
+    const originTabId = latestRef.current.activeTabId;
     await flushPendingDelta();
+    if (originTabId !== latestRef.current.activeTabId) return;
     const curDoc = docRef.current;
     if (!curDoc) return;
-    const originTabId = latestRef.current.activeTabId;
     const blocks = [...curDoc.blocks];
     const blk = blocks[blockIndex];
     if (!blk || blk.kind !== "Paragraph") return;
@@ -2848,7 +2859,10 @@ export const App: React.FC = () => {
     try {
       await flushPendingDelta();
       if (opSeq !== docOpSeqRef.current || originTabId !== latestRef.current.activeTabId) return;
-      const bundle = await invoke<DocumentBundle>("clear_revisions_cmd", { doc: null });
+      const bundle = await invoke<DocumentBundle>("clear_revisions_cmd", {
+        doc: null,
+        opToken: opSeq,
+      });
       if (opSeq !== docOpSeqRef.current || originTabId !== latestRef.current.activeTabId) return;
       setCanUndo(true);
       setCanRedo(false);

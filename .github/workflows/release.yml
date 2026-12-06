@@ -127,7 +127,7 @@ jobs:
             tar -czf "${{ matrix.artifact }}" -C "$(dirname '${{ matrix.bin }}')" "$(basename '${{ matrix.bin }}')"
           fi
           ASSET_NAME=$(basename "${{ matrix.artifact }}")
-          RELEASE_JSON=$(gh api "repos/${{ github.repository }}/releases?per_page=100" --jq "[.[] | select(.tag_name == \"${TAG}\")][0] // empty")
+          RELEASE_JSON=$(gh api --paginate "repos/${{ github.repository }}/releases?per_page=100" --jq "[.[] | select(.tag_name == \"${TAG}\")][0] // empty")
           if [ -z "$RELEASE_JSON" ]; then
             echo "Release for tag ${TAG} not found (including drafts)" >&2
             exit 1

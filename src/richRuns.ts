@@ -182,7 +182,25 @@ export function applyTextEditPreservingStyles(
   // If revision mode is active, mark newly inserted/edited characters
   if (activeRevId !== null && inserted.length === 0 && merged.length > 0) {
     const markIdx = Math.min(prefix, merged.length - 1);
+    const code = merged[markIdx].ch.charCodeAt(0);
     merged[markIdx] = { ...merged[markIdx], revision_id: activeRevId };
+    if (
+      code >= 0xd800 &&
+      code <= 0xdbff &&
+      markIdx + 1 < merged.length &&
+      merged[markIdx + 1].ch.charCodeAt(0) >= 0xdc00 &&
+      merged[markIdx + 1].ch.charCodeAt(0) <= 0xdfff
+    ) {
+      merged[markIdx + 1] = { ...merged[markIdx + 1], revision_id: activeRevId };
+    } else if (
+      code >= 0xdc00 &&
+      code <= 0xdfff &&
+      markIdx > 0 &&
+      merged[markIdx - 1].ch.charCodeAt(0) >= 0xd800 &&
+      merged[markIdx - 1].ch.charCodeAt(0) <= 0xdbff
+    ) {
+      merged[markIdx - 1] = { ...merged[markIdx - 1], revision_id: activeRevId };
+    }
   }
 
   return cellsToRuns(merged);

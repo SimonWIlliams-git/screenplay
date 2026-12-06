@@ -345,15 +345,21 @@ fn replace_in_paragraph_runs(
 
     let mut out: Vec<crate::model::TextRun> = Vec::with_capacity(p.runs.len());
     let mut pos = 0usize;
+    let mut span_cursor = 0usize;
 
-    let emit_untouched = |from: usize, to: usize, out: &mut Vec<crate::model::TextRun>| {
+    let emit_untouched = |from: usize,
+                          to: usize,
+                          span_cursor: &mut usize,
+                          out: &mut Vec<crate::model::TextRun>| {
         if from >= to {
             return;
         }
-        for &(r_start, r_end, r_idx) in &orig_spans {
-            if r_end <= from {
-                continue;
-            }
+        while *span_cursor < orig_spans.len() && orig_spans[*span_cursor].1 <= from {
+            *span_cursor += 1;
+        }
+        let mut i = *span_cursor;
+        while i < orig_spans.len() {
+            let (r_start, r_end, r_idx) = orig_spans[i];
             if r_start >= to {
                 break;
             }
@@ -373,15 +379,21 @@ fn replace_in_paragraph_runs(
                     },
                 );
             }
+            if r_end <= to {
+                *span_cursor = i + 1;
+            }
+            i += 1;
         }
     };
 
     for &(m_start, m_end) in &matches {
-        emit_untouched(pos, m_start, &mut out);
+        emit_untouched(pos, m_start, &mut span_cursor, &mut out);
         if !replacement.is_empty() {
+            while span_cursor < orig_spans.len() && orig_spans[span_cursor].1 <= m_start {
+                span_cursor += 1;
+            }
             let owner_idx = orig_spans
-                .iter()
-                .find(|&&(r_start, r_end, _)| r_start <= m_start && m_start < r_end)
+                .get(span_cursor)
                 .map(|&(_, _, idx)| idx)
                 .unwrap_or(0);
             let owner = &p.runs[owner_idx];
@@ -399,7 +411,7 @@ fn replace_in_paragraph_runs(
         }
         pos = m_end;
     }
-    emit_untouched(pos, full_text.len(), &mut out);
+    emit_untouched(pos, full_text.len(), &mut span_cursor, &mut out);
 
     if out.is_empty() {
         let base = p.runs.first();

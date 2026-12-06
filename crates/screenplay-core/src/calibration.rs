@@ -189,16 +189,18 @@ pub struct PdfPositionedLine {
 /// Supports both:
 /// - Standard WinAnsi literal-string PDFs (`(...) Tj`)
 /// - Final Draft 13 / Microsoft Print To PDF CID-encoded `<hex>` PDFs with `/ToUnicode` CMaps.
-pub fn extract_pdf_page_lines(pdf_bytes: &[u8]) -> Vec<Vec<String>> {
-    extract_pdf_positioned_pages(pdf_bytes)
+pub fn extract_pdf_page_lines(pdf_bytes: &[u8]) -> Result<Vec<Vec<String>>, String> {
+    Ok(extract_pdf_positioned_pages(pdf_bytes)?
         .into_iter()
         .map(|pg| pg.into_iter().map(|l| l.text).collect())
-        .collect()
+        .collect())
 }
 
 /// Extract positioned visual body lines `(x_in, y_in, text)` per page from a PDF file.
-pub fn extract_pdf_positioned_pages(pdf_bytes: &[u8]) -> Vec<Vec<PdfPositionedLine>> {
-    let (cmap, decoded_streams) = collect_pdf_text_streams(pdf_bytes);
+pub fn extract_pdf_positioned_pages(
+    pdf_bytes: &[u8],
+) -> Result<Vec<Vec<PdfPositionedLine>>, String> {
+    let (cmap, decoded_streams) = collect_pdf_text_streams(pdf_bytes)?;
 
     // Pass 2: Extract visual lines sorted by (y, x) from each page content stream
     let mut pages_text: Vec<Vec<PdfPositionedLine>> = Vec::new();
@@ -209,7 +211,7 @@ pub fn extract_pdf_positioned_pages(pdf_bytes: &[u8]) -> Vec<Vec<PdfPositionedLi
         }
     }
 
-    pages_text
+    Ok(pages_text)
 }
 
 /// Styled positioned fragment extracted from a PDF content stream (preserves Bold/Italic and exact X/Y
@@ -311,7 +313,21 @@ fn parse_bt_font_tag(block: &str) -> Option<&str> {
 }
 
 /// Collect decoded PDF text streams and ToUnicode CMaps within stream-count and cumulative byte caps.
-fn collect_pdf_text_streams(pdf_bytes: &[u8]) -> (HashMap<u16, char>, Vec<String>) {
+fn collect_pdf_text_streams(
+    pdf_bytes: &[u8],
+) -> Result<(HashMap<u16, char>, Vec<String>), String> {
+    collect_pdf_text_streams_with_limits(
+        pdf_bytes,
+        MAX_PDF_STREAMS,
+        MAX_PDF_TOTAL_DECOMPRESSED_BYTES,
+    )
+}
+
+fn collect_pdf_text_streams_with_limits(
+    pdf_bytes: &[u8],
+    max_streams: usize,
+    max_total_bytes: u64,
+) -> Result<(HashMap<u16, char>, Vec<String>), String> {
     let mut cmap: HashMap<u16, char> = HashMap::new();
     let mut decoded_streams: Vec<String> = Vec::new();
     let mut cursor = 0;
@@ -337,8 +353,10 @@ fn collect_pdf_text_streams(pdf_bytes: &[u8]) -> (HashMap<u16, char>, Vec<String
             continue;
         };
 
-        if stream_count >= MAX_PDF_STREAMS {
-            break;
+        if stream_count >= max_streams {
+            return Err(format!(
+                "PDF exceeded maximum stream count limit ({max_streams})."
+            ));
         }
         stream_count += 1;
 
@@ -368,18 +386,33 @@ fn collect_pdf_text_streams(pdf_bytes: &[u8]) -> (HashMap<u16, char>, Vec<String
         };
         cursor = next_cursor;
 
-        let remaining_budget = MAX_PDF_TOTAL_DECOMPRESSED_BYTES.saturating_sub(total_decompressed_bytes);
+        let remaining_budget = max_total_bytes.saturating_sub(total_decompressed_bytes);
         if remaining_budget == 0 {
-            break;
+            return Err(format!(
+                "PDF exceeded maximum decompressed size limit ({} bytes).",
+                max_total_bytes
+            ));
         }
         let (decoded, produced) = try_zlib_decompress(raw_stream, remaining_budget);
         // Charge inflated output even for rejected streams so repeated zlib bombs cannot burn CPU unbounded.
         total_decompressed_bytes = total_decompressed_bytes.saturating_add(produced);
+        if decoded.is_none() && produced > remaining_budget {
+            return Err(format!(
+                "PDF exceeded maximum decompressed size limit ({} bytes).",
+                max_total_bytes
+            ));
+        }
         let decoded_bytes = match decoded {
             Some(bytes) => bytes,
             None => {
-                if (raw_stream.len() as u64) > remaining_budget.min(MAX_PDF_STREAM_BYTES) {
+                if (raw_stream.len() as u64) > MAX_PDF_STREAM_BYTES {
                     continue;
+                }
+                if (raw_stream.len() as u64) > remaining_budget {
+                    return Err(format!(
+                        "PDF exceeded maximum decompressed size limit ({} bytes).",
+                        max_total_bytes
+                    ));
                 }
                 raw_stream.to_vec()
             }
@@ -393,14 +426,16 @@ fn collect_pdf_text_streams(pdf_bytes: &[u8]) -> (HashMap<u16, char>, Vec<String
         }
     }
 
-    (cmap, decoded_streams)
+    Ok((cmap, decoded_streams))
 }
 
 /// Extract styled positioned fragments per page for rich PDF screenplay import
 /// (preserves Bold/Italic runs AND separates left/right Dual Dialogue columns!).
-pub fn extract_pdf_styled_pages(pdf_bytes: &[u8]) -> Vec<Vec<PdfStyledFragment>> {
+pub fn extract_pdf_styled_pages(
+    pdf_bytes: &[u8],
+) -> Result<Vec<Vec<PdfStyledFragment>>, String> {
     let font_map = extract_pdf_font_style_map(pdf_bytes);
-    let (cmap, decoded_streams) = collect_pdf_text_streams(pdf_bytes);
+    let (cmap, decoded_streams) = collect_pdf_text_streams(pdf_bytes)?;
 
     let mut pages_out: Vec<Vec<PdfStyledFragment>> = Vec::new();
     for stream in decoded_streams {
@@ -459,7 +494,7 @@ pub fn extract_pdf_styled_pages(pdf_bytes: &[u8]) -> Vec<Vec<PdfStyledFragment>>
             pages_out.push(frags);
         }
     }
-    pages_out
+    Ok(pages_out)
 }
 
 fn parse_pdf_length(dict: &str) -> Option<usize> {
@@ -818,7 +853,10 @@ fn normalize_for_compare(s: &str) -> String {
 }
 
 /// Compare Screenplay's pagination against a reference PDF exported from Final Draft 13.
-pub fn compare_with_reference_pdf(doc: &Document, reference_pdf: &[u8]) -> CalibrationReport {
+pub fn compare_with_reference_pdf(
+    doc: &Document,
+    reference_pdf: &[u8],
+) -> Result<CalibrationReport, String> {
     let layout = paginate(doc);
     compare_layout_with_reference_pdf(&layout, reference_pdf)
 }
@@ -826,8 +864,8 @@ pub fn compare_with_reference_pdf(doc: &Document, reference_pdf: &[u8]) -> Calib
 pub fn compare_layout_with_reference_pdf(
     layout: &LayoutDocument,
     reference_pdf: &[u8],
-) -> CalibrationReport {
-    let ref_pages = extract_pdf_page_lines(reference_pdf);
+) -> Result<CalibrationReport, String> {
+    let ref_pages = extract_pdf_page_lines(reference_pdf)?;
     let max_pages = layout.pages.len().max(ref_pages.len());
 
     let mut diffs = Vec::new();
@@ -947,7 +985,7 @@ pub fn compare_layout_with_reference_pdf(
         )
     };
 
-    CalibrationReport {
+    Ok(CalibrationReport {
         screenplay_pages: layout.pages.len(),
         reference_pages: ref_pages.len(),
         exact_match_pages,
@@ -956,7 +994,7 @@ pub fn compare_layout_with_reference_pdf(
         parity_percentage,
         suggestion,
         diffs,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -983,5 +1021,30 @@ mod tests {
         let (decoded, produced) = try_zlib_decompress(&ok, 1024);
         assert_eq!(decoded.as_deref(), Some(&b"BT (HELLO) Tj ET"[..]));
         assert_eq!(produced, 16);
+    }
+
+    #[test]
+    fn collect_pdf_text_streams_reports_limit_exhaustion() {
+        let s1 = zlib(b"BT (PAGE ONE) Tj ET");
+        let big = zlib(&vec![b'X'; 4096]);
+        let s2 = zlib(b"BT (PAGE TWO) Tj ET");
+        let mut pdf = Vec::new();
+        for payload in [&s1, &big, &s2] {
+            pdf.extend_from_slice(format!("<< /Length {} >>\nstream\n", payload.len()).as_bytes());
+            pdf.extend_from_slice(payload);
+            pdf.extend_from_slice(b"\nendstream\n");
+        }
+        // Within limits succeeds and extracts both text streams
+        let (_, streams) =
+            collect_pdf_text_streams_with_limits(&pdf, 10, 16_384).expect("within limits");
+        assert_eq!(streams.len(), 2);
+
+        // Stream-count cap exhausted -> Err instead of partial streams
+        let err = collect_pdf_text_streams_with_limits(&pdf, 2, 16_384).unwrap_err();
+        assert!(err.contains("stream count"), "unexpected err: {err}");
+
+        // Cumulative byte budget exhausted -> Err instead of partial streams
+        let err = collect_pdf_text_streams_with_limits(&pdf, 10, 2048).unwrap_err();
+        assert!(err.contains("decompressed size"), "unexpected err: {err}");
     }
 }
