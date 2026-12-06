@@ -186,12 +186,20 @@ fn build_word_document_xml(doc: &Document) -> String {
                 xml_escape(tp.source.trim())
             ));
         }
-        if !tp.draft_date.trim().is_empty() || !tp.contact.trim().is_empty() {
+        if !tp.draft_date.trim().is_empty()
+            || !tp.contact.trim().is_empty()
+            || !tp.copyright.trim().is_empty()
+        {
             let mut footer_lines = Vec::new();
             if !tp.draft_date.trim().is_empty() {
                 footer_lines.push(tp.draft_date.trim().to_string());
             }
             for line in tp.contact.lines() {
+                if !line.trim().is_empty() {
+                    footer_lines.push(line.trim().to_string());
+                }
+            }
+            for line in tp.copyright.lines() {
                 if !line.trim().is_empty() {
                     footer_lines.push(line.trim().to_string());
                 }
@@ -254,23 +262,28 @@ fn build_word_document_xml(doc: &Document) -> String {
                     continue;
                 }
                 wrote_any_block = true;
-                // Render Dual Dialogue as a borderless 2-column table (3.0 in + 3.0 in, 0.5 in left indent)
-                xml.push_str(
+                // Render Dual Dialogue as a borderless 2-column table sized to fit printable page width
+                let printable_w_tw =
+                    inches_to_twips((pl.page_width_in - margin_left_in - margin_right_in).max(2.0));
+                let dual_indent_tw = inches_to_twips(0.5).min(printable_w_tw / 6);
+                let tbl_w_tw = (printable_w_tw - dual_indent_tw).max(1440);
+                let col_w_tw = tbl_w_tw / 2;
+                xml.push_str(&format!(
                     r#"    <w:tbl>
       <w:tblPr>
-        <w:tblW w:w="8640" w:type="dxa"/>
-        <w:tblInd w:w="720" w:type="dxa"/>
+        <w:tblW w:w="{tbl_w_tw}" w:type="dxa"/>
+        <w:tblInd w:w="{dual_indent_tw}" w:type="dxa"/>
         <w:tblBorders>
           <w:top w:val="none"/><w:left w:val="none"/><w:bottom w:val="none"/>
           <w:right w:val="none"/><w:insideH w:val="none"/><w:insideV w:val="none"/>
         </w:tblBorders>
       </w:tblPr>
-      <w:tblGrid><w:gridCol w:w="4320"/><w:gridCol w:w="4320"/></w:tblGrid>
+      <w:tblGrid><w:gridCol w:w="{col_w_tw}"/><w:gridCol w:w="{col_w_tw}"/></w:tblGrid>
       <w:tr>
         <w:tc>
-          <w:tcPr><w:tcW w:w="4320" w:type="dxa"/></w:tcPr>
+          <w:tcPr><w:tcW w:w="{col_w_tw}" w:type="dxa"/></w:tcPr>
 "#,
-                );
+                ));
                 if dd.left.is_empty() {
                     xml.push_str("          <w:p/>\n");
                 } else {
@@ -278,12 +291,12 @@ fn build_word_document_xml(doc: &Document) -> String {
                         write_dual_cell_paragraph(&mut xml, doc, p);
                     }
                 }
-                xml.push_str(
+                xml.push_str(&format!(
                     r#"        </w:tc>
         <w:tc>
-          <w:tcPr><w:tcW w:w="4320" w:type="dxa"/></w:tcPr>
+          <w:tcPr><w:tcW w:w="{col_w_tw}" w:type="dxa"/></w:tcPr>
 "#,
-                );
+                ));
                 if dd.right.is_empty() {
                     xml.push_str("          <w:p/>\n");
                 } else {

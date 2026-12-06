@@ -810,7 +810,7 @@ export const PdfExportModal: React.FC<{
             </div>
           )}
 
-          <div className="field-grid">
+          <div className="form-grid">
             <div className="field" style={exportMode === "castSides" ? { gridColumn: "1 / -1" } : undefined}>
               <label>
                 {isIt
@@ -1111,7 +1111,7 @@ export const SmartTypeModal: React.FC<{
             </button>
           </div>
 
-          <div className="field-grid">
+          <div className="form-grid">
             <div className="field">
               <label>
                 {language === "it" ? "Seleziona da rinominare" : "Select entry to rename / merge"}

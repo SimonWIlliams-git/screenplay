@@ -25,6 +25,7 @@ import { ColorPickerDropdown, VIVID_COLOR_OPTIONS, sanitizeHexColor } from "./Co
 
 interface NavigatorProps {
   docRef: React.RefObject<DocumentModel | null>;
+  blockCount: number;
   scenes: SceneLayoutSummary[];
   sceneColors: Record<number, string>;
   outlineGroups: OutlineGroup[];
@@ -44,6 +45,7 @@ const DEFAULT_OUTLINE_COLOR = VIVID_COLOR_OPTIONS[7].hex; // Blue
 
 export const Navigator: React.FC<NavigatorProps> = React.memo(({
   docRef,
+  blockCount,
   scenes,
   sceneColors,
   outlineGroups,
@@ -204,7 +206,7 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
       items.push({ group: g, scenes: members });
     }
     return items;
-  }, [navTab, docRef, outlineGroups, filtered]);
+  }, [navTab, docRef, blockCount, outlineGroups, filtered]);
 
   const handleAddOutlineGroup = () => {
     const curDoc = docRef.current;

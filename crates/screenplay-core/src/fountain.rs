@@ -536,46 +536,133 @@ pub fn export_fountain(doc: &Document) -> String {
     out
 }
 
+fn format_fountain_runs(runs: &[TextRun], uppercase: bool) -> String {
+    let mut merged: Vec<(String, bool, bool, bool)> = Vec::new();
+    for r in runs {
+        if r.text.is_empty() {
+            continue;
+        }
+        let b = r.style.bold;
+        let i = r.style.italic;
+        let u = r.style.underline;
+        let chunk = if uppercase {
+            r.text.to_uppercase()
+        } else {
+            r.text.clone()
+        };
+        if let Some((last_txt, lb, li, lu)) = merged.last_mut() {
+            if *lb == b && *li == i && *lu == u {
+                last_txt.push_str(&chunk);
+                continue;
+            }
+        }
+        merged.push((chunk, b, i, u));
+    }
+
+    let mut out = String::new();
+    for (txt, bold, italic, underline) in merged {
+        if (!bold && !italic && !underline) || txt.trim().is_empty() {
+            out.push_str(&txt);
+            continue;
+        }
+        let lead_len = txt.len() - txt.trim_start().len();
+        let tail_start = txt.trim_end().len().max(lead_len);
+        let (lead, rest) = txt.split_at(lead_len);
+        let (core, trail) = rest.split_at(tail_start - lead_len);
+        out.push_str(lead);
+        if underline {
+            out.push('_');
+        }
+        let marker = if bold && italic {
+            "***"
+        } else if bold {
+            "**"
+        } else if italic {
+            "*"
+        } else {
+            ""
+        };
+        out.push_str(marker);
+        out.push_str(core);
+        out.push_str(marker);
+        if underline {
+            out.push('_');
+        }
+        out.push_str(trail);
+    }
+    out
+}
+
+fn append_fountain_notes(out: &mut String, notes: &[ScriptNote]) {
+    for note in notes {
+        let cleaned = note.text.replace(['\r', '\n'], " ");
+        let trimmed = cleaned.trim().replace("]]", "] ]");
+        if !trimmed.is_empty() {
+            out.push_str(" [[");
+            out.push_str(&trimmed);
+            out.push_str("]]");
+        }
+    }
+}
+
 fn write_fountain_para(out: &mut String, p: &Paragraph, dual_caret: bool) {
     if p.starts_new_page {
         out.push_str("\n===\n\n");
     }
-    let txt = p.plain_text();
+    let plain = p.plain_text();
     match p.element_type {
         ElementType::SceneHeading => {
             out.push('\n');
-            if !is_scene_heading(&txt) {
+            if !is_scene_heading(&plain) {
                 out.push('.');
             }
-            out.push_str(&txt.to_uppercase());
+            out.push_str(&format_fountain_runs(&p.runs, true));
+            if let Some(num) = p
+                .scene_properties
+                .as_ref()
+                .and_then(|sp| sp.number.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                out.push_str(&format!(" #{}#", num));
+            }
+            append_fountain_notes(out, &p.notes);
             out.push_str("\n\n");
         }
-        ElementType::Action | ElementType::Shot | ElementType::General => {
-            out.push_str(&txt);
+        ElementType::Action
+        | ElementType::Shot
+        | ElementType::General
+        | ElementType::Custom(_) => {
+            let formatted = format_fountain_runs(&p.runs, false);
+            if p.alignment_override == Some(Alignment::Center) && !formatted.trim().is_empty() {
+                out.push_str(&format!("> {} <", formatted.trim()));
+            } else {
+                out.push_str(&formatted);
+            }
+            append_fountain_notes(out, &p.notes);
             out.push_str("\n\n");
         }
         ElementType::Character => {
             out.push('\n');
-            out.push_str(&txt.to_uppercase());
+            out.push_str(&format_fountain_runs(&p.runs, true));
             if dual_caret {
                 out.push_str(" ^");
             }
+            append_fountain_notes(out, &p.notes);
             out.push('\n');
         }
         ElementType::Parenthetical | ElementType::Dialogue => {
-            out.push_str(&txt);
+            out.push_str(&format_fountain_runs(&p.runs, false));
+            append_fountain_notes(out, &p.notes);
             out.push('\n');
         }
         ElementType::Transition => {
             out.push('\n');
-            if !is_transition(&txt) {
+            if !is_transition(&plain) {
                 out.push_str("> ");
             }
-            out.push_str(&txt.to_uppercase());
-            out.push_str("\n\n");
-        }
-        ElementType::Custom(_) => {
-            out.push_str(&txt);
+            out.push_str(&format_fountain_runs(&p.runs, true));
+            append_fountain_notes(out, &p.notes);
             out.push_str("\n\n");
         }
     }

@@ -83,6 +83,13 @@ fn capture_raw_element(
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+fn capture_raw_empty_element(empty: &BytesStart<'_>) -> Result<String, FdxError> {
+    let mut writer = Writer::new(Cursor::new(Vec::new()));
+    writer.write_event(Event::Empty(empty.to_owned()))?;
+    let bytes = writer.into_inner().into_inner();
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 fn init_paragraph_from_attrs(start: &BytesStart<'_>) -> Paragraph {
     let ptype = attr_str(start, b"Type")
         .map(|s| ElementType::from_fdx_name(&s))
@@ -307,6 +314,11 @@ pub fn parse_fdx(xml: &str) -> Result<Document, FdxError> {
     let mut doc = Document::new_us_letter_screenplay();
     doc.blocks.clear();
     let mut parsed_settings: Vec<ElementSetting> = Vec::new();
+    let mut deferred_outline_groups: Vec<OutlineGroup> = Vec::new();
+    let mut deferred_bookmarks: Vec<Bookmark> = Vec::new();
+    let mut deferred_tags: Vec<ScriptTag> = Vec::new();
+    let mut deferred_scene_colors: Vec<(usize, String)> = Vec::new();
+    let mut deferred_alts: Vec<(usize, String, Option<u32>)> = Vec::new();
     let mut buf = Vec::new();
 
     loop {
@@ -390,8 +402,7 @@ pub fn parse_fdx(xml: &str) -> Result<Document, FdxError> {
                                 }
                                 b"OutlineGroup" => {
                                     let sb = attr_u32(&me, b"StartBlock").unwrap_or(0) as usize;
-                                    let pid = doc.block_id_at(sb);
-                                    doc.outline_groups.push(OutlineGroup {
+                                    deferred_outline_groups.push(OutlineGroup {
                                         id: attr_str(&me, b"ID")
                                             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
                                         kind: attr_str(&me, b"Kind")
@@ -401,20 +412,19 @@ pub fn parse_fdx(xml: &str) -> Result<Document, FdxError> {
                                             .map(|c| sanitize_hex_color(&c, "#3B82F6"))
                                             .unwrap_or_else(|| "#3B82F6".to_string()),
                                         start_block_index: sb,
-                                        paragraph_id: pid,
+                                        paragraph_id: Default::default(),
                                         collapsed: attr_bool_yes(&me, b"Collapsed")
                                             .unwrap_or(false),
                                     });
                                 }
                                 b"Bookmark" => {
                                     let bi = attr_u32(&me, b"BlockIndex").unwrap_or(0) as usize;
-                                    let pid = doc.block_id_at(bi);
-                                    doc.bookmarks.push(Bookmark {
+                                    deferred_bookmarks.push(Bookmark {
                                         id: attr_str(&me, b"ID")
                                             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
                                         label: attr_str(&me, b"Label").unwrap_or_default(),
                                         block_index: bi,
-                                        paragraph_id: pid,
+                                        paragraph_id: Default::default(),
                                         color: attr_str(&me, b"Color")
                                             .map(|c| sanitize_hex_color(&c, "#71717A"))
                                             .unwrap_or_else(|| "#71717A".to_string()),
@@ -422,12 +432,11 @@ pub fn parse_fdx(xml: &str) -> Result<Document, FdxError> {
                                 }
                                 b"Tag" => {
                                     let bi = attr_u32(&me, b"BlockIndex").unwrap_or(0) as usize;
-                                    let pid = doc.block_id_at(bi);
-                                    doc.tags.push(ScriptTag {
+                                    deferred_tags.push(ScriptTag {
                                         id: attr_str(&me, b"ID")
                                             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
                                         block_index: bi,
-                                        paragraph_id: pid,
+                                        paragraph_id: Default::default(),
                                         text: attr_str(&me, b"Text").unwrap_or_default(),
                                         category: attr_str(&me, b"Category")
                                             .unwrap_or_else(|| "Props".to_string()),
@@ -438,14 +447,7 @@ pub fn parse_fdx(xml: &str) -> Result<Document, FdxError> {
                                         (attr_u32(&me, b"BlockIndex"), attr_str(&me, b"Color"))
                                     {
                                         if let Some(safe) = try_sanitize_hex_color(&col) {
-                                            if let Some(ContentBlock::Paragraph(p)) =
-                                                doc.blocks.get_mut(bi as usize)
-                                            {
-                                                let sp = p
-                                                    .scene_properties
-                                                    .get_or_insert_with(SceneProperties::default);
-                                                sp.color = Some(safe);
-                                            }
+                                            deferred_scene_colors.push((bi as usize, safe));
                                         }
                                     }
                                 }
@@ -453,14 +455,11 @@ pub fn parse_fdx(xml: &str) -> Result<Document, FdxError> {
                                     if let (Some(bi), Some(txt)) =
                                         (attr_u32(&me, b"BlockIndex"), attr_str(&me, b"Text"))
                                     {
-                                        if let Some(ContentBlock::Paragraph(p)) =
-                                            doc.blocks.get_mut(bi as usize)
-                                        {
-                                            p.alternates.push(txt);
-                                            if let Some(act) = attr_u32(&me, b"Active") {
-                                                p.active_alternate = act as usize;
-                                            }
-                                        }
+                                        deferred_alts.push((
+                                            bi as usize,
+                                            txt,
+                                            attr_u32(&me, b"Active"),
+                                        ));
                                     }
                                 }
                                 b"BeatLink" => {
@@ -495,14 +494,28 @@ pub fn parse_fdx(xml: &str) -> Result<Document, FdxError> {
                     doc.preserved_xml_sections.push(raw);
                 }
             },
-            Event::Empty(e) => {
-                if e.name().as_ref() == b"LockedPages" {
+            Event::Empty(e) => match e.name().as_ref() {
+                b"LockedPages" => {
                     doc.locked_pages.pages_locked =
                         attr_bool_yes(&e, b"Locked").unwrap_or(true);
                     doc.locked_pages.scenes_locked =
                         attr_bool_yes(&e, b"ScenesLocked").unwrap_or(false);
                 }
-            }
+                b"Content"
+                | b"ElementSettings"
+                | b"PageLayout"
+                | b"MoresAndContinueds"
+                | b"HeaderAndFooter"
+                | b"TitlePage"
+                | b"Revisions"
+                | b"SmartType"
+                | b"ScreenplayMeta"
+                | b"FinalDraft" => {}
+                _ => {
+                    let raw = capture_raw_empty_element(&e)?;
+                    doc.preserved_xml_sections.push(raw);
+                }
+            },
             Event::Eof => break,
             _ => {}
         }
@@ -527,6 +540,35 @@ pub fn parse_fdx(xml: &str) -> Result<Document, FdxError> {
     if doc.blocks.is_empty() {
         doc.blocks
             .push(ContentBlock::Paragraph(Paragraph::new(ElementType::SceneHeading, "")));
+    }
+
+    for mut g in deferred_outline_groups {
+        g.paragraph_id = doc.block_id_at(g.start_block_index);
+        doc.outline_groups.push(g);
+    }
+    for mut bm in deferred_bookmarks {
+        bm.paragraph_id = doc.block_id_at(bm.block_index);
+        doc.bookmarks.push(bm);
+    }
+    for mut tag in deferred_tags {
+        tag.paragraph_id = doc.block_id_at(tag.block_index);
+        doc.tags.push(tag);
+    }
+    for (bi, safe) in deferred_scene_colors {
+        if let Some(ContentBlock::Paragraph(p)) = doc.blocks.get_mut(bi) {
+            let sp = p
+                .scene_properties
+                .get_or_insert_with(SceneProperties::default);
+            sp.color = Some(safe);
+        }
+    }
+    for (bi, txt, act_opt) in deferred_alts {
+        if let Some(ContentBlock::Paragraph(p)) = doc.blocks.get_mut(bi) {
+            p.alternates.push(txt);
+            if let Some(act) = act_opt {
+                p.active_alternate = act as usize;
+            }
+        }
     }
 
     // Only keep `pages_locked = true` if explicit page-lock anchors actually exist on paragraphs

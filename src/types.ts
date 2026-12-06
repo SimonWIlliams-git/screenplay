@@ -628,6 +628,8 @@ export interface SpellIssue {
 
 export interface ScriptSpellIssue {
   block_index: number;
+  dual_side?: "left" | "right";
+  dual_para_index?: number;
   start: number;
   length: number;
   word: string;

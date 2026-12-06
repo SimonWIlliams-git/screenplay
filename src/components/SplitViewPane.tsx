@@ -32,6 +32,8 @@ interface SplitViewPaneProps {
   onOpenSceneInScript: (scene: SceneLayoutSummary) => void;
   onReorderScene: (fromSceneIdx: number, toSceneIdx: number) => void;
   onJumpToBlock: (blockIndex: number) => void;
+  onFlushPendingDelta?: () => Promise<void>;
+  onStatusMessage?: (msg: string) => void;
 }
 
 const SplitScriptPage: React.FC<{
@@ -112,6 +114,8 @@ export const SplitViewPane: React.FC<SplitViewPaneProps> = React.memo(({
   onOpenSceneInScript,
   onReorderScene,
   onJumpToBlock,
+  onFlushPendingDelta,
+  onStatusMessage,
 }) => {
   const deferredLayout = useDeferredValue(layout);
   const scriptScrollRef = useRef<HTMLDivElement | null>(null);
@@ -205,6 +209,8 @@ export const SplitViewPane: React.FC<SplitViewPaneProps> = React.memo(({
             onUpdateBeatConnections={onUpdateBeatConnections}
             onUpdateBeatTemplate={onUpdateBeatTemplate}
             onOpenSceneInScript={onOpenSceneInScript}
+            onFlushPendingDelta={onFlushPendingDelta}
+            onStatusMessage={onStatusMessage}
           />
         </Suspense>
       ) : splitMode === "cards" ? (

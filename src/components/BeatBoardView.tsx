@@ -36,6 +36,8 @@ interface BeatBoardViewProps {
   onUpdateBeatConnections?: (connections: BeatConnection[]) => void;
   onUpdateBeatTemplate?: (template: BeatBoardTemplate) => void;
   onOpenSceneInScript: (scene: SceneLayoutSummary) => void;
+  onFlushPendingDelta?: () => Promise<void>;
+  onStatusMessage?: (msg: string) => void;
 }
 
 const BEAT_COLORS = HIGHLIGHT_COLOR_OPTIONS.map((o) => o.hex);
@@ -148,6 +150,8 @@ export const BeatBoardView: React.FC<BeatBoardViewProps> = ({
   onUpdateBeatConnections,
   onUpdateBeatTemplate,
   onOpenSceneInScript,
+  onFlushPendingDelta,
+  onStatusMessage,
 }) => {
   const boardRef = useRef<HTMLDivElement | null>(null);
   const [dragging, setDragging] = useState<{
@@ -288,40 +292,64 @@ export const BeatBoardView: React.FC<BeatBoardViewProps> = ({
     setConnections(connections.filter((c) => c.id !== connId));
   };
 
-  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!dragging || !boardRef.current) return;
-    const rect = boardRectRef.current ?? boardRef.current.getBoundingClientRect();
-    const curX = (e.clientX - rect.left + boardRef.current.scrollLeft) / boardZoom;
-    const curY = (e.clientY - rect.top + boardRef.current.scrollTop) / boardZoom;
-    const nx = clampFinite(Math.round(curX - dragging.offsetX), 8, 20000, 16);
-    const ny = clampFinite(Math.round(curY - dragging.offsetY), 8, 20000, 16);
-    pendingDragCoordsRef.current = { x: nx, y: ny };
-    if (!dragRafRef.current) {
-      dragRafRef.current = requestAnimationFrame(() => {
-        dragRafRef.current = 0;
-        const coords = pendingDragCoordsRef.current;
-        if (!coords) return;
-        setDragging((prev) =>
-          prev && (prev.x !== coords.x || prev.y !== coords.y)
-            ? { ...prev, x: coords.x, y: coords.y }
-            : prev
-        );
-      });
-    }
-  };
+  const dragStateRef = useRef(dragging);
+  dragStateRef.current = dragging;
+  const updateBeatRef = useRef(updateBeat);
+  updateBeatRef.current = updateBeat;
+  const activeDragId = dragging?.id ?? null;
 
-  const commitDrag = () => {
-    boardRectRef.current = null;
-    if (dragRafRef.current) {
-      cancelAnimationFrame(dragRafRef.current);
-      dragRafRef.current = 0;
-    }
-    if (!dragging) return;
-    const finalCoords = pendingDragCoordsRef.current ?? { x: dragging.x, y: dragging.y };
-    pendingDragCoordsRef.current = null;
-    updateBeat(dragging.id, { x: finalCoords.x, y: finalCoords.y });
-    setDragging(null);
-  };
+  useEffect(() => {
+    if (!activeDragId) return;
+    const onPointerMove = (e: PointerEvent) => {
+      const drag = dragStateRef.current;
+      if (!drag || !boardRef.current) return;
+      const rect = boardRectRef.current ?? boardRef.current.getBoundingClientRect();
+      const curX = (e.clientX - rect.left + boardRef.current.scrollLeft) / boardZoom;
+      const curY = (e.clientY - rect.top + boardRef.current.scrollTop) / boardZoom;
+      const nx = clampFinite(Math.round(curX - drag.offsetX), 8, 20000, 16);
+      const ny = clampFinite(Math.round(curY - drag.offsetY), 8, 20000, 16);
+      pendingDragCoordsRef.current = { x: nx, y: ny };
+      if (!dragRafRef.current) {
+        dragRafRef.current = requestAnimationFrame(() => {
+          dragRafRef.current = 0;
+          const coords = pendingDragCoordsRef.current;
+          if (!coords) return;
+          setDragging((prev) =>
+            prev && (prev.x !== coords.x || prev.y !== coords.y)
+              ? { ...prev, x: coords.x, y: coords.y }
+              : prev
+          );
+        });
+      }
+    };
+    const commitDrag = () => {
+      boardRectRef.current = null;
+      if (dragRafRef.current) {
+        cancelAnimationFrame(dragRafRef.current);
+        dragRafRef.current = 0;
+      }
+      const drag = dragStateRef.current;
+      if (!drag) return;
+      const finalCoords = pendingDragCoordsRef.current ?? { x: drag.x, y: drag.y };
+      pendingDragCoordsRef.current = null;
+      updateBeatRef.current(drag.id, { x: finalCoords.x, y: finalCoords.y });
+      setDragging(null);
+    };
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", commitDrag);
+    window.addEventListener("pointercancel", commitDrag);
+    window.addEventListener("blur", commitDrag);
+    return () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", commitDrag);
+      window.removeEventListener("pointercancel", commitDrag);
+      window.removeEventListener("blur", commitDrag);
+      if (dragRafRef.current) {
+        cancelAnimationFrame(dragRafRef.current);
+        dragRafRef.current = 0;
+      }
+    };
+  }, [activeDragId, boardZoom]);
 
   const handleBoardDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (e.target !== boardRef.current && !(e.target as HTMLElement).dataset.boardBg) return;
@@ -398,13 +426,20 @@ export const BeatBoardView: React.FC<BeatBoardViewProps> = ({
     });
     if (!picked) return;
     try {
+      if (onFlushPendingDelta) {
+        await onFlushPendingDelta();
+      }
       await invoke<number>("export_beat_board_svg_cmd", {
         doc: null,
         path: picked,
         language,
       });
+      onStatusMessage?.(
+        language === "it" ? `Beat Board SVG esportato in ${picked}` : `Exported Beat Board SVG to ${picked}`
+      );
     } catch (err) {
       console.error("Beat Board SVG export failed:", err);
+      onStatusMessage?.(`Beat Board SVG export failed: ${String(err)}`);
     }
   };
 
@@ -501,9 +536,6 @@ export const BeatBoardView: React.FC<BeatBoardViewProps> = ({
       <div
         ref={boardRef}
         className="beat-board-canvas"
-        onPointerMove={handlePointerMove}
-        onPointerUp={commitDrag}
-        onPointerLeave={commitDrag}
         onDoubleClick={handleBoardDoubleClick}
       >
         <div

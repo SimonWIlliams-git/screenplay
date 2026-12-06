@@ -15,6 +15,8 @@ export interface ScriptContextMenuState {
   y: number;
   blockIndex: number;
   caretOffset: number;
+  selectionStart: number;
+  selectionEnd: number;
 }
 
 interface ScriptContextMenuProps {

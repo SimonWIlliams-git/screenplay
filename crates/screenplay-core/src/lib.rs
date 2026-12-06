@@ -2421,6 +2421,196 @@ ET\n",
         );
     }
 
+    #[test]
+    fn ops_preserve_color_font_size_and_cross_run_replacements() {
+        let mut doc = Document::new_us_letter_screenplay();
+        doc.blocks.clear();
+
+        let mut p = Paragraph::new(ElementType::Action, "");
+        p.runs = vec![
+            TextRun {
+                text: "MAR".to_string(),
+                style: TextStyle {
+                    bold: true,
+                    ..Default::default()
+                },
+                revision_id: None,
+                color: Some("#FF0000".to_string()),
+                font: Some("Courier".to_string()),
+                size: Some(12.0),
+            },
+            TextRun {
+                text: "A walks in.".to_string(),
+                style: TextStyle::default(),
+                revision_id: None,
+                color: Some("#00FF00".to_string()),
+                font: None,
+                size: None,
+            },
+        ];
+        doc.blocks.push(ContentBlock::Paragraph(p));
+
+        let mut loc_p = Paragraph::new(ElementType::SceneHeading, "INT. BAR & BARBERSHOP - NIGHT");
+        loc_p.runs[0].style.bold = true;
+        loc_p.runs[0].color = Some("#112233".to_string());
+        doc.blocks.push(ContentBlock::Paragraph(loc_p));
+
+        // 1. Cross-run whole-word body rename updates "MARA" split across styled runs
+        let renamed_chars = crate::ops::rename_character(&mut doc, "MARA", "ELENA", true);
+        assert_eq!(renamed_chars, 1);
+        match &doc.blocks[0] {
+            ContentBlock::Paragraph(p) => assert_eq!(p.plain_text(), "ELENA walks in."),
+            _ => panic!("expected paragraph"),
+        }
+
+        // 2. rename_location enforces whole-word matching ("BAR" -> "PUB" keeps "BARBERSHOP") and keeps styles
+        let renamed_locs = crate::ops::rename_location(&mut doc, "BAR", "PUB");
+        assert_eq!(renamed_locs, 1);
+        match &doc.blocks[1] {
+            ContentBlock::Paragraph(p) => {
+                assert_eq!(p.plain_text(), "INT. PUB & BARBERSHOP - NIGHT");
+                assert!(p.runs.iter().all(|r| r.style.bold && r.color.as_deref() == Some("#112233")));
+            }
+            _ => panic!("expected paragraph"),
+        }
+
+        // 3. delete_text_range across identical style/revision but distinct color/font/size does NOT coalesce runs
+        let mut p_del_a = Paragraph::new(ElementType::Action, "");
+        p_del_a.runs = vec![TextRun {
+            text: "HelloX".to_string(),
+            style: TextStyle::default(),
+            revision_id: None,
+            color: Some("#AA0000".to_string()),
+            font: Some("Courier".to_string()),
+            size: Some(12.0),
+        }];
+        let mut p_del_b = Paragraph::new(ElementType::Action, "");
+        p_del_b.runs = vec![TextRun {
+            text: "YWorld".to_string(),
+            style: TextStyle::default(),
+            revision_id: None,
+            color: Some("#0000BB".to_string()),
+            font: Some("Arial".to_string()),
+            size: Some(14.0),
+        }];
+        let idx_a = doc.blocks.len();
+        doc.blocks.push(ContentBlock::Paragraph(p_del_a));
+        doc.blocks.push(ContentBlock::Paragraph(p_del_b));
+        crate::ops::delete_text_range(&mut doc, idx_a, 5, idx_a + 1, 1);
+        match &doc.blocks[idx_a] {
+            ContentBlock::Paragraph(p) => {
+                assert_eq!(p.plain_text(), "HelloWorld");
+                assert_eq!(p.runs.len(), 2);
+                assert_eq!(p.runs[0].color.as_deref(), Some("#AA0000"));
+                assert_eq!(p.runs[1].color.as_deref(), Some("#0000BB"));
+                assert_eq!(p.runs[1].font.as_deref(), Some("Arial"));
+                assert_eq!(p.runs[1].size, Some(14.0));
+            }
+            _ => panic!("expected merged paragraph"),
+        }
+    }
+
+    #[test]
+    fn fountain_export_round_trips_styles_scene_numbers_center_and_notes() {
+        let mut doc = Document::new_us_letter_screenplay();
+        doc.blocks.clear();
+
+        let mut heading = Paragraph::new(ElementType::SceneHeading, "INT. STUDIO - DAY");
+        heading.scene_properties = Some(SceneProperties {
+            number: Some("12A".to_string()),
+            ..Default::default()
+        });
+        doc.blocks.push(ContentBlock::Paragraph(heading));
+
+        let mut action = Paragraph::new(ElementType::Action, "");
+        action.alignment_override = Some(Alignment::Center);
+        action.runs = vec![
+            TextRun::plain("She reads "),
+            TextRun {
+                text: "loudly".to_string(),
+                style: TextStyle {
+                    bold: true,
+                    italic: true,
+                    underline: true,
+                    ..Default::default()
+                },
+                font: None,
+                size: None,
+                color: None,
+                revision_id: None,
+            },
+        ];
+        action.notes.push(ScriptNote {
+            id: "n1".to_string(),
+            author: "Alex".to_string(),
+            color: "#F59E0B".to_string(),
+            text: "Check prop".to_string(),
+        });
+        doc.blocks.push(ContentBlock::Paragraph(action));
+
+        let exported = export_fountain(&doc);
+        assert!(exported.contains("INT. STUDIO - DAY #12A#"));
+        assert!(exported.contains("> She reads _***loudly***_ < [[Check prop]]"));
+
+        let reimported = import_fountain(&exported);
+        match &reimported.blocks[0] {
+            ContentBlock::Paragraph(p) => {
+                assert_eq!(
+                    p.scene_properties.as_ref().and_then(|s| s.number.as_deref()),
+                    Some("12A")
+                );
+            }
+            _ => panic!("expected scene heading"),
+        }
+        match &reimported.blocks[1] {
+            ContentBlock::Paragraph(p) => {
+                assert_eq!(p.alignment_override, Some(Alignment::Center));
+                assert_eq!(p.notes.len(), 1);
+                assert_eq!(p.notes[0].text, "Check prop");
+                assert!(p
+                    .runs
+                    .iter()
+                    .any(|r| r.text == "loudly" && r.style.bold && r.style.italic && r.style.underline));
+            }
+            _ => panic!("expected centered action"),
+        }
+    }
+
+    #[test]
+    fn fdx_defers_screenplay_meta_before_content_and_keeps_empty_sections() {
+        let xml = r##"<?xml version="1.0" encoding="UTF-8"?>
+<FinalDraft DocumentType="Script" Version="5">
+  <UnknownEmptyAttr Flag="Yes"/>
+  <ScreenplayMeta>
+    <Bookmark ID="bm1" Label="Beat 1" BlockIndex="0" Color="#FF0000"/>
+    <SceneColor BlockIndex="0" Color="#112233"/>
+    <Alt BlockIndex="0" Text="ALT HEADING" Active="0"/>
+  </ScreenplayMeta>
+  <Content>
+    <Paragraph Type="Scene Heading">
+      <Text>INT. ROOM - NIGHT</Text>
+    </Paragraph>
+  </Content>
+</FinalDraft>"##;
+        let doc = parse_fdx(xml).expect("parse fdx with ScreenplayMeta before Content");
+        assert_eq!(doc.bookmarks.len(), 1);
+        assert_eq!(doc.bookmarks[0].paragraph_id, doc.block_id_at(0));
+        match &doc.blocks[0] {
+            ContentBlock::Paragraph(p) => {
+                assert_eq!(
+                    p.scene_properties.as_ref().and_then(|s| s.color.as_deref()),
+                    Some("#112233")
+                );
+                assert_eq!(p.alternates, vec!["ALT HEADING".to_string()]);
+            }
+            _ => panic!("expected paragraph"),
+        }
+        assert!(doc
+            .preserved_xml_sections
+            .iter()
+            .any(|s| s.contains("UnknownEmptyAttr")));
+    }
+
     fn decompress_all_pdf_streams_for_test(pdf_bytes: &[u8]) -> String {
         use flate2::read::ZlibDecoder;
         use std::io::Read;

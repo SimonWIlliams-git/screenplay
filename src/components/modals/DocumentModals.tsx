@@ -528,7 +528,7 @@ export const HeaderFooterModal: React.FC<{
             ))}
           </div>
 
-          <div className="field-grid">
+          <div className="form-grid">
             <div className="field">
               <label>{language === "it" ? "Header Sinistra" : "Header Left"}</label>
               <input
@@ -1127,7 +1127,7 @@ export const ElementSettingsModal: React.FC<{
 
             {active && (
               <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-                <div className="field-grid">
+                <div className="form-grid">
                   <div className="field">
                     <label>{language === "it" ? "Rientro Sinistro (in)" : "Left Indent (in)"}</label>
                     <input

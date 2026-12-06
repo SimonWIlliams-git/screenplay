@@ -354,7 +354,7 @@ fn parse_osf_xml(xml: &str) -> Result<Document, String> {
                         in_note = true;
                         cur_note_text.clear();
                         cur_note_color = attr_val(&e, b"color")
-                            .filter(|c| c.starts_with('#') && c.len() == 7)
+                            .filter(|c| is_valid_hex_color(c))
                             .unwrap_or_else(|| "#F59E0B".to_string());
                         cur_note_author = attr_val(&e, b"author")
                             .filter(|a| !a.trim().is_empty())
@@ -613,7 +613,7 @@ fn init_para_from_attrs(e: &BytesStart<'_>) -> OsfParaBuilder {
     }
     if let Some(col) = attr_val(e, b"color").or_else(|| attr_val(e, b"scenecolor")) {
         let t = col.trim();
-        if t.starts_with('#') && t.len() == 7 {
+        if is_valid_hex_color(t) {
             b.scene_color = Some(t.to_string());
         }
     }
@@ -638,6 +638,11 @@ fn init_para_from_attrs(e: &BytesStart<'_>) -> OsfParaBuilder {
         b.dual_col = parse_dual_attr(&dual);
     }
     b
+}
+
+fn is_valid_hex_color(s: &str) -> bool {
+    let t = s.trim();
+    t.len() == 7 && t.starts_with('#') && t[1..].bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn apply_style_tag(e: &BytesStart<'_>, b: &mut OsfParaBuilder) {

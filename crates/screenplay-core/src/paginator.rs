@@ -330,6 +330,14 @@ impl PageBuilder {
             && !self.current_lines.is_empty()
         {
             let slot = self.cursor_slot().min(self.max_lines.saturating_sub(1));
+            let action_setting = doc.setting_for_ref(&ElementType::Action);
+            let page_w_in = doc.page_layout.page_width_in;
+            let body_left_in = action_setting.left_indent_in.clamp(0.25, page_w_in - 1.0);
+            let body_right_in =
+                action_setting.right_indent_in.clamp(body_left_in + 1.0, page_w_in - 0.25);
+            let cont_w_in = 2.00_f64.min((body_right_in - body_left_in).max(1.0));
+            let cont_x = (body_right_in - cont_w_in) * PT_PER_INCH;
+            let cont_w = cont_w_in * PT_PER_INCH;
             self.push_line_at(
                 PositionedLine {
                     paragraph_id: String::new(),
@@ -343,9 +351,9 @@ impl PageBuilder {
                         revision_id: None,
                     }],
                     line_slot: slot,
-                    x_pt: 5.50 * PT_PER_INCH,
+                    x_pt: cont_x,
                     y_pt: 0.0,
-                    width_pt: 2.00 * PT_PER_INCH,
+                    width_pt: cont_w,
                     alignment: Alignment::Right,
                     scene_number: None,
                     revision_mark: None,
@@ -466,6 +474,13 @@ impl PageBuilder {
             } else {
                 doc.mores_and_continueds.scene_top_text.clone()
             };
+            let action_setting = doc.setting_for_ref(&ElementType::Action);
+            let page_w_in = doc.page_layout.page_width_in;
+            let body_left_in = action_setting.left_indent_in.clamp(0.25, page_w_in - 1.0);
+            let body_right_in =
+                action_setting.right_indent_in.clamp(body_left_in + 1.0, page_w_in - 0.25);
+            let body_left_x = body_left_in * PT_PER_INCH;
+            let top_w = (body_right_in - body_left_in) * PT_PER_INCH;
             self.push_line(PositionedLine {
                 paragraph_id: String::new(),
                 block_index: 0,
@@ -478,9 +493,9 @@ impl PageBuilder {
                     revision_id: None,
                 }],
                 line_slot: 0,
-                x_pt: 1.50 * PT_PER_INCH,
+                x_pt: body_left_x,
                 y_pt: 0.0,
-                width_pt: 6.00 * PT_PER_INCH,
+                width_pt: top_w,
                 alignment: Alignment::Left,
                 scene_number: None,
                 revision_mark: None,

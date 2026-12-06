@@ -7,6 +7,10 @@ use std::io::Read;
 
 /// Maximum uncompressed PDF stream size allowed during calibration/fallback PDF reading (defends against zlib bombs).
 const MAX_PDF_STREAM_BYTES: u64 = 32 * 1024 * 1024;
+/// Maximum cumulative uncompressed bytes decoded across all streams in a single PDF.
+const MAX_PDF_TOTAL_DECOMPRESSED_BYTES: u64 = 64 * 1024 * 1024;
+/// Maximum number of PDF streams inspected per file during calibration/fallback reading.
+const MAX_PDF_STREAMS: usize = 4096;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PageParityDiff {
@@ -194,65 +198,7 @@ pub fn extract_pdf_page_lines(pdf_bytes: &[u8]) -> Vec<Vec<String>> {
 
 /// Extract positioned visual body lines `(x_in, y_in, text)` per page from a PDF file.
 pub fn extract_pdf_positioned_pages(pdf_bytes: &[u8]) -> Vec<Vec<PdfPositionedLine>> {
-    // Pass 1: Collect all decoded streams and build ToUnicode CMap if present
-    let mut cmap: HashMap<u16, char> = HashMap::new();
-    let mut decoded_streams: Vec<String> = Vec::new();
-    let mut cursor = 0;
-
-    while let Some(stream_pos) = find_subsequence(&pdf_bytes[cursor..], b"stream") {
-        let abs_word = cursor + stream_pos;
-        // Skip "endstream" (which ends with "stream")!
-        if abs_word >= 3 && &pdf_bytes[abs_word - 3..abs_word] == b"end" {
-            cursor = abs_word + 6;
-            continue;
-        }
-        let abs_stream = abs_word + 6;
-        let data_start = if pdf_bytes.get(abs_stream) == Some(&b'\r')
-            && pdf_bytes.get(abs_stream + 1) == Some(&b'\n')
-        {
-            abs_stream + 2
-        } else if pdf_bytes.get(abs_stream) == Some(&b'\n') {
-            abs_stream + 1
-        } else {
-            cursor = abs_stream;
-            continue;
-        };
-
-        // Check preceding dictionary for `/Length N` so binary streams containing "endstream" never truncate
-        let dict_start = abs_word.saturating_sub(400);
-        let dict_slice = String::from_utf8_lossy(&pdf_bytes[dict_start..abs_word]);
-        let explicit_len = parse_pdf_length(&dict_slice);
-
-        let (raw_stream, next_cursor) = if let Some(after_data) = explicit_len
-            .and_then(|len| data_start.checked_add(len))
-            .filter(|&end| end <= pdf_bytes.len())
-        {
-            let probe = after_data.saturating_add(32).min(pdf_bytes.len());
-            let end_advance = find_subsequence(&pdf_bytes[after_data..probe], b"endstream")
-                .map(|p| after_data.saturating_add(p).saturating_add(9))
-                .unwrap_or(after_data);
-            (&pdf_bytes[data_start..after_data], end_advance)
-        } else if explicit_len.is_some() {
-            break;
-        } else if let Some(end_rel) = find_subsequence(&pdf_bytes[data_start..], b"endstream") {
-            (
-                &pdf_bytes[data_start..data_start + end_rel],
-                data_start.saturating_add(end_rel).saturating_add(9),
-            )
-        } else {
-            break;
-        };
-        cursor = next_cursor;
-
-        let decoded_bytes = try_zlib_decompress(raw_stream).unwrap_or_else(|| raw_stream.to_vec());
-        let content = String::from_utf8_lossy(&decoded_bytes).into_owned();
-
-        if content.contains("begincmap") {
-            parse_tounicode_cmap(&content, &mut cmap);
-        } else if content.contains("BT") && (content.contains("Tj") || content.contains("TJ")) {
-            decoded_streams.push(content);
-        }
-    }
+    let (cmap, decoded_streams) = collect_pdf_text_streams(pdf_bytes);
 
     // Pass 2: Extract visual lines sorted by (y, x) from each page content stream
     let mut pages_text: Vec<Vec<PdfPositionedLine>> = Vec::new();
@@ -364,16 +310,17 @@ fn parse_bt_font_tag(block: &str) -> Option<&str> {
     }
 }
 
-/// Extract styled positioned fragments per page for rich PDF screenplay import
-/// (preserves Bold/Italic runs AND separates left/right Dual Dialogue columns!).
-pub fn extract_pdf_styled_pages(pdf_bytes: &[u8]) -> Vec<Vec<PdfStyledFragment>> {
-    let font_map = extract_pdf_font_style_map(pdf_bytes);
+/// Collect decoded PDF text streams and ToUnicode CMaps within stream-count and cumulative byte caps.
+fn collect_pdf_text_streams(pdf_bytes: &[u8]) -> (HashMap<u16, char>, Vec<String>) {
     let mut cmap: HashMap<u16, char> = HashMap::new();
     let mut decoded_streams: Vec<String> = Vec::new();
     let mut cursor = 0;
+    let mut stream_count = 0usize;
+    let mut total_decompressed_bytes: u64 = 0;
 
     while let Some(stream_pos) = find_subsequence(&pdf_bytes[cursor..], b"stream") {
         let abs_word = cursor + stream_pos;
+        // Skip "endstream" (which ends with "stream")!
         if abs_word >= 3 && &pdf_bytes[abs_word - 3..abs_word] == b"end" {
             cursor = abs_word + 6;
             continue;
@@ -390,6 +337,12 @@ pub fn extract_pdf_styled_pages(pdf_bytes: &[u8]) -> Vec<Vec<PdfStyledFragment>>
             continue;
         };
 
+        if stream_count >= MAX_PDF_STREAMS {
+            break;
+        }
+        stream_count += 1;
+
+        // Check preceding dictionary for `/Length N` so binary streams containing "endstream" never truncate
         let dict_start = abs_word.saturating_sub(400);
         let dict_slice = String::from_utf8_lossy(&pdf_bytes[dict_start..abs_word]);
         let explicit_len = parse_pdf_length(&dict_slice);
@@ -415,14 +368,39 @@ pub fn extract_pdf_styled_pages(pdf_bytes: &[u8]) -> Vec<Vec<PdfStyledFragment>>
         };
         cursor = next_cursor;
 
-        let decoded_bytes = try_zlib_decompress(raw_stream).unwrap_or_else(|| raw_stream.to_vec());
+        let remaining_budget = MAX_PDF_TOTAL_DECOMPRESSED_BYTES.saturating_sub(total_decompressed_bytes);
+        if remaining_budget == 0 {
+            break;
+        }
+        let (decoded, produced) = try_zlib_decompress(raw_stream, remaining_budget);
+        // Charge inflated output even for rejected streams so repeated zlib bombs cannot burn CPU unbounded.
+        total_decompressed_bytes = total_decompressed_bytes.saturating_add(produced);
+        let decoded_bytes = match decoded {
+            Some(bytes) => bytes,
+            None => {
+                if (raw_stream.len() as u64) > remaining_budget.min(MAX_PDF_STREAM_BYTES) {
+                    continue;
+                }
+                raw_stream.to_vec()
+            }
+        };
         let content = String::from_utf8_lossy(&decoded_bytes).into_owned();
+
         if content.contains("begincmap") {
             parse_tounicode_cmap(&content, &mut cmap);
         } else if content.contains("BT") && (content.contains("Tj") || content.contains("TJ")) {
             decoded_streams.push(content);
         }
     }
+
+    (cmap, decoded_streams)
+}
+
+/// Extract styled positioned fragments per page for rich PDF screenplay import
+/// (preserves Bold/Italic runs AND separates left/right Dual Dialogue columns!).
+pub fn extract_pdf_styled_pages(pdf_bytes: &[u8]) -> Vec<Vec<PdfStyledFragment>> {
+    let font_map = extract_pdf_font_style_map(pdf_bytes);
+    let (cmap, decoded_streams) = collect_pdf_text_streams(pdf_bytes);
 
     let mut pages_out: Vec<Vec<PdfStyledFragment>> = Vec::new();
     for stream in decoded_streams {
@@ -597,21 +575,26 @@ fn find_subsequence(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         .position(|window| window == needle)
 }
 
-fn try_zlib_decompress(data: &[u8]) -> Option<Vec<u8>> {
+/// Returns `(decoded, produced_bytes)`; `produced_bytes` counts inflated output even when the
+/// stream is rejected (not zlib / over budget) so callers can charge it against a cumulative cap.
+fn try_zlib_decompress(data: &[u8], max_bytes: u64) -> (Option<Vec<u8>>, u64) {
+    let limit = MAX_PDF_STREAM_BYTES.min(max_bytes);
+    if limit == 0 {
+        return (None, 0);
+    }
     let trimmed = data
         .iter()
         .position(|&b| b != b'\r' && b != b'\n')
         .map(|s| &data[s..])
         .unwrap_or(data);
-    let mut decoder = ZlibDecoder::new(trimmed).take(MAX_PDF_STREAM_BYTES + 1);
+    let mut decoder = ZlibDecoder::new(trimmed).take(limit + 1);
     let mut out = Vec::new();
-    if decoder.read_to_end(&mut out).is_ok()
-        && !out.is_empty()
-        && (out.len() as u64) <= MAX_PDF_STREAM_BYTES
-    {
-        Some(out)
+    let ok = decoder.read_to_end(&mut out).is_ok();
+    let produced = out.len() as u64;
+    if ok && !out.is_empty() && produced <= limit {
+        (Some(out), produced)
     } else {
-        None
+        (None, produced)
     }
 }
 
@@ -973,5 +956,32 @@ pub fn compare_layout_with_reference_pdf(
         parity_percentage,
         suggestion,
         diffs,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flate2::write::ZlibEncoder;
+    use flate2::Compression;
+    use std::io::Write;
+
+    fn zlib(data: &[u8]) -> Vec<u8> {
+        let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(data).unwrap();
+        enc.finish().unwrap()
+    }
+
+    #[test]
+    fn zlib_rejected_streams_still_report_inflated_bytes() {
+        let bomb = zlib(&vec![b'A'; 10_000]);
+        let (decoded, produced) = try_zlib_decompress(&bomb, 1024);
+        assert!(decoded.is_none(), "over-budget stream must be rejected");
+        assert_eq!(produced, 1025, "rejected stream must still charge inflated work");
+
+        let ok = zlib(b"BT (HELLO) Tj ET");
+        let (decoded, produced) = try_zlib_decompress(&ok, 1024);
+        assert_eq!(decoded.as_deref(), Some(&b"BT (HELLO) Tj ET"[..]));
+        assert_eq!(produced, 16);
     }
 }

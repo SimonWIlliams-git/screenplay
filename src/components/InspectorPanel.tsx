@@ -114,8 +114,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
   const activeBlock = doc.blocks[selectedBlockIndex];
   const activeParagraph = activeBlock?.kind === "Paragraph" ? activeBlock.data : null;
 
-  // All ScriptNotes across the entire screenplay — keyed on notesVersion so typing never scans 3,000 blocks!
-  // Reads live `doc.blocks` (NOT deferredDoc) so newly added/deleted notes appear immediately!
+  // Reads live `doc.blocks` (NOT deferredDoc) so newly added/deleted notes and block changes appear immediately!
   const allNotes = useMemo(() => {
     const out: { blockIndex: number; snippet: string; note: ScriptNote }[] = [];
     doc.blocks.forEach((blk, idx) => {
@@ -127,8 +126,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
       }
     });
     return out;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [notesVersion]);
+  }, [doc.blocks]);
 
   // Dialogue Tuner & Cast Highlight: computed ONLY when Tuner or Cast tab is active!
   const { characters, tunerItems, speechCounts } = useMemo(() => {

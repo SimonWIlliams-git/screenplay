@@ -293,24 +293,34 @@ export const App: React.FC = () => {
   } | null>(null);
 
   // 1-frame (20 ms) coalescing queue for rapid key-repeat bursts (e.g. holding Backspace at 30 chars/sec)
+  const docEditGenRef = useRef(0);
+  const docOpSeqRef = useRef(0);
+  const minValidSeqRef = useRef(0);
+  const tabCreateInFlightRef = useRef(false);
   const pendingDeltaRef = useRef<{
     timer: number | null;
     inFlight: Promise<void> | null;
-    payload: {
+    queue: {
       seq: number;
+      tabId: string;
       nextDoc: DocumentModel;
       blockIndex: number;
       runs: TextRun[];
       elementType: ElementType | null;
       revisionId: number | null;
       coalesce: boolean;
-    } | null;
-  }>({ timer: null, inFlight: null, payload: null });
+    }[];
+  }>({ timer: null, inFlight: null, queue: [] });
 
   const undoRedoInFlightRef = useRef(false);
 
   const docRef = useRef<DocumentModel | null>(doc);
   docRef.current = doc;
+  // Any committed doc change counts as an edit for save-vs-edit races (covers meta handlers that
+  // only call setDoc/setDirty), so a save never clears `dirty` over edits made while it was in flight.
+  useEffect(() => {
+    docEditGenRef.current += 1;
+  }, [doc]);
 
   const latestRef = useRef({
     doc,
@@ -346,12 +356,13 @@ export const App: React.FC = () => {
   });
 
   const cancelPendingDelta = useCallback(() => {
+    minValidSeqRef.current = paginationSeqRef.current + 1;
     const slot = pendingDeltaRef.current;
     if (slot.timer !== null) {
       window.clearTimeout(slot.timer);
       slot.timer = null;
     }
-    slot.payload = null;
+    slot.queue = [];
     const bslot = pendingBeatsMetaRef.current;
     if (bslot.timer !== null) {
       window.clearTimeout(bslot.timer);
@@ -360,9 +371,12 @@ export const App: React.FC = () => {
     bslot.beats = null;
   }, []);
 
+  useEffect(() => () => cancelPendingDelta(), [cancelPendingDelta]);
+
   const applyBundle = useCallback(
     (bundle: DocumentBundle) => {
       cancelPendingDelta();
+      docOpSeqRef.current += 1;
       paginationSeqRef.current += 1;
       setDoc(bundle.document);
       setLayout(bundle.layout);
@@ -380,7 +394,10 @@ export const App: React.FC = () => {
   const repaginate = useCallback(
     async (nextDoc: DocumentModel, recordUndo = true, _coalesceTyping = false) => {
       cancelPendingDelta();
+      docEditGenRef.current += 1;
+      const originTabId = latestRef.current.activeTabId;
       const seq = ++paginationSeqRef.current;
+      minValidSeqRef.current = seq;
       setDoc(nextDoc);
       setNotesVersion((v) => v + 1);
       setSceneColorsVersion((v) => v + 1);
@@ -395,7 +412,9 @@ export const App: React.FC = () => {
           doc: nextDoc,
           recordUndo,
         });
-        if (seq !== paginationSeqRef.current) return;
+        if (seq !== paginationSeqRef.current || originTabId !== latestRef.current.activeTabId) {
+          return;
+        }
         setDoc(bundle.document);
         setLayout(bundle.layout);
         setNotesVersion((v) => v + 1);
@@ -432,29 +451,41 @@ export const App: React.FC = () => {
       window.clearTimeout(slot.timer);
       slot.timer = null;
     }
-    if (slot.inFlight) {
+    // `while` (not `if`): concurrent callers awaiting the same run must not start parallel drains.
+    while (slot.inFlight) {
       await slot.inFlight.catch(() => {});
     }
-    while (slot.payload) {
-      const p = slot.payload;
-      slot.payload = null;
-      // Discard stale delta BEFORE mutating Rust TabCache!
-      if (p.seq !== paginationSeqRef.current) continue;
+    if (slot.queue.length > 0) {
       const run = (async () => {
-        try {
-          const delta = await invoke<LayoutDelta>("update_paragraph_delta", {
-            blockIndex: p.blockIndex,
-            runs: p.runs,
-            elementType: p.elementType,
-            revisionId: p.revisionId,
-            coalesce: p.coalesce,
-          });
-          if (p.seq !== paginationSeqRef.current) return;
-          setLayout((prevLayout) => applyLayoutDelta(prevLayout, delta));
-        } catch {
-          if (p.seq !== paginationSeqRef.current) return;
-          // Fallback cleanly to full repagination if Rust cache was uninitialized
-          await repaginate(p.nextDoc, false, false);
+        while (slot.queue.length > 0) {
+          const p = slot.queue.shift()!;
+          if (p.tabId !== latestRef.current.activeTabId || p.seq < minValidSeqRef.current) {
+            continue;
+          }
+          try {
+            const delta = await invoke<LayoutDelta>("update_paragraph_delta", {
+              blockIndex: p.blockIndex,
+              runs: p.runs,
+              elementType: p.elementType,
+              revisionId: p.revisionId,
+              coalesce: p.coalesce,
+            });
+            if (p.tabId !== latestRef.current.activeTabId || p.seq < minValidSeqRef.current) {
+              continue;
+            }
+            setLayout((prevLayout) => applyLayoutDelta(prevLayout, delta));
+          } catch {
+            if (p.tabId !== latestRef.current.activeTabId || p.seq < minValidSeqRef.current) {
+              continue;
+            }
+            // Fall back with the NEWEST queued doc for this tab so later keystrokes are not reverted.
+            let newest = p;
+            for (const q of slot.queue) {
+              if (q.tabId === p.tabId && q.seq >= newest.seq) newest = q;
+            }
+            await repaginate(newest.nextDoc, false, false);
+            break;
+          }
         }
       })();
       slot.inFlight = run;
@@ -478,6 +509,7 @@ export const App: React.FC = () => {
       insertBlocks: ContentBlock[],
       coalesce = false
     ) => {
+      const originTabId = latestRef.current.activeTabId;
       const prevDoc = docRef.current;
       if (prevDoc) {
         let removedWords = 0;
@@ -495,7 +527,10 @@ export const App: React.FC = () => {
         }
       }
       await flushPendingDelta();
+      if (originTabId !== latestRef.current.activeTabId) return;
+      docEditGenRef.current += 1;
       const seq = ++paginationSeqRef.current;
+      minValidSeqRef.current = seq;
       setDoc(nextDoc);
       setNotesVersion((v) => v + 1);
       setSceneColorsVersion((v) => v + 1);
@@ -509,7 +544,9 @@ export const App: React.FC = () => {
           insertBlocks,
           coalesce,
         });
-        if (seq !== paginationSeqRef.current) return;
+        if (seq !== paginationSeqRef.current || originTabId !== latestRef.current.activeTabId) {
+          return;
+        }
         setLayout((prevLayout) => applyLayoutDelta(prevLayout, res.layout_delta));
         if (res.smart_type !== null) {
           const st = res.smart_type;
@@ -518,7 +555,9 @@ export const App: React.FC = () => {
         setCanUndo(res.can_undo);
         setCanRedo(res.can_redo);
       } catch {
-        if (seq !== paginationSeqRef.current) return;
+        if (seq !== paginationSeqRef.current || originTabId !== latestRef.current.activeTabId) {
+          return;
+        }
         repaginate(nextDoc, false, false);
       }
     },
@@ -539,8 +578,9 @@ export const App: React.FC = () => {
       coalesceTyping = true,
       recordUndo = true
     ) => {
-      if (doc) {
-        const prevBlk = doc.blocks[blockIndex];
+      const curDoc = docRef.current;
+      if (curDoc) {
+        const prevBlk = curDoc.blocks[blockIndex];
         const nextBlk = nextDoc.blocks[blockIndex];
         if (prevBlk?.kind === "Paragraph" && nextBlk?.kind === "Paragraph") {
           const wordDelta =
@@ -555,17 +595,15 @@ export const App: React.FC = () => {
           }
         }
       }
-      // If a pending coalesced delta exists for a DIFFERENT paragraph, flush it before switching blocks
-      const prevPending = pendingDeltaRef.current.payload;
-      if (prevPending && prevPending.blockIndex !== blockIndex) {
-        await flushPendingDelta();
-      }
+      docEditGenRef.current += 1;
       const seq = ++paginationSeqRef.current;
+      const tabId = latestRef.current.activeTabId;
       setDoc(nextDoc);
       setDirty(true);
 
       const payload = {
         seq,
+        tabId,
         nextDoc,
         blockIndex,
         runs,
@@ -573,24 +611,31 @@ export const App: React.FC = () => {
         revisionId,
         coalesce: coalesceTyping,
       };
+      const slot = pendingDeltaRef.current;
+      const tail = slot.queue[slot.queue.length - 1];
+      if (tail && tail.blockIndex === blockIndex && tail.tabId === tabId) {
+        // Keep an unsent undo boundary (coalesce=false) when merging into the queued tail.
+        payload.coalesce = payload.coalesce && tail.coalesce;
+        slot.queue[slot.queue.length - 1] = payload;
+      } else {
+        slot.queue.push(payload);
+      }
       if (coalesceTyping) {
-        if (pendingDeltaRef.current.timer !== null) {
-          window.clearTimeout(pendingDeltaRef.current.timer);
+        if (slot.timer !== null) {
+          window.clearTimeout(slot.timer);
         }
-        pendingDeltaRef.current.payload = payload;
-        pendingDeltaRef.current.timer = window.setTimeout(() => {
-          flushPendingDelta();
+        slot.timer = window.setTimeout(() => {
+          void flushPendingDelta();
         }, 20);
       } else {
-        if (pendingDeltaRef.current.timer !== null) {
-          window.clearTimeout(pendingDeltaRef.current.timer);
-          pendingDeltaRef.current.timer = null;
+        if (slot.timer !== null) {
+          window.clearTimeout(slot.timer);
+          slot.timer = null;
         }
-        pendingDeltaRef.current.payload = payload;
         await flushPendingDelta();
       }
     },
-    [doc, flushPendingDelta]
+    [flushPendingDelta]
   );
 
   // Initialize default screenplay (or open CLI startup file!) once even under React.StrictMode
@@ -947,13 +992,13 @@ export const App: React.FC = () => {
   );
 
   const handleNewTab = useCallback(async () => {
-    await flushPendingDelta();
-    const curActiveId = latestRef.current.activeTabId;
-    const updated = snapshotCurrentIntoTabs(tabsRef.current);
-    const newTabId = crypto.randomUUID();
+    if (tabCreateInFlightRef.current) return;
+    tabCreateInFlightRef.current = true;
     try {
-      await invoke("register_active_tab_id_cmd", { tabId: newTabId }).catch(() => {});
-      const bundle = await invoke<DocumentBundle>("new_document");
+      await flushPendingDelta();
+      const updated = snapshotCurrentIntoTabs(tabsRef.current);
+      const newTabId = crypto.randomUUID();
+      const bundle = await invoke<DocumentBundle>("new_document", { tabId: newTabId });
       const words = countDocWords(bundle.document);
       const newTab: ScriptTab = {
         id: newTabId,
@@ -970,12 +1015,14 @@ export const App: React.FC = () => {
         latestRef.current.language === "it" ? "Nuova scheda copione creata." : "Created new script tab."
       );
     } catch (err) {
-      await invoke("register_active_tab_id_cmd", { tabId: curActiveId }).catch(() => {});
       setStatusMessage(`New tab failed: ${String(err)}`);
+    } finally {
+      tabCreateInFlightRef.current = false;
     }
   }, [flushPendingDelta, snapshotCurrentIntoTabs, activateTabEntry]);
 
   const handleOpenInNewTab = useCallback(async () => {
+    if (tabCreateInFlightRef.current) return;
     const picked = await open({
       multiple: false,
       filters: [
@@ -997,25 +1044,24 @@ export const App: React.FC = () => {
       ],
     });
     if (!picked || typeof picked !== "string") return;
-
-    await flushPendingDelta();
-    const curActiveId = latestRef.current.activeTabId;
-    const updated = snapshotCurrentIntoTabs(tabsRef.current);
-    // If already open in another tab, jump straight to it!
-    const existing = updated.find(
-      (t) => t.filePath && t.filePath.toLowerCase() === picked.toLowerCase()
-    );
-    if (existing) {
-      activateTabEntry(existing, updated);
-      return;
-    }
-
-    const newTabId = crypto.randomUUID();
+    if (tabCreateInFlightRef.current) return;
+    tabCreateInFlightRef.current = true;
     try {
-      await invoke("register_active_tab_id_cmd", { tabId: newTabId }).catch(() => {});
+      await flushPendingDelta();
+      const updated = snapshotCurrentIntoTabs(tabsRef.current);
+      // If already open in another tab, jump straight to it!
+      const existing = updated.find(
+        (t) => t.filePath && t.filePath.toLowerCase() === picked.toLowerCase()
+      );
+      if (existing) {
+        activateTabEntry(existing, updated);
+        return;
+      }
+
+      const newTabId = crypto.randomUUID();
       const lower = picked.toLowerCase();
       const cmd = resolveImportCommand(picked);
-      const bundle = await invoke<DocumentBundle>(cmd, { path: picked });
+      const bundle = await invoke<DocumentBundle>(cmd, { path: picked, tabId: newTabId });
       const words = countDocWords(bundle.document);
       const isFdx = lower.endsWith(".fdx");
       const newTab: ScriptTab = {
@@ -1032,8 +1078,9 @@ export const App: React.FC = () => {
       setStatusMessage(`Opened in new tab: ${picked} (${bundle.layout.total_pages} pages).`);
       invoke<string[]>("list_recent_files").then(setRecentFiles).catch(() => {});
     } catch (err) {
-      await invoke("register_active_tab_id_cmd", { tabId: curActiveId }).catch(() => {});
       setStatusMessage(`Open in new tab failed: ${String(err)}`);
+    } finally {
+      tabCreateInFlightRef.current = false;
     }
   }, [flushPendingDelta, snapshotCurrentIntoTabs, activateTabEntry]);
 
@@ -1095,8 +1142,16 @@ export const App: React.FC = () => {
 
   const handleNewFromTemplate = (templateId: string) => {
     guardUnsaved("creare un nuovo copione", "creating a new script", async () => {
+      const originTabId = latestRef.current.activeTabId;
+      const opSeq = ++docOpSeqRef.current;
       try {
-        const bundle = await invoke<DocumentBundle>("new_document_from_template", { templateId });
+        const bundle = await invoke<DocumentBundle>("new_document_from_template", {
+          templateId,
+          tabId: originTabId || null,
+        });
+        if (opSeq !== docOpSeqRef.current || originTabId !== latestRef.current.activeTabId) {
+          return;
+        }
         applyBundle(bundle);
         initialWordsRef.current = countDocWords(bundle.document);
         setCanUndo(false);
@@ -1113,12 +1168,16 @@ export const App: React.FC = () => {
 
   const handleApplyFormatTemplate = async (templateId: string) => {
     if (!doc) return;
+    const originTabId = latestRef.current.activeTabId;
+    const opSeq = ++docOpSeqRef.current;
     await flushPendingDelta();
+    if (opSeq !== docOpSeqRef.current || originTabId !== latestRef.current.activeTabId) return;
     try {
       const bundle = await invoke<DocumentBundle>("apply_format_template_cmd", {
         doc: null,
         templateId,
       });
+      if (opSeq !== docOpSeqRef.current || originTabId !== latestRef.current.activeTabId) return;
       applyBundle(bundle);
       setCanUndo(true);
       setCanRedo(false);
@@ -1134,10 +1193,16 @@ export const App: React.FC = () => {
   };
 
   const openFromPath = async (picked: string) => {
+    const originTabId = latestRef.current.activeTabId;
+    const opSeq = ++docOpSeqRef.current;
     try {
       const lower = picked.toLowerCase();
       const cmd = resolveImportCommand(picked);
-      const bundle = await invoke<DocumentBundle>(cmd, { path: picked });
+      const bundle = await invoke<DocumentBundle>(cmd, {
+        path: picked,
+        tabId: originTabId || null,
+      });
+      if (opSeq !== docOpSeqRef.current || originTabId !== latestRef.current.activeTabId) return;
       applyBundle(bundle);
       initialWordsRef.current = countDocWords(bundle.document);
       setCanUndo(false);
@@ -1179,7 +1244,6 @@ export const App: React.FC = () => {
       const replaceCurrent = !dirty && !filePath;
       let workingTabs = snapshotCurrentIntoTabs(tabsRef.current);
       let lastActivatedTab: ScriptTab | null = null;
-      let currentRustTabId = activeTabId;
       const MAX_OPEN_TABS = 16;
 
       for (let i = 0; i < valid.length; i++) {
@@ -1206,7 +1270,7 @@ export const App: React.FC = () => {
 
         if (i === 0 && replaceCurrent && activeTabId) {
           try {
-            const bundle = await invoke<DocumentBundle>(cmd, { path: picked });
+            const bundle = await invoke<DocumentBundle>(cmd, { path: picked, tabId: activeTabId });
             const words = countDocWords(bundle.document);
             const replacedTab: ScriptTab = {
               id: activeTabId,
@@ -1223,7 +1287,6 @@ export const App: React.FC = () => {
               workingTabs = [...workingTabs, replacedTab];
             }
             lastActivatedTab = replacedTab;
-            currentRustTabId = activeTabId;
             setStatusMessage(
               `${isFdx ? "Opened" : "Imported"} ${picked} (${bundle.layout.total_pages} pages).`
             );
@@ -1233,8 +1296,7 @@ export const App: React.FC = () => {
         } else {
           const newTabId = crypto.randomUUID();
           try {
-            await invoke("register_active_tab_id_cmd", { tabId: newTabId }).catch(() => {});
-            const bundle = await invoke<DocumentBundle>(cmd, { path: picked });
+            const bundle = await invoke<DocumentBundle>(cmd, { path: picked, tabId: newTabId });
             const words = countDocWords(bundle.document);
             const newTab: ScriptTab = {
               id: newTabId,
@@ -1248,10 +1310,8 @@ export const App: React.FC = () => {
             };
             workingTabs = [...workingTabs, newTab];
             lastActivatedTab = newTab;
-            currentRustTabId = newTabId;
             setStatusMessage(`Opened in new tab: ${picked} (${bundle.layout.total_pages} pages).`);
           } catch (err) {
-            await invoke("register_active_tab_id_cmd", { tabId: currentRustTabId }).catch(() => {});
             setStatusMessage(`Open in new tab failed: ${String(err)}`);
           }
         }
@@ -1377,6 +1437,7 @@ export const App: React.FC = () => {
     async (forceSaveAs = false): Promise<boolean> => {
       const curDoc = latestRef.current.doc;
       if (!curDoc) return false;
+      const savedTabId = latestRef.current.activeTabId;
       try {
         let target = forceSaveAs ? null : latestRef.current.filePath;
         if (!target) {
@@ -1388,13 +1449,26 @@ export const App: React.FC = () => {
           target = picked;
         }
         await flushPendingDelta();
+        const saveEditGen = docEditGenRef.current;
         await invoke("save_fdx", {
           path: target,
           doc: null,
-          tabId: latestRef.current.activeTabId || null,
+          tabId: savedTabId || null,
         });
-        setFilePath(target);
-        setDirty(false);
+        const noEditsDuringSave = docEditGenRef.current === saveEditGen;
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.id === savedTabId
+              ? { ...t, filePath: target, dirty: noEditsDuringSave ? false : t.dirty }
+              : t
+          )
+        );
+        if (latestRef.current.activeTabId === savedTabId) {
+          setFilePath(target);
+          if (noEditsDuringSave) {
+            setDirty(false);
+          }
+        }
         setStatusMessage(`Saved lossless .fdx to ${target}`);
         invoke<string[]>("list_recent_files").then(setRecentFiles).catch(() => {});
         return true;
@@ -2145,6 +2219,8 @@ export const App: React.FC = () => {
 
   const handleCompareDraft = async () => {
     if (!doc) return;
+    const originTabId = latestRef.current.activeTabId;
+    const opSeq = ++docOpSeqRef.current;
     const picked = await open({
       multiple: false,
       filters: [
@@ -2152,12 +2228,14 @@ export const App: React.FC = () => {
       ],
     });
     if (!picked || typeof picked !== "string") return;
+    if (opSeq !== docOpSeqRef.current || originTabId !== latestRef.current.activeTabId) return;
     try {
       await flushPendingDelta();
       const report = await invoke<ScriptDiffReport>("compute_script_diff_cmd", {
         doc: null,
         baselinePath: picked,
       });
+      if (opSeq !== docOpSeqRef.current || originTabId !== latestRef.current.activeTabId) return;
       setDiffState({ report, baselinePath: picked });
       setStatusMessage(
         language === "it"
@@ -2194,13 +2272,17 @@ export const App: React.FC = () => {
 
   const handleApplyDiffAsRevisions = async () => {
     if (!doc || !diffState) return;
+    const originTabId = latestRef.current.activeTabId;
+    const opSeq = ++docOpSeqRef.current;
     try {
       await flushPendingDelta();
+      if (opSeq !== docOpSeqRef.current || originTabId !== latestRef.current.activeTabId) return;
       if (diffState.baselinePath.toLowerCase().endsWith(".fdx")) {
         const res = await invoke<CompareResult>("compare_with_fdx", {
           doc: null,
           baselinePath: diffState.baselinePath,
         });
+        if (opSeq !== docOpSeqRef.current || originTabId !== latestRef.current.activeTabId) return;
         applyBundle(res.bundle);
         setCanUndo(true);
         setCanRedo(false);
@@ -2274,6 +2356,7 @@ export const App: React.FC = () => {
   };
 
   const handleUpdateBeats = useCallback((beats: BeatCard[]) => {
+    docEditGenRef.current += 1;
     pushMetaUndo();
     setDoc((prev) => (prev ? { ...prev, beats } : prev));
     setDirty(true);
@@ -2449,9 +2532,12 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleAddAlternate = (blockIndex: number) => {
-    if (!doc) return;
-    const blocks = [...doc.blocks];
+  const handleAddAlternate = async (blockIndex: number) => {
+    await flushPendingDelta();
+    const curDoc = docRef.current;
+    if (!curDoc) return;
+    const originTabId = latestRef.current.activeTabId;
+    const blocks = [...curDoc.blocks];
     const blk = blocks[blockIndex];
     if (!blk || blk.kind !== "Paragraph") return;
     const curText = paragraphPlainText(blk.data);
@@ -2467,18 +2553,26 @@ export const App: React.FC = () => {
       kind: "Paragraph",
       data: { ...blk.data, alternates: alts, active_alternate: nextIdx },
     };
-    setDoc({ ...doc, blocks });
+    docEditGenRef.current += 1;
+    setDoc({ ...curDoc, blocks });
     setDirty(true);
-    invoke("set_paragraph_alternates_cmd", {
-      blockIndex,
-      alternates: alts,
-      activeAlternate: nextIdx,
-    }).catch(() => {});
-    setStatusMessage(
-      language === "it"
-        ? `Creata battuta alternativa #${nextIdx + 1} (modifica liberamente e commuta con ◀ ▶).`
-        : `Created alternate take #${nextIdx + 1} (edit freely and switch with ◀ ▶).`
-    );
+    setCanUndo(true);
+    setCanRedo(false);
+    try {
+      await invoke("set_paragraph_alternates_cmd", {
+        blockIndex,
+        alternates: alts,
+        activeAlternate: nextIdx,
+      });
+      if (originTabId !== latestRef.current.activeTabId) return;
+      setStatusMessage(
+        language === "it"
+          ? `Creata battuta alternativa #${nextIdx + 1} (modifica liberamente e commuta con ◀ ▶).`
+          : `Created alternate take #${nextIdx + 1} (edit freely and switch with ◀ ▶).`
+      );
+    } catch (err) {
+      setStatusMessage(`Alternate take failed: ${String(err)}`);
+    }
   };
 
   const handleSwitchAlternate = (blockIndex: number, altIdx: number) => {
@@ -2726,11 +2820,22 @@ export const App: React.FC = () => {
     blockIndex: number,
     start: number,
     length: number,
-    replacement: string
+    replacement: string,
+    dualSide?: "left" | "right",
+    dualParaIndex?: number
   ) => {
     if (!doc) return;
     const blk = doc.blocks[blockIndex];
-    if (!blk || blk.kind !== "Paragraph") return;
+    if (!blk) return;
+    if (blk.kind === "DualDialogue" && dualSide && dualParaIndex !== undefined) {
+      const target = blk.data[dualSide][dualParaIndex];
+      if (!target) return;
+      const cur = paragraphPlainText(target);
+      const next = cur.slice(0, start) + replacement + cur.slice(start + length);
+      handleUpdateDualDialogue(blockIndex, dualSide, dualParaIndex, next);
+      return;
+    }
+    if (blk.kind !== "Paragraph") return;
     const cur = paragraphPlainText(blk.data);
     const next = cur.slice(0, start) + replacement + cur.slice(start + length);
     handleUpdateParagraphText(blockIndex, next);
@@ -2738,9 +2843,13 @@ export const App: React.FC = () => {
 
   const handleClearRevisions = async () => {
     if (!doc) return;
+    const originTabId = latestRef.current.activeTabId;
+    const opSeq = ++docOpSeqRef.current;
     try {
       await flushPendingDelta();
+      if (opSeq !== docOpSeqRef.current || originTabId !== latestRef.current.activeTabId) return;
       const bundle = await invoke<DocumentBundle>("clear_revisions_cmd", { doc: null });
+      if (opSeq !== docOpSeqRef.current || originTabId !== latestRef.current.activeTabId) return;
       setCanUndo(true);
       setCanRedo(false);
       applyBundle(bundle);
@@ -3417,6 +3526,7 @@ export const App: React.FC = () => {
         {!focusMode && showNavigator && (
           <Navigator
             docRef={docRef}
+            blockCount={doc.blocks.length}
             scenes={layout.scenes}
             sceneColors={sceneColorsMap}
             outlineGroups={doc.outline_groups}
@@ -3452,6 +3562,8 @@ export const App: React.FC = () => {
               onUpdateBeatConnections={handleUpdateBeatConnections}
               onUpdateBeatTemplate={handleUpdateBeatTemplate}
               onOpenSceneInScript={handleSelectScene}
+              onFlushPendingDelta={flushPendingDelta}
+              onStatusMessage={setStatusMessage}
             />
           </Suspense>
         ) : (
@@ -3524,6 +3636,8 @@ export const App: React.FC = () => {
               onOpenSceneInScript={handleSelectScene}
               onReorderScene={handleReorderScene}
               onJumpToBlock={jumpToBlock}
+              onFlushPendingDelta={flushPendingDelta}
+              onStatusMessage={setStatusMessage}
             />
           </Suspense>
         )}

@@ -61,12 +61,27 @@ interface CharCell {
   revision_id: number | null;
 }
 
+function snapUtf16Boundary(
+  text: string,
+  idx: number,
+  direction: "left" | "right" = "left"
+): number {
+  const clamped = Math.max(0, Math.min(idx, text.length));
+  if (clamped === 0 || clamped === text.length) return clamped;
+  const prev = text.charCodeAt(clamped - 1);
+  const cur = text.charCodeAt(clamped);
+  if (prev >= 0xd800 && prev <= 0xdbff && cur >= 0xdc00 && cur <= 0xdfff) {
+    return direction === "right" ? clamped + 1 : clamped - 1;
+  }
+  return clamped;
+}
+
 function runsToCells(runs: TextRun[]): CharCell[] {
   const cells: CharCell[] = [];
   for (const r of runs) {
-    for (const ch of r.text) {
+    for (let i = 0; i < r.text.length; i++) {
       cells.push({
-        ch,
+        ch: r.text[i],
         style: { ...r.style },
         font: r.font ?? null,
         size: r.size ?? null,
@@ -110,38 +125,53 @@ export function applyTextEditPreservingStyles(
   const oldStr = oldCells.map((c) => c.ch).join("");
   if (oldStr === newText) return oldRuns;
 
-  const newChars = Array.from(newText);
   let prefix = 0;
   while (
     prefix < oldCells.length &&
-    prefix < newChars.length &&
-    oldCells[prefix].ch === newChars[prefix]
+    prefix < newText.length &&
+    oldCells[prefix].ch === newText[prefix]
   ) {
     prefix++;
   }
+  prefix = Math.min(
+    snapUtf16Boundary(oldStr, prefix, "left"),
+    snapUtf16Boundary(newText, prefix, "left")
+  );
 
-  let oldSuffix = oldCells.length;
-  let newSuffix = newChars.length;
+  let commonSuffix = 0;
   while (
-    oldSuffix > prefix &&
-    newSuffix > prefix &&
-    oldCells[oldSuffix - 1].ch === newChars[newSuffix - 1]
+    oldCells.length - commonSuffix > prefix &&
+    newText.length - commonSuffix > prefix &&
+    oldCells[oldCells.length - 1 - commonSuffix].ch ===
+      newText[newText.length - 1 - commonSuffix]
   ) {
-    oldSuffix--;
-    newSuffix--;
+    commonSuffix++;
   }
+  let oldSuffix = oldCells.length - commonSuffix;
+  let newSuffix = newText.length - commonSuffix;
+  const oldSnap = snapUtf16Boundary(oldStr, oldSuffix, "right");
+  const newSnap = snapUtf16Boundary(newText, newSuffix, "right");
+  const extraSuffix = Math.min(
+    Math.max(oldSnap - oldSuffix, newSnap - newSuffix),
+    Math.min(oldCells.length - oldSuffix, newText.length - newSuffix)
+  );
+  oldSuffix += extraSuffix;
+  newSuffix += extraSuffix;
 
   const inheritCell = prefix > 0 ? oldCells[prefix - 1] : oldCells[0];
   const inheritStyle = inheritCell ? { ...inheritCell.style } : defaultTextStyle();
 
-  const inserted: CharCell[] = newChars.slice(prefix, newSuffix).map((ch) => ({
-    ch,
-    style: { ...inheritStyle },
-    font: inheritCell?.font ?? null,
-    size: inheritCell?.size ?? null,
-    color: inheritCell?.color ?? null,
-    revision_id: activeRevId,
-  }));
+  const inserted: CharCell[] = [];
+  for (let i = prefix; i < newSuffix; i++) {
+    inserted.push({
+      ch: newText[i],
+      style: { ...inheritStyle },
+      font: inheritCell?.font ?? null,
+      size: inheritCell?.size ?? null,
+      color: inheritCell?.color ?? null,
+      revision_id: activeRevId,
+    });
+  }
 
   const merged = [
     ...oldCells.slice(0, prefix),
@@ -170,9 +200,10 @@ export function toggleRunStyle(
 ): TextRun[] {
   const cells = runsToCells(runs);
   if (cells.length === 0) return runs;
+  const fullText = cells.map((c) => c.ch).join("");
 
-  const s = start === end ? 0 : Math.max(0, Math.min(start, cells.length));
-  const e = start === end ? cells.length : Math.max(s, Math.min(end, cells.length));
+  const s = start === end ? 0 : snapUtf16Boundary(fullText, start, "left");
+  const e = start === end ? cells.length : snapUtf16Boundary(fullText, end, "right");
   if (s >= e) return runs;
 
   const allOn = cells.slice(s, e).every((c) => c.style[prop]);
@@ -187,10 +218,11 @@ export function toggleRunStyle(
   return cellsToRuns(cells);
 }
 
-/** Split runs at character index `pos` into `(before, after)`. */
+/** Split runs at UTF-16 code unit index `pos` (snapping away from surrogate halves) into `(before, after)`. */
 export function splitRunsAt(runs: TextRun[], pos: number): [TextRun[], TextRun[]] {
   const cells = runsToCells(runs);
-  const clamped = Math.max(0, Math.min(pos, cells.length));
+  const fullText = cells.map((c) => c.ch).join("");
+  const clamped = snapUtf16Boundary(fullText, pos, "left");
   return [cellsToRuns(cells.slice(0, clamped)), cellsToRuns(cells.slice(clamped))];
 }
 

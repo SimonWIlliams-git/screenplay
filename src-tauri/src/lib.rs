@@ -278,6 +278,7 @@ impl TabCache {
 pub struct TabStore {
     pub active_tab_id: String,
     pub tabs: HashMap<String, TabCache>,
+    pub closed_tabs: std::collections::HashSet<String>,
 }
 
 impl Default for TabStore {
@@ -285,6 +286,7 @@ impl Default for TabStore {
         Self {
             active_tab_id: "default".to_string(),
             tabs: HashMap::new(),
+            closed_tabs: std::collections::HashSet::new(),
         }
     }
 }
@@ -588,7 +590,7 @@ const MAX_INPUT_FILE_BYTES: u64 = 128 * 1024 * 1024;
 
 /// Defense-in-depth IPC path guard: rejects NUL bytes and enforces the expected file extension
 /// so a compromised WebView cannot read arbitrary system text files or overwrite executables.
-fn validate_ipc_path_ext(path: &Path, allowed_exts: &[&str]) -> Result<(), String> {
+fn validate_ipc_path_common(path: &Path, err_msg: &str) -> Result<(), String> {
     let raw = path.to_string_lossy();
     if raw.is_empty()
         || raw.contains('\0')
@@ -598,7 +600,7 @@ fn validate_ipc_path_ext(path: &Path, allowed_exts: &[&str]) -> Result<(), Strin
             .components()
             .any(|c| matches!(c, std::path::Component::ParentDir))
     {
-        return Err("Invalid file path.".to_string());
+        return Err(err_msg.to_string());
     }
     #[cfg(windows)]
     {
@@ -617,13 +619,18 @@ fn validate_ipc_path_ext(path: &Path, allowed_exts: &[&str]) -> Result<(), Strin
                 std::path::Component::Normal(seg) => {
                     // Block Windows Alternate Data Streams (e.g. `foo.exe:bar.txt`)
                     if seg.to_string_lossy().contains(':') {
-                        return Err("Invalid file path.".to_string());
+                        return Err(err_msg.to_string());
                     }
                 }
                 _ => {}
             }
         }
     }
+    Ok(())
+}
+
+fn validate_ipc_path_ext(path: &Path, allowed_exts: &[&str]) -> Result<(), String> {
+    validate_ipc_path_common(path, "Invalid file path.")?;
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -637,6 +644,31 @@ fn validate_ipc_path_ext(path: &Path, allowed_exts: &[&str]) -> Result<(), Strin
         ));
     }
     Ok(())
+}
+
+fn validate_ipc_dir_path(raw: &str) -> Result<PathBuf, String> {
+    let dir_raw = raw.trim();
+    let dir_path = PathBuf::from(dir_raw);
+    validate_ipc_path_common(&dir_path, "Invalid output directory path.")?;
+    Ok(dir_path)
+}
+
+fn validate_generated_filename(filename: &str) -> Result<(), String> {
+    if filename.is_empty() || filename.contains('\0') {
+        return Err("Invalid generated output filename.".to_string());
+    }
+    let mut comps = Path::new(filename).components();
+    match (comps.next(), comps.next()) {
+        (Some(std::path::Component::Normal(seg)), None) => {
+            #[cfg(windows)]
+            if seg.to_string_lossy().contains(':') {
+                return Err("Invalid generated output filename.".to_string());
+            }
+            let _ = seg;
+            Ok(())
+        }
+        _ => Err("Invalid generated output filename.".to_string()),
+    }
 }
 
 fn read_bytes_bounded(path: &str, allowed_exts: &[&str]) -> Result<Vec<u8>, String> {
@@ -797,28 +829,11 @@ fn cache_doc_and_layout_for_key(
     dirty: bool,
 ) {
     let any_dirty = if let Ok(mut store) = state.tab_store.lock() {
-        store
-            .tabs
-            .insert(key, TabCache::new(doc, layout, wrap_cache, dirty));
-        store.tabs.values().any(|t| t.dirty)
-    } else {
-        dirty
-    };
-    set_global_dirty(state, any_dirty);
-}
-
-fn cache_doc_and_layout(
-    state: &State<'_, AppRuntimeState>,
-    doc: Arc<Document>,
-    layout: Arc<LayoutDocument>,
-    wrap_cache: PaginationWrapCache,
-    dirty: bool,
-) {
-    let any_dirty = if let Ok(mut store) = state.tab_store.lock() {
-        let key = store.active_tab_id.clone();
-        store
-            .tabs
-            .insert(key, TabCache::new(doc, layout, wrap_cache, dirty));
+        if !store.closed_tabs.contains(&key) {
+            store
+                .tabs
+                .insert(key, TabCache::new(doc, layout, wrap_cache, dirty));
+        }
         store.tabs.values().any(|t| t.dirty)
     } else {
         dirty
@@ -947,12 +962,20 @@ fn build_doc_for_template_id(template_id: &str, settings: &UserSettings) -> Docu
 }
 
 #[tauri::command]
-fn new_document(state: State<'_, AppRuntimeState>) -> DocumentBundle {
+fn new_document(tab_id: Option<String>, state: State<'_, AppRuntimeState>) -> DocumentBundle {
+    let target_key = tab_id.unwrap_or_else(|| active_tab_key(&state));
     let settings = get_cached_settings(&state);
     let mut doc = build_doc_for_template_id(&settings.default_template_id, &settings);
     doc.refresh_smart_type();
     let (doc_arc, layout_arc, wc) = paginate_fresh_bundle(doc);
-    cache_doc_and_layout(&state, Arc::clone(&doc_arc), Arc::clone(&layout_arc), wc, false);
+    cache_doc_and_layout_for_key(
+        &state,
+        target_key,
+        Arc::clone(&doc_arc),
+        Arc::clone(&layout_arc),
+        wc,
+        false,
+    );
     DocumentBundle {
         document: doc_arc,
         layout: layout_arc,
@@ -1172,13 +1195,22 @@ fn splice_blocks_delta_cmd(
 #[tauri::command]
 fn new_document_from_template(
     template_id: String,
+    tab_id: Option<String>,
     state: State<'_, AppRuntimeState>,
 ) -> DocumentBundle {
+    let target_key = tab_id.unwrap_or_else(|| active_tab_key(&state));
     let settings = get_cached_settings(&state);
     let mut doc = build_doc_for_template_id(&template_id, &settings);
     doc.refresh_smart_type();
     let (doc_arc, layout_arc, wc) = paginate_fresh_bundle(doc);
-    cache_doc_and_layout(&state, Arc::clone(&doc_arc), Arc::clone(&layout_arc), wc, false);
+    cache_doc_and_layout_for_key(
+        &state,
+        target_key,
+        Arc::clone(&doc_arc),
+        Arc::clone(&layout_arc),
+        wc,
+        false,
+    );
     DocumentBundle {
         document: doc_arc,
         layout: layout_arc,
@@ -1336,6 +1368,7 @@ fn set_paragraph_alternates_cmd(
 #[tauri::command]
 fn register_active_tab_id_cmd(tab_id: String, state: State<'_, AppRuntimeState>) {
     if let Ok(mut store) = state.tab_store.lock() {
+        store.closed_tabs.remove(&tab_id);
         if store.active_tab_id == tab_id {
             return;
         }
@@ -1414,6 +1447,9 @@ fn switch_cached_tab_with_history_cmd(
 fn close_cached_tab_cmd(tab_id: String, state: State<'_, AppRuntimeState>) {
     let any_dirty = if let Ok(mut store) = state.tab_store.lock() {
         store.tabs.remove(&tab_id);
+        if tab_id != "default" {
+            store.closed_tabs.insert(tab_id.clone());
+        }
         if store.active_tab_id == tab_id {
             store.active_tab_id = store
                 .tabs
@@ -1444,6 +1480,7 @@ fn restore_cached_doc_cmd(
             store.active_tab_id = tid;
         }
         let key = store.active_tab_id.clone();
+        store.closed_tabs.remove(&key);
         store.tabs.insert(
             key,
             TabCache::new(
@@ -1459,15 +1496,11 @@ fn restore_cached_doc_cmd(
 
 #[tauri::command]
 fn set_dirty_state(dirty: bool, state: State<'_, AppRuntimeState>) {
-    if let Ok(mut store) = state.tab_store.lock() {
-        if dirty {
+    if dirty {
+        if let Ok(mut store) = state.tab_store.lock() {
             let key = store.active_tab_id.clone();
             if let Some(tab) = store.tabs.get_mut(&key) {
                 tab.dirty = true;
-            }
-        } else {
-            for tab in store.tabs.values_mut() {
-                tab.dirty = false;
             }
         }
     }
@@ -1516,9 +1549,10 @@ fn get_startup_file(state: State<'_, AppRuntimeState>) -> Option<String> {
 #[tauri::command]
 async fn import_docx_file(
     path: String,
+    tab_id: Option<String>,
     state: State<'_, AppRuntimeState>,
 ) -> Result<DocumentBundle, String> {
-    let target_key = active_tab_key(&state);
+    let target_key = tab_id.unwrap_or_else(|| active_tab_key(&state));
     let path_for_recent = path.clone();
     let (doc_arc, layout_arc, wc) = tauri::async_runtime::spawn_blocking(move || {
         let bytes = read_bytes_bounded(&path, &["docx"])?;
@@ -1547,9 +1581,10 @@ async fn import_docx_file(
 #[tauri::command]
 async fn import_rtf_file(
     path: String,
+    tab_id: Option<String>,
     state: State<'_, AppRuntimeState>,
 ) -> Result<DocumentBundle, String> {
-    let target_key = active_tab_key(&state);
+    let target_key = tab_id.unwrap_or_else(|| active_tab_key(&state));
     let path_for_recent = path.clone();
     let (doc_arc, layout_arc, wc) = tauri::async_runtime::spawn_blocking(move || {
         let bytes = read_bytes_bounded(&path, &["rtf"])?;
@@ -1578,9 +1613,10 @@ async fn import_rtf_file(
 #[tauri::command]
 async fn import_fdr_file(
     path: String,
+    tab_id: Option<String>,
     state: State<'_, AppRuntimeState>,
 ) -> Result<DocumentBundle, String> {
-    let target_key = active_tab_key(&state);
+    let target_key = tab_id.unwrap_or_else(|| active_tab_key(&state));
     let path_for_recent = path.clone();
     let (doc_arc, layout_arc, wc) = tauri::async_runtime::spawn_blocking(move || {
         let bytes = read_bytes_bounded(&path, &["fdr", "fdt"])?;
@@ -1609,9 +1645,10 @@ async fn import_fdr_file(
 #[tauri::command]
 async fn import_fadein_file(
     path: String,
+    tab_id: Option<String>,
     state: State<'_, AppRuntimeState>,
 ) -> Result<DocumentBundle, String> {
-    let target_key = active_tab_key(&state);
+    let target_key = tab_id.unwrap_or_else(|| active_tab_key(&state));
     let path_for_recent = path.clone();
     let (doc_arc, layout_arc, wc) = tauri::async_runtime::spawn_blocking(move || {
         let bytes = read_bytes_bounded(&path, &["fadein", "osf"])?;
@@ -1640,9 +1677,10 @@ async fn import_fadein_file(
 #[tauri::command]
 async fn import_highland_file(
     path: String,
+    tab_id: Option<String>,
     state: State<'_, AppRuntimeState>,
 ) -> Result<DocumentBundle, String> {
-    let target_key = active_tab_key(&state);
+    let target_key = tab_id.unwrap_or_else(|| active_tab_key(&state));
     let path_for_recent = path.clone();
     let (doc_arc, layout_arc, wc) = tauri::async_runtime::spawn_blocking(move || {
         let bytes = read_bytes_bounded(&path, &["highland"])?;
@@ -1697,9 +1735,10 @@ async fn export_breakdown_file(
 #[tauri::command]
 async fn import_pdf_file(
     path: String,
+    tab_id: Option<String>,
     state: State<'_, AppRuntimeState>,
 ) -> Result<DocumentBundle, String> {
-    let target_key = active_tab_key(&state);
+    let target_key = tab_id.unwrap_or_else(|| active_tab_key(&state));
     let path_for_recent = path.clone();
     let (doc_arc, layout_arc, wc) = tauri::async_runtime::spawn_blocking(move || {
         let bytes = read_bytes_bounded(&path, &["pdf"])?;
@@ -1728,9 +1767,10 @@ async fn import_pdf_file(
 #[tauri::command]
 async fn open_fdx(
     path: String,
+    tab_id: Option<String>,
     state: State<'_, AppRuntimeState>,
 ) -> Result<DocumentBundle, String> {
-    let target_key = active_tab_key(&state);
+    let target_key = tab_id.unwrap_or_else(|| active_tab_key(&state));
     let path_for_recent = path.clone();
     let (doc_arc, layout_arc, wc) = tauri::async_runtime::spawn_blocking(move || {
         let xml = read_text_bounded(&path, &["fdx", "xml"])?;
@@ -1844,9 +1884,10 @@ async fn save_fdx(
 #[tauri::command]
 async fn import_fountain_file(
     path: String,
+    tab_id: Option<String>,
     state: State<'_, AppRuntimeState>,
 ) -> Result<DocumentBundle, String> {
-    let target_key = active_tab_key(&state);
+    let target_key = tab_id.unwrap_or_else(|| active_tab_key(&state));
     let path_for_recent = path.clone();
     let (doc_arc, layout_arc, wc) = tauri::async_runtime::spawn_blocking(move || {
         let txt = read_text_bounded(&path, &["fountain", "spmd", "txt"])?;
@@ -1929,21 +1970,7 @@ async fn export_batch_watermarked_pdfs_cmd(
     options: PdfExportOptions,
     state: State<'_, AppRuntimeState>,
 ) -> Result<BatchPdfExportResult, String> {
-    let dir_raw = output_dir.trim();
-    if dir_raw.is_empty()
-        || dir_raw.contains('\0')
-        || dir_raw.starts_with(r"\\")
-        || dir_raw.starts_with("//")
-    {
-        return Err("Invalid output directory path.".to_string());
-    }
-    let dir_path = PathBuf::from(dir_raw);
-    if dir_path
-        .components()
-        .any(|c| matches!(c, std::path::Component::ParentDir))
-    {
-        return Err("Invalid output directory path.".to_string());
-    }
+    let dir_path = validate_ipc_dir_path(&output_dir)?;
     let cleaned_recipients: Vec<String> = recipients
         .into_iter()
         .map(|r| r.trim().to_string())
@@ -1972,12 +1999,7 @@ async fn export_batch_watermarked_pdfs_cmd(
             date_stamp.as_deref(),
             &options,
             |filename, bytes| {
-                let mut comps = Path::new(&filename).components();
-                if !matches!(comps.next(), Some(std::path::Component::Normal(_)))
-                    || comps.next().is_some()
-                {
-                    return Err("Invalid generated output filename.".to_string());
-                }
+                validate_generated_filename(&filename)?;
                 let target = dir_path.join(&filename);
                 // Atomic temp+rename without per-file fsync storm across up to 500 PDFs
                 write_bytes_atomic_opts(&target, &bytes, false)?;
@@ -2015,17 +2037,7 @@ async fn export_batch_cast_sides_cmd(
     options: PdfExportOptions,
     state: State<'_, AppRuntimeState>,
 ) -> Result<BatchCastSidesExportResult, String> {
-    let dir_raw = output_dir.trim();
-    if dir_raw.is_empty() || dir_raw.contains('\0') {
-        return Err("Invalid output directory path.".to_string());
-    }
-    let dir_path = PathBuf::from(dir_raw);
-    if dir_path
-        .components()
-        .any(|c| matches!(c, std::path::Component::ParentDir))
-    {
-        return Err("Invalid output directory path.".to_string());
-    }
+    let dir_path = validate_ipc_dir_path(&output_dir)?;
     let had_explicit_chars = !characters.is_empty();
     let cleaned_chars: Vec<String> = characters
         .into_iter()
@@ -2062,6 +2074,7 @@ async fn export_batch_cast_sides_cmd(
             highlight_actor_dialogue,
             &options,
             |filename, bytes| {
+                validate_generated_filename(&filename)?;
                 let target = dir_path.join(&filename);
                 write_bytes_atomic_opts(&target, &bytes, false)?;
                 Ok::<(), String>(())
@@ -2153,7 +2166,7 @@ async fn compare_with_fdx(
             tab.layout = Arc::clone(&next_layout);
             tab.wrap_cache = wc;
             tab.bump_edit_revision();
-        } else {
+        } else if !store.closed_tabs.contains(&target_key) {
             store.tabs.insert(
                 target_key,
                 TabCache::new(Arc::clone(&next_doc), Arc::clone(&next_layout), wc, true),
