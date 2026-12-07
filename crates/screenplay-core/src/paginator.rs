@@ -317,15 +317,30 @@ impl PageBuilder {
 
     fn scene_continued_body_bounds(doc: &Document) -> (f64, f64) {
         let action_setting = doc.setting_for_ref(&ElementType::Action);
-        let page_w_in = doc.page_layout.page_width_in.max(0.5);
+        let raw_w = doc.page_layout.page_width_in;
+        let page_w_in = if raw_w.is_finite() {
+            raw_w.max(0.5)
+        } else {
+            8.5
+        };
         let margin_in = 0.25_f64.min(page_w_in * 0.25);
-        let usable_w_in = (page_w_in - 2.0 * margin_in).max(0.25);
+        let right_limit = (page_w_in - margin_in).max(margin_in);
+        let usable_w_in = (right_limit - margin_in).max(0.0);
         let min_box_in = 1.0_f64.min(usable_w_in);
-        let max_left_in = page_w_in - margin_in - min_box_in;
-        let body_left_in = action_setting.left_indent_in.clamp(margin_in, max_left_in);
-        let body_right_in = action_setting
-            .right_indent_in
-            .clamp(body_left_in + min_box_in, page_w_in - margin_in);
+        let max_left_in = (right_limit - min_box_in).max(margin_in);
+        let raw_left = if action_setting.left_indent_in.is_finite() {
+            action_setting.left_indent_in
+        } else {
+            margin_in
+        };
+        let raw_right = if action_setting.right_indent_in.is_finite() {
+            action_setting.right_indent_in
+        } else {
+            right_limit
+        };
+        let body_left_in = raw_left.max(margin_in).min(max_left_in);
+        let min_right_in = (body_left_in + min_box_in).min(right_limit);
+        let body_right_in = raw_right.max(min_right_in).min(right_limit);
         (body_left_in, body_right_in)
     }
 

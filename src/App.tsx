@@ -306,6 +306,7 @@ export const App: React.FC = () => {
   const docEditGenRef = useRef(0);
   const docOpSeqRef = useRef(0);
   const minValidSeqRef = useRef(0);
+  const dualSpellChainRef = useRef<Promise<void>>(Promise.resolve());
   const tabCreateInFlightRef = useRef(false);
   const pendingDeltaRef = useRef<{
     timer: number | null;
@@ -1000,6 +1001,7 @@ export const App: React.FC = () => {
   const handleSelectTab = useCallback(
     async (targetId: string) => {
       if (targetId === latestRef.current.activeTabId) return;
+      await dualSpellChainRef.current.catch(() => {});
       await flushPendingDelta();
       const updated = snapshotCurrentIntoTabs(tabsRef.current);
       const target = updated.find((t) => t.id === targetId);
@@ -1489,6 +1491,7 @@ export const App: React.FC = () => {
           if (!picked) return false;
           target = picked;
         }
+        await dualSpellChainRef.current.catch(() => {});
         await flushPendingDelta();
         const saveEditGen = docEditGenRef.current;
         await invoke("save_fdx", {
@@ -2859,8 +2862,6 @@ export const App: React.FC = () => {
     }
   };
 
-  const dualSpellChainRef = useRef<Promise<void>>(Promise.resolve());
-
   const handleReplaceSpellIssue = (
     blockIndex: number,
     start: number,
@@ -3961,6 +3962,7 @@ export const App: React.FC = () => {
           onSaveAndContinue={async () => {
             if (pendingUnsavedAction.isAppClose) {
               // Save ALL dirty tabs (active + inactive) before confirming window close!
+              await dualSpellChainRef.current.catch(() => {});
               await flushPendingDelta();
               const snapshot = snapshotCurrentIntoTabs(tabs);
               for (const tab of snapshot) {

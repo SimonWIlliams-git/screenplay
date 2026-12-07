@@ -279,38 +279,29 @@ fn strip_title_markdown(s: &str) -> String {
 fn strip_fountain_boneyard(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
+    let mut has_notes = input.contains("[[");
     while !rest.is_empty() {
-        let next_boneyard = rest.find("/*");
-        let next_note = rest.find("[[");
-        match (next_boneyard, next_note) {
-            (Some(b), Some(n)) if n < b => {
+        let Some(b) = rest.find("/*") else {
+            out.push_str(rest);
+            break;
+        };
+        if has_notes {
+            if let Some(n) = rest[..b].find("[[") {
                 if let Some(end_rel) = rest[n + 2..].find("]]") {
                     let end = n + 2 + end_rel + 2;
                     out.push_str(&rest[..end]);
                     rest = &rest[end..];
-                } else {
-                    out.push_str(&rest[..b]);
-                    let after = &rest[b + 2..];
-                    if let Some(end) = after.find("*/") {
-                        rest = &after[end + 2..];
-                    } else {
-                        return out;
-                    }
+                    continue;
                 }
+                has_notes = false;
             }
-            (Some(b), _) => {
-                out.push_str(&rest[..b]);
-                let after = &rest[b + 2..];
-                if let Some(end) = after.find("*/") {
-                    rest = &after[end + 2..];
-                } else {
-                    return out;
-                }
-            }
-            (None, _) => {
-                out.push_str(rest);
-                break;
-            }
+        }
+        out.push_str(&rest[..b]);
+        let after = &rest[b + 2..];
+        if let Some(end) = after.find("*/") {
+            rest = &after[end + 2..];
+        } else {
+            return out;
         }
     }
     out
