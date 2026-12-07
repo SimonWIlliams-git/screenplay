@@ -408,12 +408,14 @@ fn collect_pdf_text_streams_with_limits(
                 if (raw_stream.len() as u64) > MAX_PDF_STREAM_BYTES {
                     continue;
                 }
-                if (raw_stream.len() as u64) > remaining_budget {
+                let next_total = total_decompressed_bytes.saturating_add(raw_stream.len() as u64);
+                if next_total > max_total_bytes {
                     return Err(format!(
                         "PDF exceeded maximum decompressed size limit ({} bytes).",
                         max_total_bytes
                     ));
                 }
+                total_decompressed_bytes = next_total;
                 raw_stream.to_vec()
             }
         };

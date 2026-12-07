@@ -314,6 +314,7 @@ pub fn parse_fdx(xml: &str) -> Result<Document, FdxError> {
     let mut doc = Document::new_us_letter_screenplay();
     doc.blocks.clear();
     let mut parsed_settings: Vec<ElementSetting> = Vec::new();
+    let mut explicit_font_profile = false;
     let mut deferred_outline_groups: Vec<OutlineGroup> = Vec::new();
     let mut deferred_bookmarks: Vec<Bookmark> = Vec::new();
     let mut deferred_tags: Vec<ScriptTag> = Vec::new();
@@ -342,7 +343,9 @@ pub fn parse_fdx(xml: &str) -> Result<Document, FdxError> {
                     }
                 }
                 b"PageLayout" => {
-                    parse_page_layout(&mut reader, &e, &mut doc.page_layout)?;
+                    if parse_page_layout(&mut reader, &e, &mut doc.page_layout)? {
+                        explicit_font_profile = true;
+                    }
                 }
                 b"MoresAndContinueds" => {
                     parse_mores_and_continueds(&mut reader, &mut doc.mores_and_continueds)?;
@@ -535,6 +538,19 @@ pub fn parse_fdx(xml: &str) -> Result<Document, FdxError> {
             }
         }
         doc.element_settings = merged;
+    }
+
+    if !explicit_font_profile {
+        if let Some(action_font) = doc
+            .element_settings
+            .iter()
+            .find(|s| s.element_type == ElementType::Action)
+            .map(|s| s.font.trim())
+        {
+            if action_font.eq_ignore_ascii_case("Courier Prime") {
+                doc.page_layout.font_profile = FontProfile::CourierPrime;
+            }
+        }
     }
 
     if doc.blocks.is_empty() {
@@ -849,7 +865,8 @@ fn parse_page_layout(
     reader: &mut Reader<&[u8]>,
     start: &BytesStart<'_>,
     layout: &mut PageLayout,
-) -> Result<(), FdxError> {
+) -> Result<bool, FdxError> {
+    let mut explicit_font_profile = false;
     // FDX stores PageLayout margins in 72nds of an inch (points)
     if let Some(v) = attr_f64(start, b"TopMargin") {
         layout.top_margin_in = v / 72.0;
@@ -868,6 +885,11 @@ fn parse_page_layout(
     }
     if let Some(mode) = attr_str(start, b"LineSpacing") {
         layout.line_spacing_mode = LineSpacingMode::from_fdx(&mode);
+    }
+    if let Some(fp) = attr_str(start, b"FontProfile").and_then(|s| FontProfile::from_fdx_profile(&s))
+    {
+        layout.font_profile = fp;
+        explicit_font_profile = true;
     }
     if let Some(v) = attr_bool_yes(start, b"ShowSceneNumbers") {
         layout.show_scene_numbers = v;
@@ -909,7 +931,7 @@ fn parse_page_layout(
             _ => {}
         }
     }
-    Ok(())
+    Ok(explicit_font_profile)
 }
 
 fn parse_mores_and_continueds(
@@ -1330,6 +1352,19 @@ fn parse_smart_type(
     Ok(())
 }
 
+fn resolve_fdx_font(explicit: &str, profile: FontProfile) -> &str {
+    let trimmed = explicit.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("Courier Final Draft")
+        || trimmed.eq_ignore_ascii_case("Courier Prime")
+        || trimmed.eq_ignore_ascii_case("Courier New")
+    {
+        profile.fdx_font_name()
+    } else {
+        trimmed
+    }
+}
+
 /// Serialize a `Document` into standard Final Draft 13 `.fdx` XML.
 pub fn serialize_fdx(doc: &Document) -> Result<String, FdxError> {
     let mut writer = Writer::new_with_indent(Cursor::new(Vec::new()), b' ', 2);
@@ -1372,7 +1407,7 @@ pub fn serialize_fdx(doc: &Document) -> Result<String, FdxError> {
         fs.push_attribute(("AdornmentStyle", "0"));
         fs.push_attribute(("Background", "#FFFFFFFFFFFF"));
         fs.push_attribute(("Color", "#000000000000"));
-        fs.push_attribute(("Font", es.font.as_str()));
+        fs.push_attribute(("Font", resolve_fdx_font(&es.font, doc.page_layout.font_profile)));
         fs.push_attribute(("RevisionID", "0"));
         let sz = format!("{}", es.size_pt as i32);
         fs.push_attribute(("Size", sz.as_str()));
@@ -1420,6 +1455,7 @@ pub fn serialize_fdx(doc: &Document) -> Result<String, FdxError> {
     pl.push_attribute(("ForegroundColor", "#000000000000"));
     pl.push_attribute(("HeaderMargin", hm.as_str()));
     pl.push_attribute(("LineSpacing", doc.page_layout.line_spacing_mode.to_fdx()));
+    pl.push_attribute(("FontProfile", doc.page_layout.font_profile.to_fdx_profile()));
     pl.push_attribute((
         "ShowSceneNumbers",
         if doc.page_layout.show_scene_numbers { "Yes" } else { "No" },
@@ -1881,7 +1917,10 @@ fn write_paragraph(
             let mut merged_style = run.style;
             merged_style.all_caps |= setting.style.all_caps;
             let style_str = merged_style.to_fdx_style();
-            let font_name = run.font.as_deref().unwrap_or(setting.font.as_str());
+            let font_name = resolve_fdx_font(
+                run.font.as_deref().unwrap_or(setting.font.as_str()),
+                doc.page_layout.font_profile,
+            );
             let sz_s = format!("{}", run.size.unwrap_or(setting.size_pt).round() as i32);
             let rev_s = run.revision_id.unwrap_or(0).to_string();
             let col_s = run

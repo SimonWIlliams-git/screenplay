@@ -1234,26 +1234,37 @@ fn new_document_from_template(
     tab_id: Option<String>,
     op_token: Option<u64>,
     state: State<'_, AppRuntimeState>,
-) -> DocumentBundle {
+) -> Result<DocumentBundle, String> {
     let target_key = tab_id.unwrap_or_else(|| active_tab_key(&state));
-    claim_tab_op_token(&state, &target_key, op_token);
     let settings = get_cached_settings(&state);
     let mut doc = build_doc_for_template_id(&template_id, &settings);
     doc.refresh_smart_type();
     let (doc_arc, layout_arc, wc) = paginate_fresh_bundle(doc);
-    cache_doc_and_layout_for_key(
-        &state,
-        target_key,
-        Arc::clone(&doc_arc),
-        Arc::clone(&layout_arc),
-        wc,
-        false,
-        op_token,
-    );
-    DocumentBundle {
+    let committed = {
+        let mut store = state.tab_store.lock().map_err(|e| e.to_string())?;
+        if store.closed_tabs.contains(&target_key)
+            || is_tab_op_token_stale(&store, &target_key, op_token)
+        {
+            false
+        } else {
+            claim_tab_op_token_in_store(&mut store, &target_key, op_token);
+            store.tabs.insert(
+                target_key,
+                TabCache::new(Arc::clone(&doc_arc), Arc::clone(&layout_arc), wc, false),
+            );
+            let any_dirty = store.tabs.values().any(|t| t.dirty);
+            drop(store);
+            set_global_dirty(&state, any_dirty);
+            true
+        }
+    };
+    if !committed {
+        return Err("Stale or closed tab template operation".to_string());
+    }
+    Ok(DocumentBundle {
         document: doc_arc,
         layout: layout_arc,
-    }
+    })
 }
 
 /// Applies a formatting template (built-in or user-saved `CustomFormatPreset`) IN-PLACE to the
@@ -1262,11 +1273,10 @@ fn new_document_from_template(
 fn apply_format_template_cmd(
     doc: Option<Document>,
     template_id: String,
+    tab_id: Option<String>,
     op_token: Option<u64>,
     state: State<'_, AppRuntimeState>,
 ) -> Result<DocumentBundle, String> {
-    let target_key = active_tab_key(&state);
-    claim_tab_op_token(&state, &target_key, op_token);
     let custom_opt = {
         let settings = get_cached_settings(&state);
         settings
@@ -1275,7 +1285,7 @@ fn apply_format_template_cmd(
             .find(|p| p.id == template_id)
             .cloned()
     };
-    let (bundle, _) = mutate_active_doc(doc, &state, |d| {
+    let (bundle, _) = mutate_tab_doc_with_token(doc, tab_id, op_token, &state, |d| {
         if let Some(custom) = &custom_opt {
             d.apply_custom_preset(custom);
         } else {
@@ -2269,8 +2279,25 @@ fn mutate_active_doc<F, R>(
 where
     F: FnOnce(&mut Document) -> R,
 {
+    mutate_tab_doc_with_token(doc, None, None, state, f)
+}
+
+fn mutate_tab_doc_with_token<F, R>(
+    doc: Option<Document>,
+    target_tab: Option<String>,
+    op_token: Option<u64>,
+    state: &State<'_, AppRuntimeState>,
+    f: F,
+) -> Result<(DocumentBundle, R), String>
+where
+    F: FnOnce(&mut Document) -> R,
+{
     let mut store = state.tab_store.lock().map_err(|e| e.to_string())?;
-    let key = store.active_tab_id.clone();
+    let key = target_tab.unwrap_or_else(|| store.active_tab_id.clone());
+    if store.closed_tabs.contains(&key) || is_tab_op_token_stale(&store, &key, op_token) {
+        return Err("Stale or closed tab mutation".to_string());
+    }
+    claim_tab_op_token_in_store(&mut store, &key, op_token);
     let (doc_arc, layout_arc, res) = if let Some(mut d) = doc {
         let res = f(&mut d);
         if let Some(tab) = store.tabs.get_mut(&key) {
@@ -2568,12 +2595,12 @@ fn redo_delta_cmd(state: State<'_, AppRuntimeState>) -> Result<Option<UndoRedoDe
 #[tauri::command]
 fn clear_revisions_cmd(
     doc: Option<Document>,
+    tab_id: Option<String>,
     op_token: Option<u64>,
     state: State<'_, AppRuntimeState>,
 ) -> Result<DocumentBundle, String> {
-    let target_key = active_tab_key(&state);
-    claim_tab_op_token(&state, &target_key, op_token);
-    let (bundle, _) = mutate_active_doc(doc, &state, clear_all_revisions)?;
+    let (bundle, _) =
+        mutate_tab_doc_with_token(doc, tab_id, op_token, &state, clear_all_revisions)?;
     Ok(bundle)
 }
 

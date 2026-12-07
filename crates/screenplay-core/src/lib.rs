@@ -2733,6 +2733,158 @@ ET\n",
             .any(|s| s.contains("UnknownEmptyAttr")));
     }
 
+    fn read_zip_entry_text_for_test(zip_bytes: &[u8], target_name: &str) -> Option<String> {
+        use flate2::read::DeflateDecoder;
+        use std::io::Read;
+        let mut pos = 0usize;
+        while pos + 30 <= zip_bytes.len() && &zip_bytes[pos..pos + 4] == b"PK\x03\x04" {
+            let method = u16::from_le_bytes([zip_bytes[pos + 8], zip_bytes[pos + 9]]);
+            let comp_len = u32::from_le_bytes([
+                zip_bytes[pos + 18],
+                zip_bytes[pos + 19],
+                zip_bytes[pos + 20],
+                zip_bytes[pos + 21],
+            ]) as usize;
+            let name_len = u16::from_le_bytes([zip_bytes[pos + 26], zip_bytes[pos + 27]]) as usize;
+            let extra_len =
+                u16::from_le_bytes([zip_bytes[pos + 28], zip_bytes[pos + 29]]) as usize;
+            let name_start = pos + 30;
+            let data_start = name_start + name_len + extra_len;
+            let data_end = data_start + comp_len;
+            if data_end > zip_bytes.len() {
+                break;
+            }
+            let name = std::str::from_utf8(&zip_bytes[name_start..name_start + name_len]).ok()?;
+            if name == target_name {
+                let raw = &zip_bytes[data_start..data_end];
+                return if method == 0 {
+                    Some(String::from_utf8_lossy(raw).into_owned())
+                } else {
+                    let mut dec = DeflateDecoder::new(raw);
+                    let mut out = String::new();
+                    dec.read_to_string(&mut out).ok()?;
+                    Some(out)
+                };
+            }
+            pos = data_end;
+        }
+        None
+    }
+
+    #[test]
+    fn docx_and_fdx_preserve_courier_prime_font_profile() {
+        // 1. Default profile emits Courier New in DOCX
+        let default_doc = Document::new_us_letter_screenplay();
+        let default_docx =
+            crate::docx_export::export_docx_bytes(&default_doc).expect("default docx");
+        let default_styles =
+            read_zip_entry_text_for_test(&default_docx, "word/styles.xml").expect("styles.xml");
+        assert!(default_styles.contains(r#"w:ascii="Courier New""#));
+
+        // 2. Selecting Courier Prime preserves Courier Prime in DOCX styles, header, and fontTable
+        let mut doc = Document::new_us_letter_screenplay();
+        doc.page_layout.font_profile = FontProfile::CourierPrime;
+        doc.blocks = vec![
+            ContentBlock::Paragraph(Paragraph::new(
+                ElementType::SceneHeading,
+                "INT. EDIT BAY - NIGHT",
+            )),
+            ContentBlock::Paragraph(Paragraph::new(
+                ElementType::Action,
+                "Courier Prime stays intact in Word and Final Draft exports.",
+            )),
+        ];
+
+        let prime_docx = crate::docx_export::export_docx_bytes(&doc).expect("courier prime docx");
+        let prime_styles =
+            read_zip_entry_text_for_test(&prime_docx, "word/styles.xml").expect("styles.xml");
+        let prime_header =
+            read_zip_entry_text_for_test(&prime_docx, "word/header1.xml").expect("header1.xml");
+        let prime_fonts =
+            read_zip_entry_text_for_test(&prime_docx, "word/fontTable.xml").expect("fontTable.xml");
+        assert!(prime_styles.contains(r#"w:ascii="Courier Prime""#));
+        assert!(!prime_styles.contains(r#"w:ascii="Courier New""#));
+        assert!(prime_header.contains(r#"w:ascii="Courier Prime""#));
+        assert!(prime_fonts.contains(r#"w:name="Courier Prime""#));
+        assert!(prime_fonts.contains(r#"w:altName w:val="Courier New""#));
+
+        // 3. FDX round-trip preserves FontProfile::CourierPrime and Font="Courier Prime"
+        let fdx_xml = serialize_fdx(&doc).expect("serialize fdx");
+        assert!(fdx_xml.contains(r#"FontProfile="CourierPrime""#));
+        assert!(fdx_xml.contains(r#"Font="Courier Prime""#));
+        let reloaded = parse_fdx(&fdx_xml).expect("parse fdx");
+        assert_eq!(reloaded.page_layout.font_profile, FontProfile::CourierPrime);
+
+        // 4. External FDX without FontProfile attribute infers CourierPrime from Action FontSpec
+        let external_fdx = fdx_xml.replace(r#" FontProfile="CourierPrime""#, "");
+        let inferred = parse_fdx(&external_fdx).expect("parse external fdx");
+        assert_eq!(inferred.page_layout.font_profile, FontProfile::CourierPrime);
+        let inferred_docx =
+            crate::docx_export::export_docx_bytes(&inferred).expect("inferred docx");
+        let inferred_styles =
+            read_zip_entry_text_for_test(&inferred_docx, "word/styles.xml").expect("styles.xml");
+        assert!(inferred_styles.contains(r#"w:ascii="Courier Prime""#));
+    }
+
+    #[test]
+    fn fountain_round_trip_protects_notes_and_styled_parentheticals() {
+        let mut doc = Document::new_us_letter_screenplay();
+        let mut action = Paragraph::new(ElementType::Action, "Elena opens the vault.");
+        action.notes.push(ScriptNote {
+            id: "n1".into(),
+            author: "Writer".into(),
+            text: "Check /* prop and [bracket]".into(),
+            color: "#FFE680".into(),
+        });
+        let mut paren = Paragraph::new(ElementType::Parenthetical, "");
+        paren.runs = vec![TextRun {
+            text: "(quietly)".into(),
+            style: TextStyle {
+                bold: true,
+                ..Default::default()
+            },
+            revision_id: None,
+            font: None,
+            size: None,
+            color: None,
+        }];
+        doc.blocks = vec![
+            ContentBlock::Paragraph(Paragraph::new(
+                ElementType::SceneHeading,
+                "INT. VAULT - NIGHT",
+            )),
+            ContentBlock::Paragraph(action),
+            ContentBlock::Paragraph(Paragraph::new(ElementType::Character, "ELENA")),
+            ContentBlock::Paragraph(paren),
+            ContentBlock::Paragraph(Paragraph::new(ElementType::Dialogue, "We are in.")),
+        ];
+
+        let ftn = export_fountain(&doc);
+        let reimported = import_fountain(&ftn);
+        let paras: Vec<&Paragraph> = reimported
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                ContentBlock::Paragraph(p) => Some(p),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(paras.len(), 5, "boneyard in note must not truncate script");
+        assert_eq!(paras[1].plain_text(), "Elena opens the vault.");
+        assert_eq!(paras[1].notes.len(), 1);
+        assert!(
+            paras[1].notes[0].text.ends_with("[bracket]"),
+            "trailing bracket in note must survive round-trip, got: {}",
+            paras[1].notes[0].text
+        );
+        assert_eq!(
+            paras[3].element_type,
+            ElementType::Parenthetical,
+            "styled parenthetical must stay Parenthetical"
+        );
+        assert!(paras[3].runs.iter().any(|r| r.style.bold));
+    }
+
     fn decompress_all_pdf_streams_for_test(pdf_bytes: &[u8]) -> String {
         use flate2::read::ZlibDecoder;
         use std::io::Read;

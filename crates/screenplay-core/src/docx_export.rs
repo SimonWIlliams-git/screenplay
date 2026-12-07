@@ -1,16 +1,42 @@
 //! Pure-Rust `.docx` (Word OpenXML) Screenplay Exporter.
 //! Zero external dependencies beyond `flate2` already in `screenplay-core`.
-//! Emits a compliant Word OOXML ZIP archive with Courier New 12pt, exact US Letter / A4
-//! page dimensions and margins, screenplay indents per ElementSetting, inline Bold / Italic /
-//! Underline / Strikethrough runs, Dual Dialogue 2-column tables, Title Page, and dynamic page numbers.
+//! Emits a compliant Word OOXML ZIP archive honoring the document's selected font profile
+//! (e.g. Courier Prime or Courier New 12pt), exact US Letter / A4 page dimensions and margins,
+//! screenplay indents per ElementSetting, inline Bold / Italic / Underline / Strikethrough runs,
+//! Dual Dialogue 2-column tables, Title Page, and dynamic page numbers.
 
-use crate::model::{Alignment, ContentBlock, Document, ElementType, Paragraph};
+use crate::model::{Alignment, ContentBlock, Document, ElementType, FontProfile, Paragraph};
 use flate2::write::DeflateEncoder;
 use flate2::Compression;
 use std::io::Write;
 
+/// Resolves the Word font family name for the exported `.docx` from the document's `FontProfile`
+/// (and any explicit custom Action element font if using the calibrated Final Draft profile).
+fn resolve_docx_font_name(doc: &Document) -> &str {
+    match doc.page_layout.font_profile {
+        FontProfile::CourierPrime => FontProfile::CourierPrime.docx_font_name(),
+        FontProfile::StrictTypewriter10Cpi => FontProfile::StrictTypewriter10Cpi.docx_font_name(),
+        FontProfile::CourierFinalDraftCalibrated => {
+            if let Some(action_font) = doc
+                .element_settings
+                .iter()
+                .find(|s| s.element_type == ElementType::Action)
+                .map(|s| s.font.trim())
+                .filter(|f| !f.is_empty() && !f.eq_ignore_ascii_case("Courier Final Draft"))
+            {
+                action_font
+            } else {
+                FontProfile::CourierFinalDraftCalibrated.docx_font_name()
+            }
+        }
+    }
+}
+
 /// Export `doc` to valid `.docx` bytes ready to open in Microsoft Word, LibreOffice, or Google Docs.
 pub fn export_docx_bytes(doc: &Document) -> Result<Vec<u8>, String> {
+    let font_name = resolve_docx_font_name(doc);
+    let font_xml = xml_escape(font_name);
+
     let content_types = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
@@ -18,6 +44,7 @@ pub fn export_docx_bytes(doc: &Document) -> Result<Vec<u8>, String> {
   <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
   <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
   <Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>
+  <Override PartName="/word/fontTable.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml"/>
 </Types>"#;
 
     let root_rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -29,14 +56,16 @@ pub fn export_docx_bytes(doc: &Document) -> Result<Vec<u8>, String> {
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
   <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>
+  <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/fontTable" Target="fontTable.xml"/>
 </Relationships>"#;
 
-    let styles_xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    let styles_xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
   <w:docDefaults>
     <w:rPrDefault>
       <w:rPr>
-        <w:rFonts w:ascii="Courier New" w:hAnsi="Courier New" w:cs="Courier New"/>
+        <w:rFonts w:ascii="{font_xml}" w:hAnsi="{font_xml}" w:cs="{font_xml}" w:eastAsia="{font_xml}"/>
         <w:sz w:val="24"/>
         <w:szCs w:val="24"/>
       </w:rPr>
@@ -50,14 +79,32 @@ pub fn export_docx_bytes(doc: &Document) -> Result<Vec<u8>, String> {
   <w:style w:type="paragraph" w:default="1" w:styleId="Normal">
     <w:name w:val="Normal"/>
     <w:rPr>
-      <w:rFonts w:ascii="Courier New" w:hAnsi="Courier New" w:cs="Courier New"/>
+      <w:rFonts w:ascii="{font_xml}" w:hAnsi="{font_xml}" w:cs="{font_xml}" w:eastAsia="{font_xml}"/>
       <w:sz w:val="24"/>
       <w:szCs w:val="24"/>
     </w:rPr>
   </w:style>
-</w:styles>"#;
+</w:styles>"#
+    );
 
-    let header_xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    let alt_name_xml = if font_name.eq_ignore_ascii_case("Courier New") {
+        ""
+    } else {
+        "\n    <w:altName w:val=\"Courier New\"/>"
+    };
+    let font_table_xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:font w:name="{font_xml}">{alt_name_xml}
+    <w:charset w:val="00"/>
+    <w:family w:val="modern"/>
+    <w:pitch w:val="fixed"/>
+  </w:font>
+</w:fonts>"#
+    );
+
+    let header_xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
   <w:p>
     <w:pPr>
@@ -66,7 +113,7 @@ pub fn export_docx_bytes(doc: &Document) -> Result<Vec<u8>, String> {
     <w:fldSimple w:instr=" PAGE ">
       <w:r>
         <w:rPr>
-          <w:rFonts w:ascii="Courier New" w:hAnsi="Courier New"/>
+          <w:rFonts w:ascii="{font_xml}" w:hAnsi="{font_xml}" w:cs="{font_xml}"/>
           <w:sz w:val="24"/>
         </w:rPr>
         <w:t>1</w:t>
@@ -74,13 +121,14 @@ pub fn export_docx_bytes(doc: &Document) -> Result<Vec<u8>, String> {
     </w:fldSimple>
     <w:r>
       <w:rPr>
-        <w:rFonts w:ascii="Courier New" w:hAnsi="Courier New"/>
+        <w:rFonts w:ascii="{font_xml}" w:hAnsi="{font_xml}" w:cs="{font_xml}"/>
         <w:sz w:val="24"/>
       </w:rPr>
       <w:t>.</w:t>
     </w:r>
   </w:p>
-</w:hdr>"#;
+</w:hdr>"#
+    );
 
     let document_xml = build_word_document_xml(doc);
 
@@ -90,6 +138,7 @@ pub fn export_docx_bytes(doc: &Document) -> Result<Vec<u8>, String> {
         ("word/_rels/document.xml.rels", doc_rels.as_bytes()),
         ("word/styles.xml", styles_xml.as_bytes()),
         ("word/header1.xml", header_xml.as_bytes()),
+        ("word/fontTable.xml", font_table_xml.as_bytes()),
         ("word/document.xml", document_xml.as_bytes()),
     ];
 

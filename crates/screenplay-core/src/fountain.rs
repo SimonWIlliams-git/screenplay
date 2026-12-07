@@ -163,11 +163,13 @@ pub fn import_fountain(input: &str) -> Document {
             flush_dual(&mut doc, &mut dual_right_buf);
             build_styled_paragraph(ElementType::Transition, text_clean)
         } else if in_dialogue {
-            if text_clean.starts_with('(') && text_clean.ends_with(')') {
-                build_styled_paragraph(ElementType::Parenthetical, text_clean)
-            } else {
-                build_styled_paragraph(ElementType::Dialogue, text_clean)
+            let mut p = build_styled_paragraph(ElementType::Dialogue, text_clean);
+            let plain = p.plain_text();
+            let plain_trimmed = plain.trim();
+            if plain_trimmed.starts_with('(') && plain_trimmed.ends_with(')') {
+                p.element_type = ElementType::Parenthetical;
             }
+            p
         } else if let Some(forced_char) = text_clean.strip_prefix('@') {
             in_dialogue = true;
             let fc = forced_char.trim();
@@ -277,16 +279,40 @@ fn strip_title_markdown(s: &str) -> String {
 fn strip_fountain_boneyard(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
-    while let Some(start) = rest.find("/*") {
-        out.push_str(&rest[..start]);
-        let after = &rest[start + 2..];
-        if let Some(end) = after.find("*/") {
-            rest = &after[end + 2..];
-        } else {
-            return out;
+    while !rest.is_empty() {
+        let next_boneyard = rest.find("/*");
+        let next_note = rest.find("[[");
+        match (next_boneyard, next_note) {
+            (Some(b), Some(n)) if n < b => {
+                if let Some(end_rel) = rest[n + 2..].find("]]") {
+                    let end = n + 2 + end_rel + 2;
+                    out.push_str(&rest[..end]);
+                    rest = &rest[end..];
+                } else {
+                    out.push_str(&rest[..b]);
+                    let after = &rest[b + 2..];
+                    if let Some(end) = after.find("*/") {
+                        rest = &after[end + 2..];
+                    } else {
+                        return out;
+                    }
+                }
+            }
+            (Some(b), _) => {
+                out.push_str(&rest[..b]);
+                let after = &rest[b + 2..];
+                if let Some(end) = after.find("*/") {
+                    rest = &after[end + 2..];
+                } else {
+                    return out;
+                }
+            }
+            (None, _) => {
+                out.push_str(rest);
+                break;
+            }
         }
     }
-    out.push_str(rest);
     out
 }
 
@@ -676,10 +702,16 @@ fn append_fountain_notes(out: &mut String, notes: &[ScriptNote]) {
     for note in notes {
         let cleaned = note.text.replace(['\r', '\n'], " ");
         let mut trimmed = cleaned.trim().to_string();
+        while trimmed.contains("/*") {
+            trimmed = trimmed.replace("/*", "/ *");
+        }
         while trimmed.contains("]]") {
             trimmed = trimmed.replace("]]", "] ]");
         }
         if !trimmed.is_empty() {
+            if trimmed.ends_with(']') {
+                trimmed.push(' ');
+            }
             out.push_str(" [[");
             out.push_str(&trimmed);
             out.push_str("]]");

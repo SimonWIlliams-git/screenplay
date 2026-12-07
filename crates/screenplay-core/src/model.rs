@@ -166,6 +166,42 @@ pub enum FontProfile {
     StrictTypewriter10Cpi,
 }
 
+impl FontProfile {
+    /// Font family name emitted to Word `.docx` exports.
+    pub fn docx_font_name(self) -> &'static str {
+        match self {
+            Self::CourierPrime => "Courier Prime",
+            Self::CourierFinalDraftCalibrated | Self::StrictTypewriter10Cpi => "Courier New",
+        }
+    }
+
+    /// Font family name emitted to `.fdx` `<FontSpec Font="..."/>` for standard Courier profiles.
+    pub fn fdx_font_name(self) -> &'static str {
+        match self {
+            Self::CourierPrime => "Courier Prime",
+            Self::CourierFinalDraftCalibrated => "Courier Final Draft",
+            Self::StrictTypewriter10Cpi => "Courier New",
+        }
+    }
+
+    pub fn to_fdx_profile(self) -> &'static str {
+        match self {
+            Self::CourierFinalDraftCalibrated => "CourierFinalDraftCalibrated",
+            Self::CourierPrime => "CourierPrime",
+            Self::StrictTypewriter10Cpi => "StrictTypewriter10Cpi",
+        }
+    }
+
+    pub fn from_fdx_profile(s: &str) -> Option<Self> {
+        match s.trim() {
+            "CourierFinalDraftCalibrated" => Some(Self::CourierFinalDraftCalibrated),
+            "CourierPrime" => Some(Self::CourierPrime),
+            "StrictTypewriter10Cpi" => Some(Self::StrictTypewriter10Cpi),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TextStyle {
     pub bold: bool,

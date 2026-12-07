@@ -516,7 +516,7 @@ fn extract_subdict_str(dict: &str, key: &str) -> Option<String> {
         let rest = &dict[after_idx..];
         if let Some(ch) = rest.chars().next() {
             if !ch.is_whitespace()
-                && !matches!(ch, '/' | '<' | '>' | '[' | ']' | '(' | ')' | '{' | '}' | '%')
+                && !matches!(ch, '\0' | '/' | '<' | '>' | '[' | ']' | '(' | ')' | '{' | '}' | '%')
             {
                 pos = after_idx;
                 continue;

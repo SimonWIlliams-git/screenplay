@@ -1127,6 +1127,8 @@ export const PageEditor: React.FC<PageEditorProps> = ({
     return map;
   }, [doc.tags, doc.blocks.length, showTagHighlights]);
 
+  const prevNotePinsByPageRef = useRef<Map<number, PageNotePin[]>>(new Map());
+
   // Purely pre-compute per-page ScriptNote pin arrays keyed on doc.blocks & layout.pages
   const notePinsByPage = useMemo(() => {
     const noteMetaByBlock = new Map<number, { count: number; color: string }>();
@@ -1140,7 +1142,10 @@ export const PageEditor: React.FC<PageEditorProps> = ({
       }
     }
     const map = new Map<number, PageNotePin[]>();
-    if (noteMetaByBlock.size === 0) return map;
+    if (noteMetaByBlock.size === 0) {
+      prevNotePinsByPageRef.current = map;
+      return map;
+    }
     for (const page of layout.pages) {
       let pins: PageNotePin[] | null = null;
       let seen: Set<number> | null = null;
@@ -1162,9 +1167,25 @@ export const PageEditor: React.FC<PageEditorProps> = ({
         }
       }
       if (pins) {
-        map.set(page.index, pins);
+        const prevPins = prevNotePinsByPageRef.current.get(page.index);
+        if (
+          prevPins &&
+          prevPins.length === pins.length &&
+          prevPins.every(
+            (prev, idx) =>
+              prev.blockIndex === pins![idx].blockIndex &&
+              prev.yPt === pins![idx].yPt &&
+              prev.count === pins![idx].count &&
+              prev.color === pins![idx].color
+          )
+        ) {
+          map.set(page.index, prevPins);
+        } else {
+          map.set(page.index, pins);
+        }
       }
     }
+    prevNotePinsByPageRef.current = map;
     return map;
   }, [doc.blocks, layout.pages]);
 

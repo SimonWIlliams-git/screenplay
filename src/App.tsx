@@ -541,6 +541,7 @@ export const App: React.FC = () => {
       docEditGenRef.current += 1;
       const seq = ++paginationSeqRef.current;
       minValidSeqRef.current = seq;
+      docRef.current = nextDoc;
       setDoc(nextDoc);
       setNotesVersion((v) => v + 1);
       setSceneColorsVersion((v) => v + 1);
@@ -843,7 +844,14 @@ export const App: React.FC = () => {
             : prev
         );
       } else {
-        paginationSeqRef.current += 1;
+        const nextSeq = ++paginationSeqRef.current;
+        minValidSeqRef.current = nextSeq;
+        const slot = pendingDeltaRef.current;
+        if (slot.timer !== null) {
+          window.clearTimeout(slot.timer);
+          slot.timer = null;
+        }
+        slot.queue = slot.queue.filter((q) => q.seq >= nextSeq);
         const prevDoc = docRef.current;
         if (prevDoc) {
           let removedWords = 0;
@@ -1158,7 +1166,30 @@ export const App: React.FC = () => {
           tabId: originTabId || null,
           opToken: opSeq,
         });
-        if (opSeq !== docOpSeqRef.current || originTabId !== latestRef.current.activeTabId) {
+        if (originTabId !== latestRef.current.activeTabId) {
+          // Rust committed the template to originTabId; keep its inactive frontend snapshot in sync.
+          if (originTabId) {
+            const words = countDocWords(bundle.document);
+            setTabs((prev) =>
+              prev.map((t) =>
+                t.id === originTabId
+                  ? {
+                      ...t,
+                      doc: bundle.document,
+                      layout: bundle.layout,
+                      filePath: null,
+                      dirty: false,
+                      selectedBlockIndex: 0,
+                      initialWords: words,
+                      currentWords: words,
+                    }
+                  : t
+              )
+            );
+          }
+          return;
+        }
+        if (opSeq !== docOpSeqRef.current) {
           return;
         }
         applyBundle(bundle);
@@ -1185,6 +1216,7 @@ export const App: React.FC = () => {
       const bundle = await invoke<DocumentBundle>("apply_format_template_cmd", {
         doc: null,
         templateId,
+        tabId: originTabId || null,
         opToken: opSeq,
       });
       if (opSeq !== docOpSeqRef.current || originTabId !== latestRef.current.activeTabId) return;
@@ -2827,6 +2859,8 @@ export const App: React.FC = () => {
     }
   };
 
+  const dualSpellChainRef = useRef<Promise<void>>(Promise.resolve());
+
   const handleReplaceSpellIssue = (
     blockIndex: number,
     start: number,
@@ -2835,15 +2869,40 @@ export const App: React.FC = () => {
     dualSide?: "left" | "right",
     dualParaIndex?: number
   ) => {
-    if (!doc) return;
-    const blk = doc.blocks[blockIndex];
+    const curDoc = docRef.current;
+    if (!curDoc) return;
+    const blk = curDoc.blocks[blockIndex];
     if (!blk) return;
     if (blk.kind === "DualDialogue" && dualSide && dualParaIndex !== undefined) {
-      const target = blk.data[dualSide][dualParaIndex];
-      if (!target) return;
-      const cur = paragraphPlainText(target);
-      const next = cur.slice(0, start) + replacement + cur.slice(start + length);
-      handleUpdateDualDialogue(blockIndex, dualSide, dualParaIndex, next);
+      const originTabId = latestRef.current.activeTabId;
+      dualSpellChainRef.current = dualSpellChainRef.current
+        .catch(() => {})
+        .then(async () => {
+          await flushPendingDelta();
+          if (originTabId !== latestRef.current.activeTabId) return;
+          const latestDoc = docRef.current;
+          if (!latestDoc) return;
+          const latestBlk = latestDoc.blocks[blockIndex];
+          if (!latestBlk || latestBlk.kind !== "DualDialogue") return;
+          const col = [...latestBlk.data[dualSide]];
+          const target = col[dualParaIndex];
+          if (!target) return;
+          const cur = paragraphPlainText(target);
+          const next = cur.slice(0, start) + replacement + cur.slice(start + length);
+          const revId = latestDoc.revisions.active ? latestDoc.revisions.active_set_id : null;
+          col[dualParaIndex] = {
+            ...target,
+            revision_id: revId ?? target.revision_id,
+            runs: applyTextEditPreservingStyles(target.runs, next, revId),
+          };
+          const updatedDual: ContentBlock = {
+            kind: "DualDialogue",
+            data: { ...latestBlk.data, [dualSide]: col },
+          };
+          const blocks = [...latestDoc.blocks];
+          blocks[blockIndex] = updatedDual;
+          await repaginateSpliceDelta({ ...latestDoc, blocks }, blockIndex, 1, [updatedDual], true);
+        });
       return;
     }
     if (blk.kind !== "Paragraph") return;
@@ -2861,6 +2920,7 @@ export const App: React.FC = () => {
       if (opSeq !== docOpSeqRef.current || originTabId !== latestRef.current.activeTabId) return;
       const bundle = await invoke<DocumentBundle>("clear_revisions_cmd", {
         doc: null,
+        tabId: originTabId || null,
         opToken: opSeq,
       });
       if (opSeq !== docOpSeqRef.current || originTabId !== latestRef.current.activeTabId) return;
