@@ -66,7 +66,7 @@ jobs:
           releaseDraft: true
           prerelease: false
           includeUpdaterJson: true
-          args: --config '{"bundle":{"createUpdaterArtifacts":true}}' ${{ matrix.args }}
+          args: --config src-tauri/tauri.release.conf.json ${{ matrix.args }}
 
   publish-cli:
     needs: publish-tauri
@@ -119,11 +119,27 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          VERSION=$(grep -m1 '^version = "' Cargo.toml | cut -d'"' -f2)
+          VERSION=$(node -e "console.log(JSON.parse(require('fs').readFileSync('src-tauri/tauri.conf.json','utf8')).version)")
           TAG="v${VERSION}"
           if [ "$RUNNER_OS" = "Windows" ]; then
             powershell -NoProfile -Command "Compress-Archive -Path '${{ matrix.bin }}' -DestinationPath '${{ matrix.artifact }}' -Force"
           else
             tar -czf "${{ matrix.artifact }}" -C "$(dirname '${{ matrix.bin }}')" "$(basename '${{ matrix.bin }}')"
           fi
-          gh release upload "$TAG" "${{ matrix.artifact }}" --clobber
+          ASSET_NAME=$(basename "${{ matrix.artifact }}")
+          RELEASE_JSON=$(gh api --paginate "repos/${{ github.repository }}/releases?per_page=100" --jq "[.[] | select(.tag_name == \"${TAG}\")][0] // empty")
+          if [ -z "$RELEASE_JSON" ]; then
+            echo "Release for tag ${TAG} not found (including drafts)" >&2
+            exit 1
+          fi
+          RELEASE_ID=$(printf '%s' "$RELEASE_JSON" | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.id);")
+          EXISTING_ASSET_ID=$(printf '%s' "$RELEASE_JSON" | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); const a=(d.assets||[]).find(x=>x.name===process.argv[1]); if(a) console.log(a.id);" "$ASSET_NAME")
+          if [ -n "$EXISTING_ASSET_ID" ]; then
+            gh api -X DELETE "repos/${{ github.repository }}/releases/assets/${EXISTING_ASSET_ID}"
+          fi
+          curl -fsSL -X POST \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            -H "Content-Type: application/octet-stream" \
+            --data-binary "@${{ matrix.artifact }}" \
+            "https://uploads.github.com/repos/${{ github.repository }}/releases/${RELEASE_ID}/assets?name=${ASSET_NAME}" >/dev/null

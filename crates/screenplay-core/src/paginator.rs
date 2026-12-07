@@ -315,6 +315,35 @@ impl PageBuilder {
             (self.current_line_cursor + blank as f64).min(self.max_lines as f64);
     }
 
+    fn scene_continued_body_bounds(doc: &Document) -> (f64, f64) {
+        let action_setting = doc.setting_for_ref(&ElementType::Action);
+        let raw_w = doc.page_layout.page_width_in;
+        let page_w_in = if raw_w.is_finite() {
+            raw_w.max(0.5)
+        } else {
+            8.5
+        };
+        let margin_in = 0.25_f64.min(page_w_in * 0.25);
+        let right_limit = (page_w_in - margin_in).max(margin_in);
+        let usable_w_in = (right_limit - margin_in).max(0.0);
+        let min_box_in = 1.0_f64.min(usable_w_in);
+        let max_left_in = (right_limit - min_box_in).max(margin_in);
+        let raw_left = if action_setting.left_indent_in.is_finite() {
+            action_setting.left_indent_in
+        } else {
+            margin_in
+        };
+        let raw_right = if action_setting.right_indent_in.is_finite() {
+            action_setting.right_indent_in
+        } else {
+            right_limit
+        };
+        let body_left_in = raw_left.max(margin_in).min(max_left_in);
+        let min_right_in = (body_left_in + min_box_in).min(right_limit);
+        let body_right_in = raw_right.max(min_right_in).min(right_limit);
+        (body_left_in, body_right_in)
+    }
+
     /// Flush current page and start the next page.
     /// If `locked_target_label` is `Some(lbl)`, forces the next page's label to `lbl`.
     /// If `doc.locked_pages.pages_locked` and `locked_target_label` is `None`, creates an A-Page (`42A`, `42B`).
@@ -330,6 +359,10 @@ impl PageBuilder {
             && !self.current_lines.is_empty()
         {
             let slot = self.cursor_slot().min(self.max_lines.saturating_sub(1));
+            let (body_left_in, body_right_in) = Self::scene_continued_body_bounds(doc);
+            let cont_w_in = 2.00_f64.min(body_right_in - body_left_in);
+            let cont_x = (body_right_in - cont_w_in) * PT_PER_INCH;
+            let cont_w = cont_w_in * PT_PER_INCH;
             self.push_line_at(
                 PositionedLine {
                     paragraph_id: String::new(),
@@ -343,9 +376,9 @@ impl PageBuilder {
                         revision_id: None,
                     }],
                     line_slot: slot,
-                    x_pt: 5.50 * PT_PER_INCH,
+                    x_pt: cont_x,
                     y_pt: 0.0,
-                    width_pt: 2.00 * PT_PER_INCH,
+                    width_pt: cont_w,
                     alignment: Alignment::Right,
                     scene_number: None,
                     revision_mark: None,
@@ -466,6 +499,9 @@ impl PageBuilder {
             } else {
                 doc.mores_and_continueds.scene_top_text.clone()
             };
+            let (body_left_in, body_right_in) = Self::scene_continued_body_bounds(doc);
+            let body_left_x = body_left_in * PT_PER_INCH;
+            let top_w = (body_right_in - body_left_in) * PT_PER_INCH;
             self.push_line(PositionedLine {
                 paragraph_id: String::new(),
                 block_index: 0,
@@ -478,9 +514,9 @@ impl PageBuilder {
                     revision_id: None,
                 }],
                 line_slot: 0,
-                x_pt: 1.50 * PT_PER_INCH,
+                x_pt: body_left_x,
                 y_pt: 0.0,
-                width_pt: 6.00 * PT_PER_INCH,
+                width_pt: top_w,
                 alignment: Alignment::Left,
                 scene_number: None,
                 revision_mark: None,

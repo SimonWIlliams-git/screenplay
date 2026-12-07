@@ -187,7 +187,14 @@ export const SpellcheckModal: React.FC<{
   onChangeSpellLanguage: (lang: string) => void;
   onAddDictionaryWord: (word: string) => void;
   onRemoveDictionaryWord: (word: string) => void;
-  onReplaceIssue: (blockIndex: number, start: number, length: number, replacement: string) => void;
+  onReplaceIssue: (
+    blockIndex: number,
+    start: number,
+    length: number,
+    replacement: string,
+    dualSide?: "left" | "right",
+    dualParaIndex?: number
+  ) => void;
   onFlushPendingDelta?: () => Promise<void>;
   onJumpToBlock: (blockIndex: number) => void;
   onClose: () => void;
@@ -233,16 +240,17 @@ export const SpellcheckModal: React.FC<{
 
   useEffect(() => {
     if (!spellcheckAvailable) return;
+    let cancelled = false;
     invoke<{ tag: string; label: string; installed: boolean; source: string }[]>(
       "spellcheck_catalog_cmd"
     )
       .then((list) => {
-        if (mountedRef.current && list.length > 0) setCatalog(list);
+        if (!cancelled && mountedRef.current && list.length > 0) setCatalog(list);
       })
       .catch(() => {
         invoke<string[]>("spellcheck_languages_cmd")
           .then((list) => {
-            if (mountedRef.current && list.length > 0) {
+            if (!cancelled && mountedRef.current && list.length > 0) {
               setCatalog(
                 list.map((tag) => ({ tag, label: tag, installed: true, source: "system" }))
               );
@@ -250,6 +258,9 @@ export const SpellcheckModal: React.FC<{
           })
           .catch(() => {});
       });
+    return () => {
+      cancelled = true;
+    };
   }, [spellcheckAvailable]);
 
   const installedLangs = catalog.filter((item) => item.installed);
@@ -588,13 +599,22 @@ export const SpellcheckModal: React.FC<{
                             className="btn"
                             style={{ fontSize: 11, padding: "2px 8px", color: "var(--accent)" }}
                             onClick={() => {
-                              onReplaceIssue(iss.block_index, iss.start, iss.length, sug);
+                              onReplaceIssue(
+                                iss.block_index,
+                                iss.start,
+                                iss.length,
+                                sug,
+                                iss.dual_side,
+                                iss.dual_para_index
+                              );
                               const delta = sug.length - iss.length;
                               setIssues((prev) =>
                                 prev
                                   .filter((_, idx) => idx !== i)
                                   .map((other) =>
                                     other.block_index === iss.block_index &&
+                                    other.dual_side === iss.dual_side &&
+                                    other.dual_para_index === iss.dual_para_index &&
                                     other.start > iss.start
                                       ? { ...other, start: other.start + delta }
                                       : other

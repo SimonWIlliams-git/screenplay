@@ -371,4 +371,45 @@ export const frontendTestCases: { name: string; run: () => void }[] = [
       assertEq(nextElementOnTab("Dialogue", true), "Parenthetical", "Shift+Tab steps back from Dialogue to Parenthetical");
     },
   },
+  {
+    name: "richRuns: UTF-16 DOM offsets with emoji & surrogate-pair boundary safety",
+    run: () => {
+      // "Hi 🎬 world" -> UTF-16 length: "Hi " (3) + "🎬" (2) + " world" (6) = 11
+      const sample = "Hi 🎬 world";
+      const startOfWorld = sample.indexOf("world"); // 6 in UTF-16 (not 5 code points!)
+      const bolded = toggleRunStyle([plainRun(sample)], "bold", startOfWorld, startOfWorld + 5, null);
+      assertEq(bolded.length, 2, "prefix and bolded word after emoji");
+      assertEq(bolded[0].text, "Hi 🎬 ", "emoji stays uncorrupted in prefix");
+      assertEq(bolded[0].style.bold, false, "prefix unbolded");
+      assertEq(bolded[1].text, "world", "exact UTF-16 word selected for bold");
+      assertEq(bolded[1].style.bold, true, "target word bolded");
+
+      // Splitting/toggling at a mid-surrogate UTF-16 offset must snap rather than split surrogate pair
+      const midEmoji = 4; // inside "🎬" (3..5)
+      const [before, after] = splitRunsAt(bolded, midEmoji);
+      assertEq(before.map((r) => r.text).join(""), "Hi ", "split snaps left of surrogate pair");
+      assertEq(after.map((r) => r.text).join(""), "🎬 world", "surrogate pair remains intact in suffix");
+
+      // Emoji swap sharing high surrogate (🎬 0xD83C 0xDFAC -> 🎥 0xD83C 0xDFA5) must not slice surrogate
+      const edited = applyTextEditPreservingStyles(bolded, "Hi 🎥 world", 7);
+      assertEq(edited.map((r) => r.text).join(""), "Hi 🎥 world", "new emoji intact");
+      assertEq(edited[1].text, "🎥", "replaced emoji gets revision without dangling high surrogate");
+      assertEq(edited[1].revision_id, 7, "new emoji marked with active revision");
+      assertEq(edited[2].text, " ", "space preserved");
+      assertEq(edited[3].text, "world", "trailing styled run preserved");
+      assertEq(edited[3].style.bold, true, "trailing bold preserved");
+
+      // Deletion immediately before/after an emoji under active revision must keep surrogate pair intact
+      const delBefore = applyTextEditPreservingStyles([plainRun("A🎬B")], "🎬B", 7);
+      assertEq(delBefore[0].text, "🎬", "deletion before emoji marks complete surrogate pair");
+      assertEq(delBefore[0].revision_id, 7, "emoji marked revised after preceding deletion");
+      assertEq(delBefore[1].text, "B", "trailing character keeps original revision");
+      assertEq(delBefore[1].revision_id, null, "trailing character stays unrevised");
+
+      const delAfter = applyTextEditPreservingStyles([plainRun("🎬B")], "🎬", 7);
+      assertEq(delAfter.length, 1, "deletion after emoji keeps single intact emoji run");
+      assertEq(delAfter[0].text, "🎬", "complete surrogate pair preserved after trailing deletion");
+      assertEq(delAfter[0].revision_id, 7, "emoji marked revised after trailing deletion");
+    },
+  },
 ];

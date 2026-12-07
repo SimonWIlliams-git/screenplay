@@ -495,26 +495,56 @@ fn parse_name_field(dict: &str, key: &str) -> Option<String> {
     None
 }
 
-fn extract_subdict_str(dict: &str, key: &str) -> Option<String> {
-    let pos = dict.find(key)?;
-    let rest = &dict[pos + key.len()..];
-    let open = rest.find("<<")?;
-    let bytes = rest.as_bytes();
-    let mut depth = 0i32;
-    let mut i = open;
-    while i + 1 < bytes.len() {
-        if bytes[i] == b'<' && bytes[i + 1] == b'<' {
-            depth += 1;
-            i += 2;
-        } else if bytes[i] == b'>' && bytes[i + 1] == b'>' {
-            depth -= 1;
-            i += 2;
-            if depth == 0 {
-                return Some(rest[open..i].to_string());
+fn skip_pdf_space_and_comments(mut s: &str) -> &str {
+    loop {
+        s = s.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '\0' || c == '\x0C');
+        if let Some(after_pct) = s.strip_prefix('%') {
+            match after_pct.find(['\r', '\n']) {
+                Some(nl) => s = &after_pct[nl + 1..],
+                None => return "",
             }
         } else {
-            i += 1;
+            return s;
         }
+    }
+}
+
+fn extract_subdict_str(dict: &str, key: &str) -> Option<String> {
+    let mut pos = 0usize;
+    while let Some(rel) = dict[pos..].find(key) {
+        let after_idx = pos + rel + key.len();
+        let rest = &dict[after_idx..];
+        if let Some(ch) = rest.chars().next() {
+            if !ch.is_whitespace()
+                && !matches!(ch, '\0' | '/' | '<' | '>' | '[' | ']' | '(' | ')' | '{' | '}' | '%')
+            {
+                pos = after_idx;
+                continue;
+            }
+        }
+        let trimmed = skip_pdf_space_and_comments(rest);
+        if !trimmed.starts_with("<<") {
+            pos = after_idx;
+            continue;
+        }
+        let bytes = trimmed.as_bytes();
+        let mut depth = 0i32;
+        let mut i = 0;
+        while i + 1 < bytes.len() {
+            if bytes[i] == b'<' && bytes[i + 1] == b'<' {
+                depth += 1;
+                i += 2;
+            } else if bytes[i] == b'>' && bytes[i + 1] == b'>' {
+                depth -= 1;
+                i += 2;
+                if depth == 0 {
+                    return Some(trimmed[..i].to_string());
+                }
+            } else {
+                i += 1;
+            }
+        }
+        return None;
     }
     None
 }
@@ -1131,6 +1161,22 @@ mod tests {
         let pdf_r4 = build_synthetic_encrypted_pdf(&enc4, &id0, &stream4, true);
         let doc4 = crate::pdf_import::import_pdf(&pdf_r4).expect("import R4 AES-128 PDF");
         assert!(doc4
+            .blocks
+            .iter()
+            .any(|b| matches!(b, crate::model::ContentBlock::Paragraph(p) if p.element_type == crate::model::ElementType::Character && p.plain_text() == "MARA")));
+
+        // 3b. `/CF` subdict lookup must ignore prefix collisions like `/CFM` or `/CF2` appearing earlier
+        //     and must allow PDF `%` comments between `/CF` and `<<`.
+        let enc4_prefix = format!(
+            "<< /Filter /Standard /V 4 /R 4 /Length 128 /CFM /V2 /CF2 << /Foo /Bar >> /CF % crypt filter\n << /StdCF << /CFM /AESV2 /Length 16 >> >> /StmF /StdCF /StrF /StdCF /O <{}> /U <{}> /P {} >>",
+            to_hex(&o_bytes),
+            to_hex(&u3),
+            p_r3
+        );
+        let pdf_r4_prefix = build_synthetic_encrypted_pdf(&enc4_prefix, &id0, &stream4, true);
+        let doc4_prefix = crate::pdf_import::import_pdf(&pdf_r4_prefix)
+            .expect("import R4 AES-128 PDF with /CFM /CF2 preceding /CF");
+        assert!(doc4_prefix
             .blocks
             .iter()
             .any(|b| matches!(b, crate::model::ContentBlock::Paragraph(p) if p.element_type == crate::model::ElementType::Character && p.plain_text() == "MARA")));

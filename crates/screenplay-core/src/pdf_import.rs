@@ -34,7 +34,7 @@ pub fn import_pdf(pdf_bytes: &[u8]) -> Result<Document, String> {
     let mut raw_pages: Vec<Vec<PdfStyledFragment>> = if !universal_pages.is_empty() {
         universal_pages.into_iter().map(|p| p.fragments).collect()
     } else {
-        extract_pdf_styled_pages(pdf_bytes)
+        extract_pdf_styled_pages(pdf_bytes)?
     };
 
     if raw_pages.is_empty() {

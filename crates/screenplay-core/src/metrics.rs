@@ -344,6 +344,7 @@ pub fn choose_split_point(
     min_after: usize,
     prefer_sentences: bool,
 ) -> Option<usize> {
+    let min_before = min_before.max(1);
     let total = lines.len();
     if total < min_before + min_after || available_lines < min_before {
         return None;
@@ -432,7 +433,8 @@ pub fn split_runs_at_sentence_with_wrapped(
     min_after: usize,
     allow_ellipsis: bool,
 ) -> Option<(Vec<WrappedLine>, Vec<TextRun>, Vec<WrappedLine>)> {
-    if available_lines < min_before || available_lines == 0 {
+    let min_before = min_before.max(1);
+    if available_lines < min_before {
         return None;
     }
 
@@ -493,7 +495,7 @@ pub fn split_runs_at_sentence_with_wrapped(
     if max_lines_before < min_before {
         return None;
     }
-    let max_char_end = line_char_ends[max_lines_before - 1];
+    let max_char_end = *line_char_ends.get(max_lines_before - 1)?;
     let first_alnum = chars.iter().position(|c| c.is_alphanumeric());
 
     // Scan backward from `max_char_end` down to `min_char_end`, trying each sentence boundary

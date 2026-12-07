@@ -67,6 +67,38 @@ interface PageLinesLayerProps {
   onOpenNotesForBlock: (blockIndex: number) => void;
 }
 
+function areNotePinsEqual(a: PageNotePin[], b: PageNotePin[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (
+      a[i].blockIndex !== b[i].blockIndex ||
+      a[i].yPt !== b[i].yPt ||
+      a[i].count !== b[i].count ||
+      a[i].color !== b[i].color
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function arePageLinesLayerPropsEqual(
+  prev: PageLinesLayerProps,
+  next: PageLinesLayerProps
+): boolean {
+  const keys = Object.keys(next) as (keyof PageLinesLayerProps)[];
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    if (k === "notePins") {
+      if (!areNotePinsEqual(prev.notePins, next.notePins)) return false;
+    } else if (!Object.is(prev[k], next[k])) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function renderHighlightedTextPure(
   text: string,
   blockIndex: number | undefined,
@@ -536,5 +568,6 @@ export const PageLinesLayer: React.FC<PageLinesLayerProps> = React.memo(
         ))}
       </>
     );
-  }
+  },
+  arePageLinesLayerPropsEqual
 );

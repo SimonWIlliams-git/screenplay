@@ -164,23 +164,7 @@ pub fn replace_all_text(
     let mut count = 0usize;
 
     let mut process_para = |p: &mut Paragraph| {
-        let mut para_changed = false;
-        for run in &mut p.runs {
-            let (new_txt, n) = replace_in_str(&run.text, needle, replacement, case_sensitive);
-            if n > 0 {
-                run.text = new_txt;
-                if let Some(rev) = active_rev {
-                    run.revision_id = Some(rev);
-                }
-                count += n;
-                para_changed = true;
-            }
-        }
-        if para_changed {
-            if let Some(rev) = active_rev {
-                p.revision_id = Some(rev);
-            }
-        }
+        count += replace_in_paragraph_runs(p, needle, replacement, case_sensitive, false, active_rev);
     };
 
     for block in &mut doc.blocks {
@@ -203,53 +187,55 @@ pub fn replace_all_text(
     count
 }
 
-fn replace_in_str(
-    haystack: &str,
-    needle: &str,
-    replacement: &str,
-    case_sensitive: bool,
-) -> (String, usize) {
-    replace_in_str_opts(haystack, needle, replacement, case_sensitive, false)
+fn push_run_coalesced(out: &mut Vec<crate::model::TextRun>, run: crate::model::TextRun) {
+    if run.text.is_empty() {
+        return;
+    }
+    if let Some(last) = out.last_mut() {
+        if last.style == run.style
+            && last.revision_id == run.revision_id
+            && last.color == run.color
+            && last.font == run.font
+            && last.size == run.size
+        {
+            last.text.push_str(&run.text);
+            return;
+        }
+    }
+    out.push(run);
 }
 
-fn replace_word_in_str(
+/// Find non-overlapping UTF-8 byte match ranges `(start, end)` in `haystack`.
+/// When `whole_word` is `true`, boundary checks apply only on edges where `needle`'s
+/// boundary character is itself a word character (`is_alphanumeric() || '_'`).
+fn find_matches_in_str(
     haystack: &str,
     needle: &str,
-    replacement: &str,
-    case_sensitive: bool,
-) -> (String, usize) {
-    replace_in_str_opts(haystack, needle, replacement, case_sensitive, true)
-}
-
-fn replace_in_str_opts(
-    haystack: &str,
-    needle: &str,
-    replacement: &str,
     case_sensitive: bool,
     whole_word: bool,
-) -> (String, usize) {
-    if needle.is_empty() {
-        return (haystack.to_string(), 0);
+) -> Vec<(usize, usize)> {
+    if needle.is_empty() || haystack.is_empty() {
+        return Vec::new();
     }
     if case_sensitive && !whole_word {
-        let n = haystack.matches(needle).count();
-        if n == 0 {
-            return (haystack.to_string(), 0);
-        }
-        return (haystack.replace(needle, replacement), n);
+        return haystack
+            .match_indices(needle)
+            .map(|(start, m)| (start, start + m.len()))
+            .collect();
     }
 
-    // Zero-allocation ASCII fast path (covers ~98% of screenplay runs without 5 temporary Vecs!)
+    let is_word_char = |c: char| c.is_alphanumeric() || c == '_';
+    let require_left = whole_word && needle.chars().next().is_some_and(is_word_char);
+    let require_right = whole_word && needle.chars().next_back().is_some_and(is_word_char);
+
     if haystack.is_ascii() && needle.is_ascii() {
         let hb = haystack.as_bytes();
         let nb = needle.as_bytes();
         if nb.len() > hb.len() {
-            return (haystack.to_string(), 0);
+            return Vec::new();
         }
         let is_ascii_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
-        let mut out: Option<String> = None;
-        let mut count = 0usize;
-        let mut last = 0usize;
+        let mut ranges = Vec::new();
         let mut i = 0usize;
         while i + nb.len() <= hb.len() {
             let matches = if case_sensitive {
@@ -258,47 +244,31 @@ fn replace_in_str_opts(
                 hb[i..i + nb.len()].eq_ignore_ascii_case(nb)
             };
             if matches {
-                let boundary_ok = if whole_word {
-                    let left_ok = i == 0 || !is_ascii_word(hb[i - 1]);
-                    let right_ok = i + nb.len() >= hb.len() || !is_ascii_word(hb[i + nb.len()]);
-                    left_ok && right_ok
-                } else {
-                    true
-                };
-                if boundary_ok {
-                    let buf = out.get_or_insert_with(|| String::with_capacity(haystack.len()));
-                    buf.push_str(&haystack[last..i]);
-                    buf.push_str(replacement);
-                    last = i + nb.len();
-                    count += 1;
+                let left_ok = !require_left || i == 0 || !is_ascii_word(hb[i - 1]);
+                let right_ok =
+                    !require_right || i + nb.len() >= hb.len() || !is_ascii_word(hb[i + nb.len()]);
+                if left_ok && right_ok {
+                    ranges.push((i, i + nb.len()));
                     i += nb.len();
                     continue;
                 }
             }
             i += 1;
         }
-        return match out {
-            Some(mut buf) => {
-                buf.push_str(&haystack[last..]);
-                (buf, count)
-            }
-            None => (haystack.to_string(), 0),
-        };
+        return ranges;
     }
 
-    let is_word_char = |c: char| c.is_alphanumeric() || c == '_';
-    let h_chars: Vec<char> = haystack.chars().collect();
+    let h_chars_with_bytes: Vec<(usize, char)> = haystack.char_indices().collect();
+    let h_chars: Vec<char> = h_chars_with_bytes.iter().map(|&(_, c)| c).collect();
     let lower_n: Vec<char> = if case_sensitive {
         needle.chars().collect()
     } else {
         needle.to_lowercase().chars().collect()
     };
     if lower_n.is_empty() {
-        return (haystack.to_string(), 0);
+        return Vec::new();
     }
 
-    // Build lowered char stream alongside the original char index each lowered char came from,
-    // so Unicode 1-to-N case expansions (e.g. 'İ' -> "i\u{307}") never desynchronize indices!
     let mut flat_lower: Vec<char> = Vec::with_capacity(h_chars.len());
     let mut orig_start_for_lower: Vec<usize> = Vec::with_capacity(h_chars.len());
     let mut orig_end_for_lower: Vec<usize> = Vec::with_capacity(h_chars.len());
@@ -317,46 +287,149 @@ fn replace_in_str_opts(
     }
 
     let n_len = lower_n.len();
-    let mut out = String::with_capacity(haystack.len());
-    let mut count = 0usize;
+    let mut ranges = Vec::new();
     let mut li = 0usize;
-    let mut last_orig_copied = 0usize;
+    let mut last_match_orig_end = 0usize;
 
     while li + n_len <= flat_lower.len() {
         let orig_s = orig_start_for_lower[li];
         let orig_e = orig_end_for_lower[li + n_len - 1];
-        let aligned = orig_s >= last_orig_copied
+        let aligned = orig_s >= last_match_orig_end
             && (li == 0 || orig_start_for_lower[li - 1] != orig_s)
             && (li + n_len == flat_lower.len() || orig_start_for_lower[li + n_len] != orig_e - 1);
         if aligned && flat_lower[li..li + n_len] == lower_n[..] {
-            let boundary_ok = if whole_word {
-                let left_ok = orig_s == 0 || !is_word_char(h_chars[orig_s - 1]);
-                let right_ok = orig_e >= h_chars.len() || !is_word_char(h_chars[orig_e]);
-                left_ok && right_ok
-            } else {
-                true
-            };
-            if boundary_ok {
-                for &ch in &h_chars[last_orig_copied..orig_s] {
-                    out.push(ch);
-                }
-                out.push_str(replacement);
-                last_orig_copied = orig_e;
-                count += 1;
+            let left_ok = !require_left || orig_s == 0 || !is_word_char(h_chars[orig_s - 1]);
+            let right_ok =
+                !require_right || orig_e >= h_chars.len() || !is_word_char(h_chars[orig_e]);
+            if left_ok && right_ok {
+                let byte_s = h_chars_with_bytes[orig_s].0;
+                let byte_e = if orig_e < h_chars_with_bytes.len() {
+                    h_chars_with_bytes[orig_e].0
+                } else {
+                    haystack.len()
+                };
+                ranges.push((byte_s, byte_e));
+                last_match_orig_end = orig_e;
                 li += n_len;
                 continue;
             }
         }
         li += 1;
     }
+    ranges
+}
 
-    if count == 0 {
-        return (haystack.to_string(), 0);
+/// Replace all matches in a paragraph's `runs`, supporting cross-run matches while
+/// preserving per-run styles (`style`, `color`, `font`, `size`, `revision_id`).
+fn replace_in_paragraph_runs(
+    p: &mut Paragraph,
+    needle: &str,
+    replacement: &str,
+    case_sensitive: bool,
+    whole_word: bool,
+    active_rev: Option<u32>,
+) -> usize {
+    let full_text = p.plain_text();
+    let matches = find_matches_in_str(&full_text, needle, case_sensitive, whole_word);
+    if matches.is_empty() {
+        return 0;
     }
-    for &ch in &h_chars[last_orig_copied..] {
-        out.push(ch);
+
+    let mut orig_spans: Vec<(usize, usize, usize)> = Vec::with_capacity(p.runs.len());
+    let mut cursor = 0usize;
+    for (idx, r) in p.runs.iter().enumerate() {
+        let end = cursor + r.text.len();
+        orig_spans.push((cursor, end, idx));
+        cursor = end;
     }
-    (out, count)
+
+    let mut out: Vec<crate::model::TextRun> = Vec::with_capacity(p.runs.len());
+    let mut pos = 0usize;
+    let mut span_cursor = 0usize;
+
+    let emit_untouched = |from: usize,
+                          to: usize,
+                          span_cursor: &mut usize,
+                          out: &mut Vec<crate::model::TextRun>| {
+        if from >= to {
+            return;
+        }
+        while *span_cursor < orig_spans.len() && orig_spans[*span_cursor].1 <= from {
+            *span_cursor += 1;
+        }
+        let mut i = *span_cursor;
+        while i < orig_spans.len() {
+            let (r_start, r_end, r_idx) = orig_spans[i];
+            if r_start >= to {
+                break;
+            }
+            let s = from.max(r_start) - r_start;
+            let e = to.min(r_end) - r_start;
+            if s < e {
+                let src = &p.runs[r_idx];
+                push_run_coalesced(
+                    out,
+                    crate::model::TextRun {
+                        text: src.text[s..e].to_string(),
+                        style: src.style,
+                        revision_id: src.revision_id,
+                        color: src.color.clone(),
+                        font: src.font.clone(),
+                        size: src.size,
+                    },
+                );
+            }
+            if r_end <= to {
+                *span_cursor = i + 1;
+            }
+            i += 1;
+        }
+    };
+
+    for &(m_start, m_end) in &matches {
+        emit_untouched(pos, m_start, &mut span_cursor, &mut out);
+        if !replacement.is_empty() {
+            while span_cursor < orig_spans.len() && orig_spans[span_cursor].1 <= m_start {
+                span_cursor += 1;
+            }
+            let owner_idx = orig_spans
+                .get(span_cursor)
+                .map(|&(_, _, idx)| idx)
+                .unwrap_or(0);
+            let owner = &p.runs[owner_idx];
+            push_run_coalesced(
+                &mut out,
+                crate::model::TextRun {
+                    text: replacement.to_string(),
+                    style: owner.style,
+                    revision_id: active_rev.or(owner.revision_id),
+                    color: owner.color.clone(),
+                    font: owner.font.clone(),
+                    size: owner.size,
+                },
+            );
+        }
+        pos = m_end;
+    }
+    emit_untouched(pos, full_text.len(), &mut span_cursor, &mut out);
+
+    if out.is_empty() {
+        let base = p.runs.first();
+        out.push(crate::model::TextRun {
+            text: String::new(),
+            style: base.map(|r| r.style).unwrap_or_default(),
+            revision_id: active_rev,
+            color: base.and_then(|r| r.color.clone()),
+            font: base.and_then(|r| r.font.clone()),
+            size: base.and_then(|r| r.size),
+        });
+    }
+
+    p.runs = out;
+    if let Some(rev) = active_rev {
+        p.revision_id = Some(rev);
+    }
+    matches.len()
 }
 
 /// Compare the current screenplay against a previous draft (`baseline`).
@@ -601,23 +674,7 @@ pub fn rename_character(
         } else if also_in_body
             && matches!(p.element_type, ElementType::Action | ElementType::Dialogue)
         {
-            let mut changed = false;
-            for r in &mut p.runs {
-                let (next_txt, n) = replace_word_in_str(&r.text, &old_base, &new_base, false);
-                if n > 0 {
-                    r.text = next_txt;
-                    if let Some(rev) = active_rev {
-                        r.revision_id = Some(rev);
-                    }
-                    count += n;
-                    changed = true;
-                }
-            }
-            if changed {
-                if let Some(rev) = active_rev {
-                    p.revision_id = Some(rev);
-                }
-            }
+            count += replace_in_paragraph_runs(p, &old_base, &new_base, false, true, active_rev);
         }
     };
 
@@ -659,12 +716,7 @@ pub fn rename_location(doc: &mut Document, old_loc: &str, new_loc: &str) -> usiz
     for blk in &mut doc.blocks {
         if let ContentBlock::Paragraph(p) = blk {
             if p.element_type == ElementType::SceneHeading {
-                let txt = p.plain_text();
-                let (next_txt, n) = replace_in_str(&txt, &old_u, &new_u, false);
-                if n > 0 {
-                    p.set_plain_text(next_txt, active_rev);
-                    count += n;
-                }
+                count += replace_in_paragraph_runs(p, &old_u, &new_u, false, true, active_rev);
             }
         }
     }
@@ -691,20 +743,17 @@ fn slice_runs_utf16(runs: &[crate::model::TextRun], lo: usize, hi: usize) -> Vec
             }
         }
         if !kept.is_empty() {
-            if let Some(last) = out.last_mut() {
-                if last.style == r.style && last.revision_id == r.revision_id {
-                    last.text.push_str(&kept);
-                    continue;
-                }
-            }
-            out.push(crate::model::TextRun {
-                text: kept,
-                style: r.style,
-                revision_id: r.revision_id,
-                color: r.color.clone(),
-                font: r.font.clone(),
-                size: r.size,
-            });
+            push_run_coalesced(
+                &mut out,
+                crate::model::TextRun {
+                    text: kept,
+                    style: r.style,
+                    revision_id: r.revision_id,
+                    color: r.color.clone(),
+                    font: r.font.clone(),
+                    size: r.size,
+                },
+            );
         }
     }
     out
@@ -780,13 +829,7 @@ pub fn delete_text_range(
         let total_u16: usize = sp.runs.iter().map(|r| r.text.encode_utf16().count()).sum();
         let mut merged = slice_runs_utf16(&sp.runs, 0, so.min(total_u16));
         for r in suffix_runs {
-            if let Some(last) = merged.last_mut() {
-                if last.style == r.style && last.revision_id == r.revision_id {
-                    last.text.push_str(&r.text);
-                    continue;
-                }
-            }
-            merged.push(r);
+            push_run_coalesced(&mut merged, r);
         }
         if merged.is_empty() {
             merged.push(crate::model::TextRun::plain(""));

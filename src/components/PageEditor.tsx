@@ -1127,65 +1127,70 @@ export const PageEditor: React.FC<PageEditorProps> = ({
     return map;
   }, [doc.tags, doc.blocks.length, showTagHighlights]);
 
-  // Pre-compute per-page ScriptNote pin arrays so unchanged pages receive a stable array reference!
-  const notePinsCacheRef = useRef<Map<number, { page: LayoutDocument["pages"][0]; pins: PageNotePin[] }>>(
-    new Map()
-  );
-  // Keyed on `notesVersion` (incremented only on note/structural/document changes) so ordinary typing
-  // never linearly rescans all ~3,000 blocks just to rebuild ScriptNote pins!
-  const noteMetaByBlock = useMemo(() => {
-    const m = new Map<number, { count: number; color: string }>();
+  const prevNotePinsByPageRef = useRef<Map<number, PageNotePin[]>>(new Map());
+
+  // Purely pre-compute per-page ScriptNote pin arrays keyed on doc.blocks & layout.pages
+  const notePinsByPage = useMemo(() => {
+    const noteMetaByBlock = new Map<number, { count: number; color: string }>();
     for (let i = 0; i < doc.blocks.length; i++) {
       const blk = doc.blocks[i];
       if (blk.kind === "Paragraph" && blk.data.notes.length > 0) {
-        m.set(i, {
+        noteMetaByBlock.set(i, {
           count: blk.data.notes.length,
           color: blk.data.notes[0].color || "#FFE680",
         });
       }
     }
-    return m;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [notesVersion]);
-  const noteMetaSignature = useMemo(() => {
-    if (noteMetaByBlock.size === 0) return "";
-    let sig = "";
-    noteMetaByBlock.forEach((v, k) => {
-      sig += `${k}:${v.count}:${v.color}|`;
-    });
-    return sig;
-  }, [noteMetaByBlock]);
-  const prevNoteSigRef = useRef("");
-  if (prevNoteSigRef.current !== noteMetaSignature) {
-    prevNoteSigRef.current = noteMetaSignature;
-    notePinsCacheRef.current.clear();
-  }
-
-  const getStableNotePinsForPage = (page: LayoutDocument["pages"][0]): PageNotePin[] => {
-    if (noteMetaByBlock.size === 0) return EMPTY_NOTE_PINS;
-    const cached = notePinsCacheRef.current.get(page.index);
-    if (cached && cached.page === page) return cached.pins;
-    let pins: PageNotePin[] = EMPTY_NOTE_PINS;
-    let seen: Set<number> | null = null;
-    for (const line of page.lines) {
-      if (line.kind !== "Content") continue;
-      const info = noteMetaByBlock.get(line.block_index);
-      if (info) {
-        if (!seen) seen = new Set<number>();
-        if (!seen.has(line.block_index)) {
-          seen.add(line.block_index);
-          if (pins === EMPTY_NOTE_PINS) pins = [];
-          pins.push({
-            blockIndex: line.block_index,
-            yPt: line.y_pt,
-            count: info.count,
-            color: info.color,
-          });
+    const map = new Map<number, PageNotePin[]>();
+    if (noteMetaByBlock.size === 0) {
+      prevNotePinsByPageRef.current = map;
+      return map;
+    }
+    for (const page of layout.pages) {
+      let pins: PageNotePin[] | null = null;
+      let seen: Set<number> | null = null;
+      for (const line of page.lines) {
+        if (line.kind !== "Content") continue;
+        const info = noteMetaByBlock.get(line.block_index);
+        if (info) {
+          if (!seen) seen = new Set<number>();
+          if (!seen.has(line.block_index)) {
+            seen.add(line.block_index);
+            if (!pins) pins = [];
+            pins.push({
+              blockIndex: line.block_index,
+              yPt: line.y_pt,
+              count: info.count,
+              color: info.color,
+            });
+          }
+        }
+      }
+      if (pins) {
+        const prevPins = prevNotePinsByPageRef.current.get(page.index);
+        if (
+          prevPins &&
+          prevPins.length === pins.length &&
+          prevPins.every(
+            (prev, idx) =>
+              prev.blockIndex === pins![idx].blockIndex &&
+              prev.yPt === pins![idx].yPt &&
+              prev.count === pins![idx].count &&
+              prev.color === pins![idx].color
+          )
+        ) {
+          map.set(page.index, prevPins);
+        } else {
+          map.set(page.index, pins);
         }
       }
     }
-    notePinsCacheRef.current.set(page.index, { page, pins });
-    return pins;
+    prevNotePinsByPageRef.current = map;
+    return map;
+  }, [doc.blocks, layout.pages]);
+
+  const getStableNotePinsForPage = (page: LayoutDocument["pages"][0]): PageNotePin[] => {
+    return notePinsByPage.get(page.index) ?? EMPTY_NOTE_PINS;
   };
 
   // Compute paper surface colors for White / Warm / Night paper themes
@@ -1254,15 +1259,25 @@ export const PageEditor: React.FC<PageEditorProps> = ({
     (e: React.MouseEvent, line: PositionedLine) => {
       e.preventDefault();
       const pt = getCaretPointFromMouse(e.clientX, e.clientY);
+      const offset = pt ? pt.offset : line.char_start ?? 0;
+      const curSel =
+        selectedBlockIndex === line.block_index && inlineRef.current
+          ? {
+              selectionStart: inlineRef.current.selectionStart ?? offset,
+              selectionEnd: inlineRef.current.selectionEnd ?? offset,
+            }
+          : { selectionStart: offset, selectionEnd: offset };
       onSelectBlock(line.block_index);
       setContextMenu({
         x: e.clientX,
         y: e.clientY,
         blockIndex: line.block_index,
-        caretOffset: pt ? pt.offset : line.char_start ?? 0,
+        caretOffset: offset,
+        selectionStart: curSel.selectionStart,
+        selectionEnd: curSel.selectionEnd,
       });
     },
-    [getCaretPointFromMouse, onSelectBlock]
+    [getCaretPointFromMouse, onSelectBlock, selectedBlockIndex]
   );
 
   return (
@@ -1481,6 +1496,8 @@ export const PageEditor: React.FC<PageEditorProps> = ({
                       onContextMenu={(e) => {
                         e.preventDefault();
                         const pt = getCaretPointFromMouse(e.clientX, e.clientY);
+                        const selStart = e.currentTarget.selectionStart ?? 0;
+                        const selEnd = e.currentTarget.selectionEnd ?? selStart;
                         setContextMenu({
                           x: e.clientX,
                           y: e.clientY,
@@ -1488,7 +1505,9 @@ export const PageEditor: React.FC<PageEditorProps> = ({
                           caretOffset:
                             pt && pt.blockIndex === selectedBlockIndex
                               ? pt.offset
-                              : e.currentTarget.selectionStart ?? 0,
+                              : selStart,
+                          selectionStart: selStart,
+                          selectionEnd: selEnd,
                         });
                       }}
                       spellCheck={false}
@@ -1639,8 +1658,8 @@ export const PageEditor: React.FC<PageEditorProps> = ({
             doc={doc}
             language={language}
             selectedBlockIndex={selectedBlockIndex}
-            selectionStart={inlineRef.current?.selectionStart ?? 0}
-            selectionEnd={inlineRef.current?.selectionEnd ?? 0}
+            selectionStart={contextMenu.selectionStart}
+            selectionEnd={contextMenu.selectionEnd}
             activeSpellIssues={activeSpellIssues}
             hasCrossSelection={!!crossSelection}
             onClose={() => setContextMenu(null)}

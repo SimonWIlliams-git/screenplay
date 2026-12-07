@@ -18,11 +18,36 @@ pub struct SpellIssue {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScriptSpellIssue {
     pub block_index: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dual_side: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dual_para_index: Option<usize>,
     pub start: usize,
     pub length: usize,
     pub word: String,
     pub context: String,
     pub suggestions: Vec<String>,
+}
+
+fn iter_doc_paragraphs(
+    doc: &Document,
+) -> impl Iterator<Item = (usize, Option<&'static str>, Option<usize>, &screenplay_core::model::Paragraph)> {
+    doc.blocks.iter().enumerate().flat_map(|(block_idx, blk)| match blk {
+        ContentBlock::Paragraph(p) => vec![(block_idx, None, None, p)].into_iter(),
+        ContentBlock::DualDialogue(dd) => dd
+            .left
+            .iter()
+            .enumerate()
+            .map(|(pi, p)| (block_idx, Some("left"), Some(pi), p))
+            .chain(
+                dd.right
+                    .iter()
+                    .enumerate()
+                    .map(|(pi, p)| (block_idx, Some("right"), Some(pi), p)),
+            )
+            .collect::<Vec<_>>()
+            .into_iter(),
+    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -715,33 +740,33 @@ fn check_document_with_spellbook(
     let extra_wl = build_extra_whitelist(custom_words, &[], Some(doc));
     let mut word_cache: HashMap<String, Option<Vec<String>>> = HashMap::with_capacity(1024);
     let mut results = Vec::new();
-    for (block_idx, blk) in doc.blocks.iter().enumerate() {
+    for (block_idx, dual_side, dual_para_index, p) in iter_doc_paragraphs(doc) {
         if results.len() >= 300 {
             break;
         }
-        if let ContentBlock::Paragraph(p) = blk {
-            let txt = p.plain_text();
-            if txt.trim().is_empty() {
-                continue;
-            }
-            let para_issues =
-                check_with_spellbook_cached(dict, &txt, &extra_wl, 5, Some(&mut word_cache));
-            if para_issues.is_empty() {
-                continue;
-            }
-            let preview: String = txt.chars().take(90).collect();
-            for iss in para_issues {
-                results.push(ScriptSpellIssue {
-                    block_index: block_idx,
-                    start: iss.start,
-                    length: iss.length,
-                    word: iss.word,
-                    context: preview.clone(),
-                    suggestions: iss.suggestions,
-                });
-                if results.len() >= 300 {
-                    break;
-                }
+        let txt = p.plain_text();
+        if txt.trim().is_empty() {
+            continue;
+        }
+        let para_issues =
+            check_with_spellbook_cached(dict, &txt, &extra_wl, 5, Some(&mut word_cache));
+        if para_issues.is_empty() {
+            continue;
+        }
+        let preview: String = txt.chars().take(90).collect();
+        for iss in para_issues {
+            results.push(ScriptSpellIssue {
+                block_index: block_idx,
+                dual_side: dual_side.map(str::to_string),
+                dual_para_index,
+                start: iss.start,
+                length: iss.length,
+                word: iss.word,
+                context: preview.clone(),
+                suggestions: iss.suggestions,
+            });
+            if results.len() >= 300 {
+                break;
             }
         }
     }
@@ -1013,38 +1038,40 @@ mod platform_impl {
                                         build_extra_whitelist(&custom_words, &[], Some(&doc));
                                     let mut suggest_cache: HashMap<String, Vec<String>> =
                                         HashMap::with_capacity(256);
-                                    for (block_idx, blk) in doc.blocks.iter().enumerate() {
+                                    for (block_idx, dual_side, dual_para_index, p) in
+                                        iter_doc_paragraphs(&doc)
+                                    {
                                         if results.len() >= 300 {
                                             break;
                                         }
-                                        if let ContentBlock::Paragraph(p) = blk {
-                                            let txt = p.plain_text();
-                                            if txt.trim().is_empty() {
-                                                continue;
-                                            }
-                                            let para_issues = check_with_checker(
-                                                &checker,
-                                                &txt,
-                                                &extra_wl,
-                                                5,
-                                                Some(&mut suggest_cache),
-                                            );
-                                            if para_issues.is_empty() {
-                                                continue;
-                                            }
-                                            let preview: String = txt.chars().take(90).collect();
-                                            for iss in para_issues {
-                                                results.push(ScriptSpellIssue {
-                                                    block_index: block_idx,
-                                                    start: iss.start,
-                                                    length: iss.length,
-                                                    word: iss.word,
-                                                    context: preview.clone(),
-                                                    suggestions: iss.suggestions,
-                                                });
-                                                if results.len() >= 300 {
-                                                    break;
-                                                }
+                                        let txt = p.plain_text();
+                                        if txt.trim().is_empty() {
+                                            continue;
+                                        }
+                                        let para_issues = check_with_checker(
+                                            &checker,
+                                            &txt,
+                                            &extra_wl,
+                                            5,
+                                            Some(&mut suggest_cache),
+                                        );
+                                        if para_issues.is_empty() {
+                                            continue;
+                                        }
+                                        let preview: String = txt.chars().take(90).collect();
+                                        for iss in para_issues {
+                                            results.push(ScriptSpellIssue {
+                                                block_index: block_idx,
+                                                dual_side: dual_side.map(str::to_string),
+                                                dual_para_index,
+                                                start: iss.start,
+                                                length: iss.length,
+                                                word: iss.word,
+                                                context: preview.clone(),
+                                                suggestions: iss.suggestions,
+                                            });
+                                            if results.len() >= 300 {
+                                                break;
                                             }
                                         }
                                     }
@@ -1396,28 +1423,28 @@ mod platform_impl {
     ) -> Vec<ScriptSpellIssue> {
         let extra_wl = build_extra_whitelist(custom_words, &[], Some(&doc));
         let mut results = Vec::new();
-        for (block_idx, blk) in doc.blocks.iter().enumerate() {
+        for (block_idx, dual_side, dual_para_index, p) in iter_doc_paragraphs(&doc) {
             if results.len() >= 300 {
                 break;
             }
-            if let ContentBlock::Paragraph(p) = blk {
-                let txt = p.plain_text();
-                if txt.trim().is_empty() {
-                    continue;
-                }
-                for iss in check_with_macos(&txt, os_lang, &extra_wl, 5) {
-                    let preview: String = txt.chars().take(90).collect();
-                    results.push(ScriptSpellIssue {
-                        block_index: block_idx,
-                        start: iss.start,
-                        length: iss.length,
-                        word: iss.word,
-                        context: preview,
-                        suggestions: iss.suggestions,
-                    });
-                    if results.len() >= 300 {
-                        break;
-                    }
+            let txt = p.plain_text();
+            if txt.trim().is_empty() {
+                continue;
+            }
+            for iss in check_with_macos(&txt, os_lang, &extra_wl, 5) {
+                let preview: String = txt.chars().take(90).collect();
+                results.push(ScriptSpellIssue {
+                    block_index: block_idx,
+                    dual_side: dual_side.map(str::to_string),
+                    dual_para_index,
+                    start: iss.start,
+                    length: iss.length,
+                    word: iss.word,
+                    context: preview,
+                    suggestions: iss.suggestions,
+                });
+                if results.len() >= 300 {
+                    break;
                 }
             }
         }
@@ -1725,37 +1752,39 @@ mod platform_impl {
                                     }
                                 }
                                 if let Some(sess) = sessions.get_mut(&lang) {
-                                    for (block_idx, blk) in doc.blocks.iter().enumerate() {
+                                    for (block_idx, dual_side, dual_para_index, p) in
+                                        iter_doc_paragraphs(&doc)
+                                    {
                                         if results.len() >= 300 {
                                             break;
                                         }
-                                        if let ContentBlock::Paragraph(p) = blk {
-                                            let txt = p.plain_text();
-                                            if txt.trim().is_empty() {
-                                                continue;
-                                            }
-                                            match sess.check_line(&txt, &extra_wl, 5) {
-                                                Ok(issues) => {
-                                                    for iss in issues {
-                                                        let preview: String =
-                                                            txt.chars().take(90).collect();
-                                                        results.push(ScriptSpellIssue {
-                                                            block_index: block_idx,
-                                                            start: iss.start,
-                                                            length: iss.length,
-                                                            word: iss.word,
-                                                            context: preview,
-                                                            suggestions: iss.suggestions,
-                                                        });
-                                                        if results.len() >= 300 {
-                                                            break;
-                                                        }
+                                        let txt = p.plain_text();
+                                        if txt.trim().is_empty() {
+                                            continue;
+                                        }
+                                        match sess.check_line(&txt, &extra_wl, 5) {
+                                            Ok(issues) => {
+                                                for iss in issues {
+                                                    let preview: String =
+                                                        txt.chars().take(90).collect();
+                                                    results.push(ScriptSpellIssue {
+                                                        block_index: block_idx,
+                                                        dual_side: dual_side.map(str::to_string),
+                                                        dual_para_index,
+                                                        start: iss.start,
+                                                        length: iss.length,
+                                                        word: iss.word,
+                                                        context: preview,
+                                                        suggestions: iss.suggestions,
+                                                    });
+                                                    if results.len() >= 300 {
+                                                        break;
                                                     }
                                                 }
-                                                Err(()) => {
-                                                    sessions.remove(&lang);
-                                                    break;
-                                                }
+                                            }
+                                            Err(()) => {
+                                                sessions.remove(&lang);
+                                                break;
                                             }
                                         }
                                     }
@@ -2257,5 +2286,48 @@ mod tests {
             issues
         );
         assert_eq!(issues[0].word, "xyz'house");
+
+        // 4. DualDialogue left & right columns are scanned with accurate side + para index metadata
+        let mut doc = Document::new_us_letter_screenplay();
+        doc.blocks.clear();
+        doc.blocks.push(ContentBlock::DualDialogue(
+            screenplay_core::model::DualDialogueBlock {
+                id: "dd1".to_string(),
+                left: vec![
+                    screenplay_core::model::Paragraph::new(
+                        screenplay_core::model::ElementType::Character,
+                        "ANNA",
+                    ),
+                    screenplay_core::model::Paragraph::new(
+                        screenplay_core::model::ElementType::Dialogue,
+                        "house badleft",
+                    ),
+                ],
+                right: vec![
+                    screenplay_core::model::Paragraph::new(
+                        screenplay_core::model::ElementType::Character,
+                        "MARCO",
+                    ),
+                    screenplay_core::model::Paragraph::new(
+                        screenplay_core::model::ElementType::Dialogue,
+                        "fast badright",
+                    ),
+                ],
+            },
+        ));
+        let dd_issues = check_document_with_spellbook(
+            &dict,
+            &doc,
+            &["ANNA".to_string(), "MARCO".to_string()],
+        );
+        assert_eq!(dd_issues.len(), 2, "expected issues in both dual columns: {:?}", dd_issues);
+        assert_eq!(dd_issues[0].block_index, 0);
+        assert_eq!(dd_issues[0].dual_side.as_deref(), Some("left"));
+        assert_eq!(dd_issues[0].dual_para_index, Some(1));
+        assert_eq!(dd_issues[0].word, "badleft");
+        assert_eq!(dd_issues[1].block_index, 0);
+        assert_eq!(dd_issues[1].dual_side.as_deref(), Some("right"));
+        assert_eq!(dd_issues[1].dual_para_index, Some(1));
+        assert_eq!(dd_issues[1].word, "badright");
     }
 }
