@@ -644,12 +644,6 @@ impl PaginationWrapCache {
         }
     }
 
-    pub fn clear(&mut self) {
-        self.entries.clear();
-        self.layout_fingerprint = 0;
-        self.clear_checkpoints();
-    }
-
     fn clear_checkpoints(&mut self) {
         self.pagination_fingerprint = 0;
         self.block_fingerprints.clear();

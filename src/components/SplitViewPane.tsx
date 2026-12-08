@@ -117,6 +117,7 @@ export const SplitViewPane: React.FC<SplitViewPaneProps> = React.memo(({
   onFlushPendingDelta,
   onStatusMessage,
 }) => {
+  const deferredDoc = useDeferredValue(doc);
   const deferredLayout = useDeferredValue(layout);
   const scriptScrollRef = useRef<HTMLDivElement | null>(null);
   const [renderedPageCount, setRenderedPageCount] = useState(14);
@@ -173,9 +174,9 @@ export const SplitViewPane: React.FC<SplitViewPaneProps> = React.memo(({
               onChange={(e) => onChangeSplitPageFilter(e.target.value)}
             >
               <option value="">
-                {language === "it" ? "Tutte le pagine" : "All pages"} ({layout.total_pages})
+                {language === "it" ? "Tutte le pagine" : "All pages"} ({deferredLayout.total_pages})
               </option>
-              {layout.pages.map((pg) => (
+              {deferredLayout.pages.map((pg) => (
                 <option key={`${pg.index}-${pg.label}`} value={pg.label}>
                   p. {pg.label}
                 </option>
@@ -202,8 +203,8 @@ export const SplitViewPane: React.FC<SplitViewPaneProps> = React.memo(({
       {splitMode === "beats" ? (
         <Suspense fallback={null}>
           <BeatBoardView
-            doc={doc}
-            layout={layout}
+            doc={deferredDoc}
+            layout={deferredLayout}
             language={language}
             onUpdateBeats={onUpdateBeats}
             onUpdateBeatConnections={onUpdateBeatConnections}
@@ -216,8 +217,8 @@ export const SplitViewPane: React.FC<SplitViewPaneProps> = React.memo(({
       ) : splitMode === "cards" ? (
         <Suspense fallback={null}>
           <IndexCardsView
-            doc={doc}
-            layout={layout}
+            doc={deferredDoc}
+            layout={deferredLayout}
             onOpenSceneInScript={onOpenSceneInScript}
             onReorderScene={onReorderScene}
           />

@@ -37,7 +37,6 @@ interface InspectorPanelProps {
   onExportBreakdown: (format: "csv" | "sex") => void;
   showTagHighlights: boolean;
   onToggleTagHighlights: (show: boolean) => void;
-  notesVersion?: number;
 }
 
 const DEFAULT_NOTE_COLOR = HIGHLIGHT_COLOR_OPTIONS[0].hex;
@@ -60,7 +59,6 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
   onExportBreakdown,
   showTagHighlights,
   onToggleTagHighlights,
-  notesVersion = 0,
 }) => {
   const deferredDoc = useDeferredValue(doc);
   const deferredLayout = useDeferredValue(layout);

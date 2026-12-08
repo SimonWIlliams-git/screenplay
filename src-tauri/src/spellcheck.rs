@@ -122,10 +122,28 @@ const MAX_DICTIONARY_FILE_BYTES: usize = 25 * 1024 * 1024;
 
 static DICTIONARIES_DIR: OnceLock<PathBuf> = OnceLock::new();
 static LOCAL_DICTS: OnceLock<Mutex<HashMap<String, Arc<spellbook::Dictionary>>>> = OnceLock::new();
+static LOCAL_DICT_TAGS_CACHE: OnceLock<Mutex<Option<Vec<String>>>> = OnceLock::new();
+static NEGATIVE_DICT_LOOKUPS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 static DICT_INSTALL_SERIALIZE: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn invalidate_local_dict_lookup_caches() {
+    if let Ok(mut tags) = LOCAL_DICT_TAGS_CACHE
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+    {
+        *tags = None;
+    }
+    if let Ok(mut neg) = NEGATIVE_DICT_LOOKUPS
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+    {
+        neg.clear();
+    }
+}
 
 pub fn set_dictionaries_dir(dir: PathBuf) {
     let _ = DICTIONARIES_DIR.set(dir);
+    invalidate_local_dict_lookup_caches();
 }
 
 fn dictionaries_dir() -> PathBuf {
@@ -409,25 +427,38 @@ fn local_dict_paths(canonical_tag: &str) -> Option<(PathBuf, PathBuf)> {
 }
 
 fn list_local_dictionary_tags() -> Vec<String> {
+    if let Ok(cache) = LOCAL_DICT_TAGS_CACHE
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+    {
+        if let Some(tags) = cache.as_ref() {
+            return tags.clone();
+        }
+    }
     let dir = dictionaries_dir();
-    let Ok(rd) = fs::read_dir(&dir) else {
-        return Vec::new();
-    };
     let mut tags = Vec::new();
-    for entry in rd.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) == Some("dic") {
-            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                if is_safe_lang_tag(stem) && dir.join(format!("{}.aff", stem)).is_file() {
-                    let tag = canonicalize_lang_tag(stem);
-                    if !tags.contains(&tag) {
-                        tags.push(tag);
+    if let Ok(rd) = fs::read_dir(&dir) {
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("dic") {
+                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                    if is_safe_lang_tag(stem) && dir.join(format!("{}.aff", stem)).is_file() {
+                        let tag = canonicalize_lang_tag(stem);
+                        if !tags.contains(&tag) {
+                            tags.push(tag);
+                        }
                     }
                 }
             }
         }
     }
     sort_languages(&mut tags);
+    if let Ok(mut cache) = LOCAL_DICT_TAGS_CACHE
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+    {
+        *cache = Some(tags.clone());
+    }
     tags
 }
 
@@ -453,13 +484,43 @@ fn load_local_dictionary_by_tag(canonical_tag: &str) -> Option<Arc<spellbook::Di
             return Some(Arc::clone(dict));
         }
     }
+    if let Ok(neg) = NEGATIVE_DICT_LOOKUPS
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+    {
+        if neg.contains(canonical_tag) {
+            return None;
+        }
+    }
+    let record_negative = || {
+        if let Ok(mut neg) = NEGATIVE_DICT_LOOKUPS
+            .get_or_init(|| Mutex::new(HashSet::new()))
+            .lock()
+        {
+            if neg.len() >= 64 {
+                neg.clear();
+            }
+            neg.insert(canonical_tag.to_string());
+        }
+    };
     let (aff_path, dic_path) = local_dict_paths(canonical_tag)?;
     if !aff_path.is_file() || !dic_path.is_file() {
+        record_negative();
         return None;
     }
-    let aff = read_dict_text_bounded(&aff_path)?;
-    let dic = read_dict_text_bounded(&dic_path)?;
-    let parsed = Arc::new(spellbook::Dictionary::new(&aff, &dic).ok()?);
+    let Some(aff) = read_dict_text_bounded(&aff_path) else {
+        record_negative();
+        return None;
+    };
+    let Some(dic) = read_dict_text_bounded(&dic_path) else {
+        record_negative();
+        return None;
+    };
+    let Ok(dict_val) = spellbook::Dictionary::new(&aff, &dic) else {
+        record_negative();
+        return None;
+    };
+    let parsed = Arc::new(dict_val);
     if let Ok(mut cache) = local_dicts_cache().lock() {
         if cache.len() >= 3 && !cache.contains_key(canonical_tag) {
             cache.clear();
@@ -2172,6 +2233,7 @@ pub async fn install_dictionary(requested_lang: &str) -> Result<SpellLanguageInf
             }
             cache.insert(tag_for_save, parsed);
         }
+        invalidate_local_dict_lookup_caches();
         Ok(())
     })
     .await

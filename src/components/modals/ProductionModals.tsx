@@ -438,9 +438,7 @@ export const PdfExportModal: React.FC<{
       return kept.length > 0 ? kept : characters;
     });
   }, [characters]);
-  const [castSidesWmTemplate, setCastSidesWmTemplate] = useState(
-    isIt ? "SIDES — {NAME}" : "SIDES — {NAME}"
-  );
+  const [castSidesWmTemplate, setCastSidesWmTemplate] = useState("SIDES — {NAME}");
   const [castSidesHighlightActor, setCastSidesHighlightActor] = useState(true);
   const [watermark, setWatermark] = useState(defaultWatermark);
   const [batchTemplate, setBatchTemplate] = useState(
@@ -526,7 +524,7 @@ export const PdfExportModal: React.FC<{
               style={{ flex: 1, justifyContent: "center" }}
               onClick={() => setExportMode("batch")}
             >
-              {isIt ? "Batch Anti-Leak" : "Batch Anti-Leak"}
+              Batch Anti-Leak
             </button>
             {onBatchCastSidesExport && (
               <button

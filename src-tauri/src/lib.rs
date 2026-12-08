@@ -41,7 +41,7 @@ use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, Manager, State, WindowEvent};
@@ -296,22 +296,22 @@ impl Default for TabStore {
 type SpellWhitelistCacheEntry = (u64, Arc<HashSet<String>>);
 
 pub struct AppRuntimeState {
-    pub tab_store: Mutex<TabStore>,
+    pub tab_store: Arc<Mutex<TabStore>>,
     pub settings: Mutex<Option<Arc<UserSettings>>>,
     pub spell_whitelist_cache: Mutex<Option<SpellWhitelistCacheEntry>>,
-    pub dirty: Mutex<bool>,
-    pub allow_close: Mutex<bool>,
+    pub dirty: AtomicBool,
+    pub allow_close: AtomicBool,
     pub pending_open_file: Mutex<Option<String>>,
 }
 
 impl Default for AppRuntimeState {
     fn default() -> Self {
         Self {
-            tab_store: Mutex::new(TabStore::default()),
+            tab_store: Arc::new(Mutex::new(TabStore::default())),
             settings: Mutex::new(None),
             spell_whitelist_cache: Mutex::new(None),
-            dirty: Mutex::new(false),
-            allow_close: Mutex::new(false),
+            dirty: AtomicBool::new(false),
+            allow_close: AtomicBool::new(false),
             pending_open_file: Mutex::new(None),
         }
     }
@@ -817,9 +817,7 @@ fn active_tab_key(state: &State<'_, AppRuntimeState>) -> String {
 }
 
 fn set_global_dirty(state: &State<'_, AppRuntimeState>, any_dirty: bool) {
-    if let Ok(mut d) = state.dirty.lock() {
-        *d = any_dirty;
-    }
+    state.dirty.store(any_dirty, Ordering::SeqCst);
 }
 
 fn claim_tab_op_token_in_store(store: &mut TabStore, key: &str, op_token: Option<u64>) {
@@ -1019,54 +1017,69 @@ fn new_document(
 }
 
 #[tauri::command]
-fn paginate_document(
+async fn paginate_document(
     mut doc: Document,
     record_undo: Option<bool>,
     state: State<'_, AppRuntimeState>,
-) -> DocumentBundle {
-    doc.refresh_smart_type();
-    let mut store = match state.tab_store.lock() {
-        Ok(g) => g,
-        Err(_) => {
-            let (d, l, _) = paginate_fresh_bundle(doc);
-            return DocumentBundle {
-                document: d,
-                layout: l,
-            };
-        }
-    };
-    let key = store.active_tab_id.clone();
-    let (doc_arc, layout_arc) = if let Some(tab) = store.tabs.get_mut(&key) {
-        if record_undo.unwrap_or(true) {
-            let prev_arc = Arc::clone(&tab.doc);
-            tab.record_undo(HistoryEntry::Snapshot { doc: prev_arc });
+) -> Result<DocumentBundle, String> {
+    let tab_store = Arc::clone(&state.tab_store);
+    let key = active_tab_key(&state);
+    let record_undo_flag = record_undo.unwrap_or(true);
+    let (bundle, any_dirty) = tauri::async_runtime::spawn_blocking(move || {
+        doc.refresh_smart_type();
+        let mut store = match tab_store.lock() {
+            Ok(g) => g,
+            Err(_) => {
+                let (d, l, _) = paginate_fresh_bundle(doc);
+                return (
+                    DocumentBundle {
+                        document: d,
+                        layout: l,
+                    },
+                    true,
+                );
+            }
+        };
+        let (doc_arc, layout_arc) = if let Some(tab) = store.tabs.get_mut(&key) {
+            if record_undo_flag {
+                let prev_arc = Arc::clone(&tab.doc);
+                tab.record_undo(HistoryEntry::Snapshot { doc: prev_arc });
+            } else {
+                tab.redo_stack.clear();
+                tab.last_para_coalesceable = false;
+            }
+            let layout_arc = Arc::new(paginate_with_cache(&doc, &mut tab.wrap_cache));
+            let doc_arc = Arc::new(doc);
+            tab.doc = Arc::clone(&doc_arc);
+            tab.layout = Arc::clone(&layout_arc);
+            tab.bump_edit_revision();
+            (doc_arc, layout_arc)
         } else {
-            tab.redo_stack.clear();
-            tab.last_para_coalesceable = false;
-        }
-        let layout_arc = Arc::new(paginate_with_cache(&doc, &mut tab.wrap_cache));
-        let doc_arc = Arc::new(doc);
-        tab.doc = Arc::clone(&doc_arc);
-        tab.layout = Arc::clone(&layout_arc);
-        tab.bump_edit_revision();
-        (doc_arc, layout_arc)
-    } else {
-        let mut wc = PaginationWrapCache::new();
-        let layout_arc = Arc::new(paginate_with_cache(&doc, &mut wc));
-        let doc_arc = Arc::new(doc);
-        store.tabs.insert(
-            key,
-            TabCache::new(Arc::clone(&doc_arc), Arc::clone(&layout_arc), wc, true),
-        );
-        (doc_arc, layout_arc)
-    };
-    let any_dirty = store.tabs.values().any(|t| t.dirty);
-    drop(store);
+            let mut wc = PaginationWrapCache::new();
+            let layout_arc = Arc::new(paginate_with_cache(&doc, &mut wc));
+            let doc_arc = Arc::new(doc);
+            if !store.closed_tabs.contains(&key) {
+                store.tabs.insert(
+                    key,
+                    TabCache::new(Arc::clone(&doc_arc), Arc::clone(&layout_arc), wc, true),
+                );
+            }
+            (doc_arc, layout_arc)
+        };
+        let any_dirty = store.tabs.values().any(|t| t.dirty);
+        (
+            DocumentBundle {
+                document: doc_arc,
+                layout: layout_arc,
+            },
+            any_dirty,
+        )
+    })
+    .await
+    .map_err(|e| format!("Pagination task failed: {}", e))?;
+
     set_global_dirty(&state, any_dirty);
-    DocumentBundle {
-        document: doc_arc,
-        layout: layout_arc,
-    }
+    Ok(bundle)
 }
 
 /// Ultra-fast bidirectional delta pagination with persistent per-block `PaginationWrapCache`:
@@ -1562,9 +1575,7 @@ fn set_dirty_state(dirty: bool, state: State<'_, AppRuntimeState>) {
 
 #[tauri::command]
 fn confirm_close_window(app: tauri::AppHandle, state: State<'_, AppRuntimeState>) {
-    if let Ok(mut allow) = state.allow_close.lock() {
-        *allow = true;
-    }
+    state.allow_close.store(true, Ordering::SeqCst);
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.close();
     }
@@ -2282,22 +2293,21 @@ where
     mutate_tab_doc_with_token(doc, None, None, state, f)
 }
 
-fn mutate_tab_doc_with_token<F, R>(
+fn mutate_tab_store_locked<F, R>(
+    store: &mut TabStore,
     doc: Option<Document>,
     target_tab: Option<String>,
     op_token: Option<u64>,
-    state: &State<'_, AppRuntimeState>,
     f: F,
-) -> Result<(DocumentBundle, R), String>
+) -> Result<(DocumentBundle, R, bool), String>
 where
     F: FnOnce(&mut Document) -> R,
 {
-    let mut store = state.tab_store.lock().map_err(|e| e.to_string())?;
     let key = target_tab.unwrap_or_else(|| store.active_tab_id.clone());
-    if store.closed_tabs.contains(&key) || is_tab_op_token_stale(&store, &key, op_token) {
+    if store.closed_tabs.contains(&key) || is_tab_op_token_stale(store, &key, op_token) {
         return Err("Stale or closed tab mutation".to_string());
     }
-    claim_tab_op_token_in_store(&mut store, &key, op_token);
+    claim_tab_op_token_in_store(store, &key, op_token);
     let (doc_arc, layout_arc, res) = if let Some(mut d) = doc {
         let res = f(&mut d);
         if let Some(tab) = store.tabs.get_mut(&key) {
@@ -2332,16 +2342,52 @@ where
         return Err("No active document cached in Rust state".to_string());
     };
     let any_dirty = store.tabs.values().any(|t| t.dirty);
-    drop(store);
-    set_global_dirty(state, any_dirty);
-
     Ok((
         DocumentBundle {
             document: doc_arc,
             layout: layout_arc,
         },
         res,
+        any_dirty,
     ))
+}
+
+fn mutate_tab_doc_with_token<F, R>(
+    doc: Option<Document>,
+    target_tab: Option<String>,
+    op_token: Option<u64>,
+    state: &State<'_, AppRuntimeState>,
+    f: F,
+) -> Result<(DocumentBundle, R), String>
+where
+    F: FnOnce(&mut Document) -> R,
+{
+    let mut store = state.tab_store.lock().map_err(|e| e.to_string())?;
+    let (bundle, res, any_dirty) = mutate_tab_store_locked(&mut store, doc, target_tab, op_token, f)?;
+    drop(store);
+    set_global_dirty(state, any_dirty);
+    Ok((bundle, res))
+}
+
+async fn mutate_active_doc_async<F, R>(
+    doc: Option<Document>,
+    state: &State<'_, AppRuntimeState>,
+    f: F,
+) -> Result<(DocumentBundle, R), String>
+where
+    F: FnOnce(&mut Document) -> R + Send + 'static,
+    R: Send + 'static,
+{
+    let tab_store = Arc::clone(&state.tab_store);
+    let target_key = active_tab_key(state);
+    let (bundle, res, any_dirty) = tauri::async_runtime::spawn_blocking(move || {
+        let mut store = tab_store.lock().map_err(|e| e.to_string())?;
+        mutate_tab_store_locked(&mut store, doc, Some(target_key), None, f)
+    })
+    .await
+    .map_err(|e| format!("Document mutation task failed: {}", e))??;
+    set_global_dirty(state, any_dirty);
+    Ok((bundle, res))
 }
 
 fn apply_history_step_delta(
@@ -2630,14 +2676,17 @@ fn lock_scene_numbers(
 }
 
 #[tauri::command]
-fn reorder_scene_cmd(
+async fn reorder_scene_cmd(
     doc: Option<Document>,
     from_scene_ord: usize,
     to_scene_ord: usize,
     state: State<'_, AppRuntimeState>,
 ) -> Result<ReorderResult, String> {
     let (bundle, new_block_index) =
-        mutate_active_doc(doc, &state, |d| reorder_scene(d, from_scene_ord, to_scene_ord))?;
+        mutate_active_doc_async(doc, &state, move |d| {
+            reorder_scene(d, from_scene_ord, to_scene_ord)
+        })
+        .await?;
     Ok(ReorderResult {
         bundle,
         new_block_index,
@@ -2715,16 +2764,17 @@ fn toggle_omit_scene_cmd(
 }
 
 #[tauri::command]
-fn replace_all_cmd(
+async fn replace_all_cmd(
     doc: Option<Document>,
     needle: String,
     replacement: String,
     case_sensitive: bool,
     state: State<'_, AppRuntimeState>,
 ) -> Result<ReplaceResult, String> {
-    let (bundle, replaced_count) = mutate_active_doc(doc, &state, |d| {
+    let (bundle, replaced_count) = mutate_active_doc_async(doc, &state, move |d| {
         replace_all_text(d, &needle, &replacement, case_sensitive)
-    })?;
+    })
+    .await?;
     Ok(ReplaceResult {
         bundle,
         replaced_count,
@@ -2732,24 +2782,28 @@ fn replace_all_cmd(
 }
 
 #[tauri::command]
-fn search_blocks_cmd(
+async fn search_blocks_cmd(
     query: String,
     case_sensitive: bool,
     state: State<'_, AppRuntimeState>,
 ) -> Result<Vec<usize>, String> {
     let doc_arc = resolve_doc_arc(None, &state)?;
-    Ok(search_blocks(&doc_arc, &query, case_sensitive))
+    tauri::async_runtime::spawn_blocking(move || search_blocks(&doc_arc, &query, case_sensitive))
+        .await
+        .map_err(|e| format!("Search task failed: {}", e))
 }
 
 #[tauri::command]
-fn paste_screenplay_text_cmd(
+async fn paste_screenplay_text_cmd(
     doc: Option<Document>,
     block_index: usize,
     raw_text: String,
     state: State<'_, AppRuntimeState>,
 ) -> Result<PasteResult, String> {
-    let (bundle, outcome) =
-        mutate_active_doc(doc, &state, |d| paste_screenplay_text(d, block_index, &raw_text))?;
+    let (bundle, outcome) = mutate_active_doc_async(doc, &state, move |d| {
+        paste_screenplay_text(d, block_index, &raw_text)
+    })
+    .await?;
     let (target_block_index, pasted_count) = match outcome {
         Some((t, c)) => (Some(t), c),
         None => (None, 0),
@@ -2861,6 +2915,62 @@ async fn set_default_template_cmd(
     .await
 }
 
+fn backup_script_stem(path: &Path) -> String {
+    let raw = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    if let Some((prefix, suffix)) = raw.rsplit_once('_') {
+        if !prefix.is_empty() && !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()) {
+            return prefix.to_ascii_lowercase();
+        }
+    }
+    raw.to_ascii_lowercase()
+}
+
+fn prune_backups_dir(dir: &Path, max_per_script: usize, max_total: usize) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut by_script: HashMap<String, Vec<(u128, String, PathBuf)>> = HashMap::new();
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.extension().and_then(|x| x.to_str()) != Some("fdx") {
+            continue;
+        }
+        let mtime = entry
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let name = p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+            .to_string();
+        let stem = backup_script_stem(&p);
+        by_script.entry(stem).or_default().push((mtime, name, p));
+    }
+
+    let mut kept: Vec<(u128, String, PathBuf)> = Vec::new();
+    for mut group in by_script.into_values() {
+        group.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        for (_, _, old) in group.split_off(max_per_script.min(group.len())) {
+            let _ = fs::remove_file(old);
+        }
+        kept.extend(group);
+    }
+
+    if kept.len() > max_total {
+        kept.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        for (_, _, old) in kept.into_iter().skip(max_total) {
+            let _ = fs::remove_file(old);
+        }
+    }
+}
+
 #[tauri::command]
 async fn autosave_backup(
     doc: Option<Document>,
@@ -2911,30 +3021,9 @@ async fn autosave_backup(
         let backup_path = dir.join(format!("{}_{}.fdx", sanitize_filename(&stem), epoch));
         write_bytes_atomic(&backup_path, xml.as_bytes())?;
 
-        // Prune older backups beyond 25 snapshots
-        if let Ok(entries) = fs::read_dir(&dir) {
-            let mut files: Vec<(u64, PathBuf)> = entries
-                .flatten()
-                .filter_map(|e| {
-                    let p = e.path();
-                    if p.extension().and_then(|x| x.to_str()) != Some("fdx") {
-                        return None;
-                    }
-                    let mtime = e
-                        .metadata()
-                        .ok()
-                        .and_then(|m| m.modified().ok())
-                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                        .map(|d| d.as_secs())
-                        .unwrap_or(0);
-                    Some((mtime, p))
-                })
-                .collect();
-            files.sort_by_key(|a| std::cmp::Reverse(a.0));
-            for (_, old) in files.into_iter().skip(25) {
-                let _ = fs::remove_file(old);
-            }
-        }
+        // Prune per script stem (max 15 per script) and enforce a global cap (100 total)
+        // so editing Script B never silently wipes backups belonging to Script A.
+        prune_backups_dir(&dir, 15, 100);
 
         Ok::<String, String>(backup_path.to_string_lossy().into_owned())
     })
@@ -3494,9 +3583,7 @@ async fn install_update_cmd(
             move || {
                 // Only lift the unsaved-changes close guard right as the installer takes over!
                 let st = app_done.state::<AppRuntimeState>();
-                if let Ok(mut allow) = st.allow_close.lock() {
-                    *allow = true;
-                }
+                st.allow_close.store(true, Ordering::SeqCst);
                 let _ = win_done.emit(
                     "updater-progress",
                     UpdateProgressPayload {
@@ -3510,15 +3597,11 @@ async fn install_update_cmd(
         .await;
 
     if let Err(e) = res {
-        if let Ok(mut allow) = state.allow_close.lock() {
-            *allow = false;
-        }
+        state.allow_close.store(false, Ordering::SeqCst);
         return Err(format!("Update installation failed: {e}"));
     }
 
-    if let Ok(mut allow) = state.allow_close.lock() {
-        *allow = true;
-    }
+    state.allow_close.store(true, Ordering::SeqCst);
     app.restart();
 }
 
@@ -3536,8 +3619,8 @@ pub fn run() {
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let state = window.state::<AppRuntimeState>();
-                let allow = state.allow_close.lock().map(|g| *g).unwrap_or(false);
-                let dirty = state.dirty.lock().map(|g| *g).unwrap_or(false);
+                let allow = state.allow_close.load(Ordering::SeqCst);
+                let dirty = state.dirty.load(Ordering::SeqCst);
                 if dirty && !allow {
                     api.prevent_close();
                     let _ = window.emit("app-close-requested", ());
@@ -3716,5 +3799,42 @@ mod tests {
         claim_tab_op_token_in_store(&mut store, "tab-1", Some(1));
         assert!(is_tab_op_token_stale(&store, "tab-1", Some(1)));
         assert!(!is_tab_op_token_stale(&store, "tab-1", None));
+    }
+
+    #[test]
+    fn prune_backups_dir_preserves_other_scripts_and_enforces_caps() {
+        let tmp = std::env::temp_dir().join(format!(
+            "screenplay_backup_prune_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).expect("create temp backup dir");
+
+        // 2 backups for Script A, 20 backups for Script B
+        for i in 1..=2 {
+            fs::write(tmp.join(format!("ScriptA_{:04}.fdx", i)), b"a").unwrap();
+        }
+        for i in 1..=20 {
+            fs::write(tmp.join(format!("ScriptB_{:04}.fdx", i)), b"b").unwrap();
+        }
+
+        prune_backups_dir(&tmp, 15, 100);
+
+        let remaining: Vec<String> = fs::read_dir(&tmp)
+            .unwrap()
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect();
+        let a_count = remaining.iter().filter(|n| n.starts_with("ScriptA_")).count();
+        let b_count = remaining.iter().filter(|n| n.starts_with("ScriptB_")).count();
+        assert_eq!(a_count, 2, "Script A backups must not be wiped by Script B edits");
+        assert_eq!(b_count, 15, "Script B must be capped at max_per_script");
+
+        // Enforce global cap across scripts
+        prune_backups_dir(&tmp, 15, 5);
+        let after_global = fs::read_dir(&tmp).unwrap().flatten().count();
+        assert_eq!(after_global, 5, "global cap must limit total backup count");
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

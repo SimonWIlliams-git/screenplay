@@ -7,7 +7,7 @@
 
 use crate::model::{Alignment, ContentBlock, Document, ElementType, FontProfile, Paragraph};
 use flate2::write::DeflateEncoder;
-use flate2::Compression;
+use flate2::{Compression, Crc};
 use std::io::Write;
 
 /// Resolves the Word font family name for the exported `.docx` from the document's `FontProfile`
@@ -390,7 +390,7 @@ fn write_word_paragraph(
     margin_left_in: f64,
     right_margin_pos_in: f64,
 ) {
-    let es = doc.setting_for(&p.element_type);
+    let es = doc.setting_for_ref(&p.element_type);
     let left_in = p.left_indent_override.unwrap_or(es.left_indent_in);
     let right_in = p.right_indent_override.unwrap_or(es.right_indent_in);
     let ind_left = inches_to_twips((left_in - margin_left_in).max(0.0));
@@ -449,7 +449,7 @@ fn write_word_paragraph(
 }
 
 fn write_dual_cell_paragraph(xml: &mut String, doc: &Document, p: &Paragraph) {
-    let es = doc.setting_for(&p.element_type);
+    let es = doc.setting_for_ref(&p.element_type);
     let jc = match p.element_type {
         ElementType::Character => "center",
         _ => "left",
@@ -528,15 +528,9 @@ fn write_runs_xml(
 
 /// Standard IEEE 802.3 CRC-32 for ZIP headers.
 fn crc32_ieee(data: &[u8]) -> u32 {
-    let mut crc: u32 = 0xFFFF_FFFF;
-    for &b in data {
-        crc ^= b as u32;
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
-        }
-    }
-    !crc
+    let mut crc = Crc::new();
+    crc.update(data);
+    crc.sum()
 }
 
 /// Pure-Rust DEFLATE ZIP archive builder (compatible with Microsoft Word, LibreOffice, macOS, Windows).

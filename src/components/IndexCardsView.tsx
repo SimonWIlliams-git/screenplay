@@ -8,7 +8,7 @@ interface IndexCardsViewProps {
   onReorderScene: (fromOrd: number, toOrd: number) => void;
 }
 
-export const IndexCardsView: React.FC<IndexCardsViewProps> = ({
+export const IndexCardsView: React.FC<IndexCardsViewProps> = React.memo(({
   doc,
   layout,
   onOpenSceneInScript,
@@ -191,4 +191,4 @@ export const IndexCardsView: React.FC<IndexCardsViewProps> = ({
       </div>
     </div>
   );
-};
+});

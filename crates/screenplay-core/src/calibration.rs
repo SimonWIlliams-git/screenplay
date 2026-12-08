@@ -518,19 +518,6 @@ fn parse_tounicode_cmap(content: &str, cmap: &mut HashMap<u16, char>) {
     let mut i = 0;
     let mut hex_tokens: Vec<u16> = Vec::new();
 
-    // Parse bfchar pairs `<src> <dst>`
-    let mut in_bfchar = false;
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.contains("beginbfchar") {
-            in_bfchar = true;
-        }
-        if trimmed.contains("endbfchar") {
-            in_bfchar = false;
-        }
-        let _ = in_bfchar;
-    }
-
     // Extract all `<XXXX>` pairs inside `beginbfchar`..`endbfchar`
     while let Some(pos) = content[i..].find("beginbfchar") {
         let start = i + pos + 11;
