@@ -10,10 +10,8 @@
 
 /// Standard 32-byte PDF password padding string (ISO 32000-1 §7.6.3.3, Algorithm 2).
 const PDF_PADDING: [u8; 32] = [
-    0x28, 0xBF, 0x4E, 0x5E, 0x4E, 0x75, 0x8A, 0x41,
-    0x64, 0x00, 0x4E, 0x56, 0xFF, 0xFA, 0x01, 0x08,
-    0x2E, 0x2E, 0x00, 0xB6, 0xD0, 0x68, 0x3E, 0x80,
-    0x2F, 0x0C, 0xA9, 0xFE, 0x64, 0x53, 0x69, 0x7A,
+    0x28, 0xBF, 0x4E, 0x5E, 0x4E, 0x75, 0x8A, 0x41, 0x64, 0x00, 0x4E, 0x56, 0xFF, 0xFA, 0x01, 0x08,
+    0x2E, 0x2E, 0x00, 0xB6, 0xD0, 0x68, 0x3E, 0x80, 0x2F, 0x0C, 0xA9, 0xFE, 0x64, 0x53, 0x69, 0x7A,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,25 +79,26 @@ impl PdfDecryptor {
             )));
         }
 
-        let o_bytes = parse_raw_pdf_string_field(encrypt_dict_bytes, b"/O").ok_or_else(|| {
-            PdfCryptoError::UnsupportedEncryption("missing /O entry".to_string())
-        })?;
-        let u_bytes = parse_raw_pdf_string_field(encrypt_dict_bytes, b"/U").ok_or_else(|| {
-            PdfCryptoError::UnsupportedEncryption("missing /U entry".to_string())
-        })?;
+        let o_bytes = parse_raw_pdf_string_field(encrypt_dict_bytes, b"/O")
+            .ok_or_else(|| PdfCryptoError::UnsupportedEncryption("missing /O entry".to_string()))?;
+        let u_bytes = parse_raw_pdf_string_field(encrypt_dict_bytes, b"/U")
+            .ok_or_else(|| PdfCryptoError::UnsupportedEncryption("missing /U entry".to_string()))?;
         if o_bytes.len() < 32 || u_bytes.len() < 32 {
             return Err(PdfCryptoError::UnsupportedEncryption(
                 "truncated /O or /U entry".to_string(),
             ));
         }
 
-        let p_val = parse_i64_field(&dict_lossy, "/P").ok_or_else(|| {
-            PdfCryptoError::UnsupportedEncryption("missing /P entry".to_string())
-        })?;
+        let p_val = parse_i64_field(&dict_lossy, "/P")
+            .ok_or_else(|| PdfCryptoError::UnsupportedEncryption("missing /P entry".to_string()))?;
 
         let encrypt_metadata = !dict_lossy
             .find("/EncryptMetadata")
-            .and_then(|pos| dict_lossy[pos + "/EncryptMetadata".len()..].split_whitespace().next())
+            .and_then(|pos| {
+                dict_lossy[pos + "/EncryptMetadata".len()..]
+                    .split_whitespace()
+                    .next()
+            })
             .map(|tok| tok.starts_with("false"))
             .unwrap_or(false);
 
@@ -516,7 +515,10 @@ fn extract_subdict_str(dict: &str, key: &str) -> Option<String> {
         let rest = &dict[after_idx..];
         if let Some(ch) = rest.chars().next() {
             if !ch.is_whitespace()
-                && !matches!(ch, '\0' | '/' | '<' | '>' | '[' | ']' | '(' | ')' | '{' | '}' | '%')
+                && !matches!(
+                    ch,
+                    '\0' | '/' | '<' | '>' | '[' | ']' | '(' | ')' | '{' | '}' | '%'
+                )
             {
                 pos = after_idx;
                 continue;
@@ -555,28 +557,21 @@ fn extract_subdict_str(dict: &str, key: &str) -> Option<String> {
 
 pub(crate) fn md5(input: &[u8]) -> [u8; 16] {
     const S: [u32; 64] = [
-        7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
-        5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
-        4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
-        6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+        7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5,
+        9, 14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10,
+        15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
     ];
     const K: [u32; 64] = [
-        0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee,
-        0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
-        0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be,
-        0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
-        0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa,
-        0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
-        0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed,
-        0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
-        0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c,
-        0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
-        0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05,
-        0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
-        0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039,
-        0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
-        0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1,
-        0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
+        0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613,
+        0xfd469501, 0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193,
+        0xa679438e, 0x49b40821, 0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d,
+        0x02441453, 0xd8a1e681, 0xe7d3fbc8, 0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed,
+        0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a, 0xfffa3942, 0x8771f681, 0x6d9d6122,
+        0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70, 0x289b7ec6, 0xeaa127fa,
+        0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665, 0xf4292244,
+        0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+        0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb,
+        0xeb86d391,
     ];
 
     let mut msg = input.to_vec();
@@ -860,25 +855,22 @@ mod tests {
 
     #[test]
     fn rc4_matches_standard_vector() {
-        assert_eq!(
-            to_hex(&rc4(b"Key", b"Plaintext")),
-            "bbf316e8d940af0ad3"
-        );
+        assert_eq!(to_hex(&rc4(b"Key", b"Plaintext")), "bbf316e8d940af0ad3");
     }
 
     #[test]
     fn aes128_block_decrypt_matches_fips197_c1() {
         let key: [u8; 16] = [
-            0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
-            0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+            0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
+            0x0e, 0x0f,
         ];
         let ciphertext: [u8; 16] = [
-            0x69, 0xc4, 0xe0, 0xd8, 0x6a, 0x7b, 0x04, 0x30,
-            0xd8, 0xcd, 0xb7, 0x80, 0x70, 0xb4, 0xc5, 0x5a,
+            0x69, 0xc4, 0xe0, 0xd8, 0x6a, 0x7b, 0x04, 0x30, 0xd8, 0xcd, 0xb7, 0x80, 0x70, 0xb4,
+            0xc5, 0x5a,
         ];
         let expected_pt: [u8; 16] = [
-            0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
-            0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
+            0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd,
+            0xee, 0xff,
         ];
         let rk = aes128_expand_key(&key);
         assert_eq!(aes128_decrypt_block(&rk, &ciphertext), expected_pt);
@@ -1027,9 +1019,7 @@ mod tests {
             b"4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>\nendobj\n",
         );
         if indirect_length {
-            pdf.extend_from_slice(
-                b"5 0 obj\n<< /Length 6 0 R /Filter /FlateDecode >>\nstream\n",
-            );
+            pdf.extend_from_slice(b"5 0 obj\n<< /Length 6 0 R /Filter /FlateDecode >>\nstream\n");
         } else {
             pdf.extend_from_slice(
                 format!(
@@ -1076,7 +1066,10 @@ mod tests {
         enc.write_all(raw_content.as_bytes()).expect("compress");
         let compressed = enc.finish().expect("finish zlib");
 
-        let id0 = [0x2du8, 0x35, 0x5e, 0x74, 0x19, 0xc1, 0x67, 0xd2, 0x7d, 0xe0, 0x38, 0xad, 0x6d, 0xf2, 0x85, 0x28];
+        let id0 = [
+            0x2du8, 0x35, 0x5e, 0x74, 0x19, 0xc1, 0x67, 0xd2, 0x7d, 0xe0, 0x38, 0xad, 0x6d, 0xf2,
+            0x85, 0x28,
+        ];
         let o_bytes = [0x55u8; 32];
         let p_r2: i64 = 65476;
 

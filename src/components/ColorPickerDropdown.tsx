@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown } from "lucide-react";
 import type { UiLanguage } from "../types";
@@ -232,6 +232,14 @@ export const ColorPickerDropdown: React.FC<ColorPickerDropdownProps> = React.mem
   const [coords, setCoords] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const menuId = useId();
+
+  const closeMenu = (restoreFocus = false) => {
+    setOpen(false);
+    if (restoreFocus) {
+      triggerRef.current?.focus({ preventScroll: true });
+    }
+  };
 
   const computePosition = () => {
     const btn = triggerRef.current;
@@ -271,13 +279,14 @@ export const ColorPickerDropdown: React.FC<ColorPickerDropdownProps> = React.mem
         e.preventDefault();
         e.stopPropagation();
         e.stopImmediatePropagation();
-        setOpen(false);
+        closeMenu(true);
       }
     };
     const onScroll = (e: Event) => {
       const target = e.target as Node | null;
       if (menuRef.current && target && menuRef.current.contains(target)) return;
-      setOpen(false);
+      const hadFocus = Boolean(menuRef.current?.contains(document.activeElement));
+      closeMenu(hadFocus);
     };
     window.addEventListener("mousedown", onPointerDown, true);
     window.addEventListener("keydown", onKeyDown, true);
@@ -306,6 +315,7 @@ export const ColorPickerDropdown: React.FC<ColorPickerDropdownProps> = React.mem
         title={title ?? label}
         aria-haspopup="listbox"
         aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
         onClick={(e) => {
           e.stopPropagation();
           setOpen((v) => !v);
@@ -323,6 +333,7 @@ export const ColorPickerDropdown: React.FC<ColorPickerDropdownProps> = React.mem
         createPortal(
           <div
             ref={menuRef}
+            id={menuId}
             className="color-picker-menu"
             role="listbox"
             style={{ left: coords.left, top: coords.top }}
@@ -341,7 +352,7 @@ export const ColorPickerDropdown: React.FC<ColorPickerDropdownProps> = React.mem
                   className={`color-picker-option ${isSelected ? "selected" : ""}`}
                   onClick={() => {
                     onChange(opt.hex);
-                    setOpen(false);
+                    closeMenu(true);
                   }}
                 >
                   <span
@@ -363,7 +374,7 @@ export const ColorPickerDropdown: React.FC<ColorPickerDropdownProps> = React.mem
                   className={`color-picker-option ${safeValue === null ? "selected" : ""}`}
                   onClick={() => {
                     onChange(null);
-                    setOpen(false);
+                    closeMenu(true);
                   }}
                 >
                   <span className="color-picker-option-swatch empty" />

@@ -2,14 +2,14 @@
 
 All notable changes to **Screenplay** will be documented in this file.
 
-## [0.3.0] - Welcome Hub, `screenplay-cli`, Batch Cast Sides & Full-Stack Optimization
+## [0.3.0] - 2026-12-03 — Welcome Hub, `screenplay-cli`, Batch Cast Sides & Full-Stack Optimization
 
 ### Added
 - **Welcome Hub & Global OS Drag & Drop (`WelcomeHub.tsx`, `App.tsx`)**:
   - Commercial-grade studio startup hub with recent screenplays (extension badges + paths), 1-click access to built-in templates and user-saved Custom Format Presets, auto-backups, and Escape/click-outside dismissal.
   - Full-window OS Drag & Drop via Tauri WebView (`onDragDropEvent`) opening or importing `.fdx`, `.fdr`, `.fdt`, `.fadein`, `.osf`, `.highland`, `.fountain`, `.pdf`, `.docx`, and `.rtf` directly from Explorer/Finder with visual drop feedback and unsaved-change protection.
 - **Headless CLI Companion (`crates/screenplay-cli`)**:
-  - Standalone pure-Rust binary (`screenplay-cli`) supporting `info [--json]`, `export` (`.pdf`, `.docx`, `.fdx`, `.fountain`, `.csv`, `.sex`, `.svg`), `batch-sides`, `batch-pdf`, and `diff [--pdf]`, built and published for Windows, macOS (Apple Silicon & Intel), and Linux alongside desktop installers.
+  - Standalone pure-Rust binary (`screenplay-cli`) supporting `info [--json]`, `export` (`.pdf`, `.docx`, `.fdx`, `.fountain`, `.csv`, `.sex`, `.svg`), `batch-sides`, `batch-pdf`, `diff [-o <diff.pdf>]`, and `check [--json]`, built and published for Windows, macOS (Apple Silicon & Intel), and Linux alongside desktop installers.
 - **Batch Cast Sides (UI & CLI — `screenplay-core::pdf::export_batch_cast_sides_with`)**:
   - One-click generation of per-actor Production Sides PDFs inside the PDF Export modal and via `screenplay-cli batch-sides`, intersecting optional shooting-day scene filters with each actor's speaking pages, preserving original page numbers, automatically highlighting each actor's own dialogue in yellow, and stamping optional per-actor watermarks.
 - **Monochrome Studio UI Redesign & Unified `ColorPickerDropdown` (`src/styles.css`, `src/components/ColorPickerDropdown.tsx`)**:
@@ -46,7 +46,7 @@ All notable changes to **Screenplay** will be documented in this file.
 - **Full-Stack Pre-Release Audit & Cleanup**:
   - Fixed stale `allNotes` Inspector list when adding/editing/deleting notes (now reads live `doc.blocks`), fixed Windows COM `fetched` counter reset during spellcheck suggestions, fixed stale clipboard paste target after async read, hardened pagination & Unicode abbreviation/sentence-boundary dialogue splits, Production Sides speaker resolution, OS drag-and-drop cleanup, and removed dead legacy Tauri commands (`undo_cmd`, `redo_cmd`, `get_history_state_cmd`, `switch_cached_tab_cmd`) and orphan files.
 
-## [0.2.0] - Production Upgrades, Importers, Localization & Engine Optimization
+## [0.2.0] - 2026-12-02 — Production Upgrades, Importers, Localization & Engine Optimization
 
 ### Added
 - **Direct `.fadein` / `.osf` & `.highland` Importers (`screenplay-core::osf_highland_import`)**:
@@ -84,7 +84,7 @@ All notable changes to **Screenplay** will be documented in this file.
 - Removed automatic `"()"` text injection when switching to `Parenthetical` (now shown as a clean visual placeholder only) and sanitized `refresh_smart_type` so stray parentheses never pollute SmartType character/location lists.
 - Hardened edge cases discovered in a full-stack audit across pagination (A-page alpha suffixes, `LockedPages` unlock serialization, sentence-split lookahead, `scenes_locked` A-scene numbering), `.fdx`/`.fountain`/`.docx`/`.pdf` importers & exporters, `rename_character` word boundaries, UTF-16 inline run styling, undo snapshot eviction integrity, cross-tab dirty guards, and React modal/editor synchronization.
 
-## [0.1.1] - Encrypted PDF Import Fix
+## [0.1.1] - 2026-11-30 — Encrypted PDF Import Fix
 
 ### Fixed
 - **Encrypted Screenplay PDF Import (`screenplay-core`)**:
@@ -93,7 +93,7 @@ All notable changes to **Screenplay** will be documented in this file.
   - Added clear diagnostic error messaging (`"This PDF is password-protected and requires a password to open."`) for PDFs requiring a non-empty user password.
   - Normalized legacy single-bold-font PDFs (e.g., `CourierNew,Bold` across 100% of fragments) so body text imports at normal weight instead of bolding every paragraph.
 
-## [0.1.0] - Initial Open-Source Release
+## [0.1.0] - 2026-11-30 — Initial Open-Source Release
 
 ### Added
 - **Rust Screenplay Core (`screenplay-core`)**:

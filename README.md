@@ -55,7 +55,8 @@ Screenplay is a local-first, zero-account, **~3.4–4.7 MB** desktop screenwriti
   screenplay-cli export script.fdx -o script.pdf --unicode-font --color-revisions
   screenplay-cli batch-sides script.fdx --out-dir ./sides --scenes "1,4,12-15" --watermark-template "SIDES — {NAME}"
   screenplay-cli batch-pdf script.fdx --out-dir ./watermarked --recipients cast.txt --date 2026-12-03
-  screenplay-cli diff draft_v1.fdx draft_v2.fdx --pdf diff.pdf
+  screenplay-cli diff draft_v1.fdx draft_v2.fdx -o diff.pdf
+  screenplay-cli check script.fdx --json
   ```
 - **Multi-Format Import & Export**:
   - **Import**: `.fdx`, `.fdr` / `.fdt` (legacy Final Draft 5–7), **`.fadein` / `.osf` (Fade In Pro)**, **`.highland` (Highland 2 / Pro)**, `.fountain`, `.docx`, `.rtf`, `.pdf` (including encrypted permission-locked R2/R3/R4 AES-128 PDFs & PDF 1.5+/1.6+ Object Streams)
@@ -96,13 +97,13 @@ npm run tauri dev
 
 ### Build or Run `screenplay-cli`
 ```bash
-cargo run -p screenplay-cli -- info samples/demo_cinema.fdx
+cargo run -p screenplay-cli -- info samples/demo_screenplay.fdx
 cargo build --release -p screenplay-cli
 ```
 
 ### Run Tests & Checks
 ```bash
-# Rust workspace unit tests (screenplay-core + screenplay-cli + src-tauri: 47 tests)
+# Rust workspace unit tests (screenplay-core + screenplay-cli + src-tauri)
 cargo test --workspace
 
 # Rust static analysis (zero warnings across all targets)
@@ -127,7 +128,7 @@ npm run tauri build
 ```text
 Screenplay/
 ├── crates/screenplay-core/   # Pure-Rust engine (FDX/FDR/FadeIn/Highland/PDF/DOCX/RTF/Fountain, checkpoint paginator, PDF/TTF subsetter, Batch Cast Sides, Beat SVG, diff, reports)
-├── crates/screenplay-cli/    # Standalone headless CLI companion (info, export, batch-sides, batch-pdf, diff)
+├── crates/screenplay-cli/    # Standalone headless CLI companion (info, export, batch-sides, batch-pdf, diff, check)
 ├── src-tauri/                # Tauri v2 desktop bridge, Rust TabCache & 200-level delta Undo/Redo, 41-language native + pure-Rust Hunspell spellcheck, signed auto-updater
 ├── src/                      # React + TypeScript Studio UI (Welcome Hub, modular editor, Beat Board, Index Cards, Split View, 6 UI languages)
 ├── tests/                    # Zero-dependency Node unit test suite for frontend logic

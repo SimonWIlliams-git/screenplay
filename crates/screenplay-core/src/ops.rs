@@ -106,13 +106,10 @@ pub fn toggle_omit_scene(doc: &mut Document, block_index: usize) -> bool {
         .unwrap_or(false);
 
     if was_omitted {
-        let orig = p
-            .scene_properties
-            .as_mut()
-            .and_then(|sp| {
-                sp.omitted = false;
-                sp.title.take()
-            });
+        let orig = p.scene_properties.as_mut().and_then(|sp| {
+            sp.omitted = false;
+            sp.title.take()
+        });
         if let Some(orig_txt) = orig {
             p.set_plain_text(orig_txt, active_rev);
         }
@@ -144,7 +141,8 @@ pub fn replace_all_text(
     let mut count = 0usize;
 
     let mut process_para = |p: &mut Paragraph| {
-        count += replace_in_paragraph_runs(p, needle, replacement, case_sensitive, false, active_rev);
+        count +=
+            replace_in_paragraph_runs(p, needle, replacement, case_sensitive, false, active_rev);
     };
 
     for block in &mut doc.blocks {
@@ -327,44 +325,42 @@ fn replace_in_paragraph_runs(
     let mut pos = 0usize;
     let mut span_cursor = 0usize;
 
-    let emit_untouched = |from: usize,
-                          to: usize,
-                          span_cursor: &mut usize,
-                          out: &mut Vec<crate::model::TextRun>| {
-        if from >= to {
-            return;
-        }
-        while *span_cursor < orig_spans.len() && orig_spans[*span_cursor].1 <= from {
-            *span_cursor += 1;
-        }
-        let mut i = *span_cursor;
-        while i < orig_spans.len() {
-            let (r_start, r_end, r_idx) = orig_spans[i];
-            if r_start >= to {
-                break;
+    let emit_untouched =
+        |from: usize, to: usize, span_cursor: &mut usize, out: &mut Vec<crate::model::TextRun>| {
+            if from >= to {
+                return;
             }
-            let s = from.max(r_start) - r_start;
-            let e = to.min(r_end) - r_start;
-            if s < e {
-                let src = &p.runs[r_idx];
-                push_run_coalesced(
-                    out,
-                    crate::model::TextRun {
-                        text: src.text[s..e].to_string(),
-                        style: src.style,
-                        revision_id: src.revision_id,
-                        color: src.color.clone(),
-                        font: src.font.clone(),
-                        size: src.size,
-                    },
-                );
+            while *span_cursor < orig_spans.len() && orig_spans[*span_cursor].1 <= from {
+                *span_cursor += 1;
             }
-            if r_end <= to {
-                *span_cursor = i + 1;
+            let mut i = *span_cursor;
+            while i < orig_spans.len() {
+                let (r_start, r_end, r_idx) = orig_spans[i];
+                if r_start >= to {
+                    break;
+                }
+                let s = from.max(r_start) - r_start;
+                let e = to.min(r_end) - r_start;
+                if s < e {
+                    let src = &p.runs[r_idx];
+                    push_run_coalesced(
+                        out,
+                        crate::model::TextRun {
+                            text: src.text[s..e].to_string(),
+                            style: src.style,
+                            revision_id: src.revision_id,
+                            color: src.color.clone(),
+                            font: src.font.clone(),
+                            size: src.size,
+                        },
+                    );
+                }
+                if r_end <= to {
+                    *span_cursor = i + 1;
+                }
+                i += 1;
             }
-            i += 1;
-        }
-    };
+        };
 
     for &(m_start, m_end) in &matches {
         emit_untouched(pos, m_start, &mut span_cursor, &mut out);
@@ -546,7 +542,8 @@ fn dialogue_group_bounds(blocks: &[ContentBlock], block_index: usize) -> Option<
             break;
         }
     }
-    if !matches!(&blocks[start], ContentBlock::Paragraph(cp) if cp.element_type == ElementType::Character) {
+    if !matches!(&blocks[start], ContentBlock::Paragraph(cp) if cp.element_type == ElementType::Character)
+    {
         return None;
     }
 
@@ -554,7 +551,10 @@ fn dialogue_group_bounds(blocks: &[ContentBlock], block_index: usize) -> Option<
     while end < blocks.len() {
         match &blocks[end] {
             ContentBlock::Paragraph(np)
-                if matches!(np.element_type, ElementType::Parenthetical | ElementType::Dialogue) =>
+                if matches!(
+                    np.element_type,
+                    ElementType::Parenthetical | ElementType::Dialogue
+                ) =>
             {
                 end += 1;
             }
@@ -598,7 +598,10 @@ pub fn merge_into_dual_dialogue(doc: &mut Document, block_index: usize) -> Optio
 
 /// Convert a `ContentBlock::DualDialogue` back into sequential normal dialogue paragraphs.
 pub fn split_dual_dialogue(doc: &mut Document, block_index: usize) -> Option<usize> {
-    if !matches!(doc.blocks.get(block_index), Some(ContentBlock::DualDialogue(_))) {
+    if !matches!(
+        doc.blocks.get(block_index),
+        Some(ContentBlock::DualDialogue(_))
+    ) {
         return None;
     }
     if let ContentBlock::DualDialogue(dd) = doc.blocks.remove(block_index) {
@@ -619,8 +622,18 @@ pub fn rename_character(
     new_name: &str,
     also_in_body: bool,
 ) -> usize {
-    let old_base = old_name.split('(').next().unwrap_or("").trim().to_uppercase();
-    let new_base = new_name.split('(').next().unwrap_or("").trim().to_uppercase();
+    let old_base = old_name
+        .split('(')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_uppercase();
+    let new_base = new_name
+        .split('(')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_uppercase();
     if old_base.is_empty() || new_base.is_empty() || old_base == new_base {
         return 0;
     }
@@ -705,7 +718,11 @@ pub fn rename_location(doc: &mut Document, old_loc: &str, new_loc: &str) -> usiz
 }
 
 /// Slice a paragraph's `Vec<TextRun>` keeping UTF-16 range `[lo..hi)` while preserving inline styles.
-fn slice_runs_utf16(runs: &[crate::model::TextRun], lo: usize, hi: usize) -> Vec<crate::model::TextRun> {
+fn slice_runs_utf16(
+    runs: &[crate::model::TextRun],
+    lo: usize,
+    hi: usize,
+) -> Vec<crate::model::TextRun> {
     if lo >= hi {
         return Vec::new();
     }
@@ -828,10 +845,13 @@ pub fn delete_text_range(
             if let Some(rev) = active_rev {
                 p.revision_id = Some(rev);
             }
-            doc.blocks.insert(sb.min(doc.blocks.len()), ContentBlock::Paragraph(p));
-        } else if doc.blocks.is_empty() {
             doc.blocks
-                .push(ContentBlock::Paragraph(Paragraph::new(ElementType::Action, "")));
+                .insert(sb.min(doc.blocks.len()), ContentBlock::Paragraph(p));
+        } else if doc.blocks.is_empty() {
+            doc.blocks.push(ContentBlock::Paragraph(Paragraph::new(
+                ElementType::Action,
+                "",
+            )));
         }
     }
 
@@ -937,7 +957,10 @@ pub fn parse_multiline_paste(raw: &str) -> Vec<(ElementType, String)> {
             && prev_type != ElementType::Character
         {
             ElementType::Character
-        } else if matches!(prev_type, ElementType::Character | ElementType::Parenthetical) {
+        } else if matches!(
+            prev_type,
+            ElementType::Character | ElementType::Parenthetical
+        ) {
             ElementType::Dialogue
         } else {
             ElementType::Action

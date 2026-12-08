@@ -31,23 +31,33 @@ pub struct ScriptSpellIssue {
 
 fn iter_doc_paragraphs(
     doc: &Document,
-) -> impl Iterator<Item = (usize, Option<&'static str>, Option<usize>, &screenplay_core::model::Paragraph)> {
-    doc.blocks.iter().enumerate().flat_map(|(block_idx, blk)| match blk {
-        ContentBlock::Paragraph(p) => vec![(block_idx, None, None, p)].into_iter(),
-        ContentBlock::DualDialogue(dd) => dd
-            .left
-            .iter()
-            .enumerate()
-            .map(|(pi, p)| (block_idx, Some("left"), Some(pi), p))
-            .chain(
-                dd.right
-                    .iter()
-                    .enumerate()
-                    .map(|(pi, p)| (block_idx, Some("right"), Some(pi), p)),
-            )
-            .collect::<Vec<_>>()
-            .into_iter(),
-    })
+) -> impl Iterator<
+    Item = (
+        usize,
+        Option<&'static str>,
+        Option<usize>,
+        &screenplay_core::model::Paragraph,
+    ),
+> {
+    doc.blocks
+        .iter()
+        .enumerate()
+        .flat_map(|(block_idx, blk)| match blk {
+            ContentBlock::Paragraph(p) => vec![(block_idx, None, None, p)].into_iter(),
+            ContentBlock::DualDialogue(dd) => dd
+                .left
+                .iter()
+                .enumerate()
+                .map(|(pi, p)| (block_idx, Some("left"), Some(pi), p))
+                .chain(
+                    dd.right
+                        .iter()
+                        .enumerate()
+                        .map(|(pi, p)| (block_idx, Some("right"), Some(pi), p)),
+                )
+                .collect::<Vec<_>>()
+                .into_iter(),
+        })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -68,54 +78,250 @@ struct CatalogEntry {
 }
 
 const DICTIONARY_CATALOG: &[CatalogEntry] = &[
-    CatalogEntry { tag: "en-US", label: "English (US)", wooorm_dir: "en" },
-    CatalogEntry { tag: "en-GB", label: "English (UK)", wooorm_dir: "en-GB" },
-    CatalogEntry { tag: "it-IT", label: "Italiano", wooorm_dir: "it" },
-    CatalogEntry { tag: "fr-FR", label: "Français", wooorm_dir: "fr" },
-    CatalogEntry { tag: "es-ES", label: "Español (España)", wooorm_dir: "es" },
-    CatalogEntry { tag: "es-MX", label: "Español (México)", wooorm_dir: "es-MX" },
-    CatalogEntry { tag: "es-AR", label: "Español (Argentina)", wooorm_dir: "es-AR" },
-    CatalogEntry { tag: "de-DE", label: "Deutsch (Deutschland)", wooorm_dir: "de" },
-    CatalogEntry { tag: "de-AT", label: "Deutsch (Österreich)", wooorm_dir: "de-AT" },
-    CatalogEntry { tag: "de-CH", label: "Deutsch (Schweiz)", wooorm_dir: "de-CH" },
-    CatalogEntry { tag: "pt-BR", label: "Português (Brasil)", wooorm_dir: "pt" },
-    CatalogEntry { tag: "pt-PT", label: "Português (Portugal)", wooorm_dir: "pt-PT" },
-    CatalogEntry { tag: "en-CA", label: "English (Canada)", wooorm_dir: "en-CA" },
-    CatalogEntry { tag: "en-AU", label: "English (Australia)", wooorm_dir: "en-AU" },
-    CatalogEntry { tag: "nl-NL", label: "Nederlands", wooorm_dir: "nl" },
-    CatalogEntry { tag: "pl-PL", label: "Polski", wooorm_dir: "pl" },
-    CatalogEntry { tag: "ru-RU", label: "Русский", wooorm_dir: "ru" },
-    CatalogEntry { tag: "sv-SE", label: "Svenska", wooorm_dir: "sv" },
-    CatalogEntry { tag: "da-DK", label: "Dansk", wooorm_dir: "da" },
-    CatalogEntry { tag: "nb-NO", label: "Norsk (Bokmål)", wooorm_dir: "nb" },
-    CatalogEntry { tag: "cs-CZ", label: "Čeština", wooorm_dir: "cs" },
-    CatalogEntry { tag: "ro-RO", label: "Română", wooorm_dir: "ro" },
-    CatalogEntry { tag: "hu-HU", label: "Magyar", wooorm_dir: "hu" },
-    CatalogEntry { tag: "el-GR", label: "Ελληνικά", wooorm_dir: "el" },
-    CatalogEntry { tag: "tr-TR", label: "Türkçe", wooorm_dir: "tr" },
-    CatalogEntry { tag: "uk-UA", label: "Українська", wooorm_dir: "uk" },
-    CatalogEntry { tag: "ca-ES", label: "Català", wooorm_dir: "ca" },
-    CatalogEntry { tag: "hr-HR", label: "Hrvatski", wooorm_dir: "hr" },
-    CatalogEntry { tag: "sk-SK", label: "Slovenčina", wooorm_dir: "sk" },
-    CatalogEntry { tag: "sl-SI", label: "Slovenščina", wooorm_dir: "sl" },
-    CatalogEntry { tag: "bg-BG", label: "Български", wooorm_dir: "bg" },
-    CatalogEntry { tag: "sr-RS", label: "Српски", wooorm_dir: "sr" },
-    CatalogEntry { tag: "et-EE", label: "Eesti", wooorm_dir: "et" },
-    CatalogEntry { tag: "lt-LT", label: "Lietuvių", wooorm_dir: "lt" },
-    CatalogEntry { tag: "lv-LV", label: "Latviešu", wooorm_dir: "lv" },
-    CatalogEntry { tag: "is-IS", label: "Íslenska", wooorm_dir: "is" },
-    CatalogEntry { tag: "eu-ES", label: "Euskara", wooorm_dir: "eu" },
-    CatalogEntry { tag: "gl-ES", label: "Galego", wooorm_dir: "gl" },
-    CatalogEntry { tag: "he-IL", label: "עברית", wooorm_dir: "he" },
-    CatalogEntry { tag: "ko-KR", label: "한국어", wooorm_dir: "ko" },
-    CatalogEntry { tag: "vi-VN", label: "Tiếng Việt", wooorm_dir: "vi" },
+    CatalogEntry {
+        tag: "en-US",
+        label: "English (US)",
+        wooorm_dir: "en",
+    },
+    CatalogEntry {
+        tag: "en-GB",
+        label: "English (UK)",
+        wooorm_dir: "en-GB",
+    },
+    CatalogEntry {
+        tag: "it-IT",
+        label: "Italiano",
+        wooorm_dir: "it",
+    },
+    CatalogEntry {
+        tag: "fr-FR",
+        label: "Français",
+        wooorm_dir: "fr",
+    },
+    CatalogEntry {
+        tag: "es-ES",
+        label: "Español (España)",
+        wooorm_dir: "es",
+    },
+    CatalogEntry {
+        tag: "es-MX",
+        label: "Español (México)",
+        wooorm_dir: "es-MX",
+    },
+    CatalogEntry {
+        tag: "es-AR",
+        label: "Español (Argentina)",
+        wooorm_dir: "es-AR",
+    },
+    CatalogEntry {
+        tag: "de-DE",
+        label: "Deutsch (Deutschland)",
+        wooorm_dir: "de",
+    },
+    CatalogEntry {
+        tag: "de-AT",
+        label: "Deutsch (Österreich)",
+        wooorm_dir: "de-AT",
+    },
+    CatalogEntry {
+        tag: "de-CH",
+        label: "Deutsch (Schweiz)",
+        wooorm_dir: "de-CH",
+    },
+    CatalogEntry {
+        tag: "pt-BR",
+        label: "Português (Brasil)",
+        wooorm_dir: "pt",
+    },
+    CatalogEntry {
+        tag: "pt-PT",
+        label: "Português (Portugal)",
+        wooorm_dir: "pt-PT",
+    },
+    CatalogEntry {
+        tag: "en-CA",
+        label: "English (Canada)",
+        wooorm_dir: "en-CA",
+    },
+    CatalogEntry {
+        tag: "en-AU",
+        label: "English (Australia)",
+        wooorm_dir: "en-AU",
+    },
+    CatalogEntry {
+        tag: "nl-NL",
+        label: "Nederlands",
+        wooorm_dir: "nl",
+    },
+    CatalogEntry {
+        tag: "pl-PL",
+        label: "Polski",
+        wooorm_dir: "pl",
+    },
+    CatalogEntry {
+        tag: "ru-RU",
+        label: "Русский",
+        wooorm_dir: "ru",
+    },
+    CatalogEntry {
+        tag: "sv-SE",
+        label: "Svenska",
+        wooorm_dir: "sv",
+    },
+    CatalogEntry {
+        tag: "da-DK",
+        label: "Dansk",
+        wooorm_dir: "da",
+    },
+    CatalogEntry {
+        tag: "nb-NO",
+        label: "Norsk (Bokmål)",
+        wooorm_dir: "nb",
+    },
+    CatalogEntry {
+        tag: "cs-CZ",
+        label: "Čeština",
+        wooorm_dir: "cs",
+    },
+    CatalogEntry {
+        tag: "ro-RO",
+        label: "Română",
+        wooorm_dir: "ro",
+    },
+    CatalogEntry {
+        tag: "hu-HU",
+        label: "Magyar",
+        wooorm_dir: "hu",
+    },
+    CatalogEntry {
+        tag: "el-GR",
+        label: "Ελληνικά",
+        wooorm_dir: "el",
+    },
+    CatalogEntry {
+        tag: "tr-TR",
+        label: "Türkçe",
+        wooorm_dir: "tr",
+    },
+    CatalogEntry {
+        tag: "uk-UA",
+        label: "Українська",
+        wooorm_dir: "uk",
+    },
+    CatalogEntry {
+        tag: "ca-ES",
+        label: "Català",
+        wooorm_dir: "ca",
+    },
+    CatalogEntry {
+        tag: "hr-HR",
+        label: "Hrvatski",
+        wooorm_dir: "hr",
+    },
+    CatalogEntry {
+        tag: "sk-SK",
+        label: "Slovenčina",
+        wooorm_dir: "sk",
+    },
+    CatalogEntry {
+        tag: "sl-SI",
+        label: "Slovenščina",
+        wooorm_dir: "sl",
+    },
+    CatalogEntry {
+        tag: "bg-BG",
+        label: "Български",
+        wooorm_dir: "bg",
+    },
+    CatalogEntry {
+        tag: "sr-RS",
+        label: "Српски",
+        wooorm_dir: "sr",
+    },
+    CatalogEntry {
+        tag: "et-EE",
+        label: "Eesti",
+        wooorm_dir: "et",
+    },
+    CatalogEntry {
+        tag: "lt-LT",
+        label: "Lietuvių",
+        wooorm_dir: "lt",
+    },
+    CatalogEntry {
+        tag: "lv-LV",
+        label: "Latviešu",
+        wooorm_dir: "lv",
+    },
+    CatalogEntry {
+        tag: "is-IS",
+        label: "Íslenska",
+        wooorm_dir: "is",
+    },
+    CatalogEntry {
+        tag: "eu-ES",
+        label: "Euskara",
+        wooorm_dir: "eu",
+    },
+    CatalogEntry {
+        tag: "gl-ES",
+        label: "Galego",
+        wooorm_dir: "gl",
+    },
+    CatalogEntry {
+        tag: "he-IL",
+        label: "עברית",
+        wooorm_dir: "he",
+    },
+    CatalogEntry {
+        tag: "ko-KR",
+        label: "한국어",
+        wooorm_dir: "ko",
+    },
+    CatalogEntry {
+        tag: "vi-VN",
+        label: "Tiếng Việt",
+        wooorm_dir: "vi",
+    },
 ];
 
 const SCREENPLAY_WHITELIST: &[&str] = &[
-    "INT", "EXT", "CONT'D", "CONTD", "V.O", "VO", "O.S", "OS", "O.C", "OC",
-    "POV", "SFX", "VFX", "B.G", "BG", "F.G", "FG", "EST", "I/E", "PRE-LAP",
-    "MOS", "ECU", "MCU", "CU", "WS", "LS", "OTS", "INTERCUT", "MONTAGE",
-    "CHYRON", "SUPER", "TITLE", "FLASHBACK", "SMASH", "DISSOLVE", "FADE",
+    "INT",
+    "EXT",
+    "CONT'D",
+    "CONTD",
+    "V.O",
+    "VO",
+    "O.S",
+    "OS",
+    "O.C",
+    "OC",
+    "POV",
+    "SFX",
+    "VFX",
+    "B.G",
+    "BG",
+    "F.G",
+    "FG",
+    "EST",
+    "I/E",
+    "PRE-LAP",
+    "MOS",
+    "ECU",
+    "MCU",
+    "CU",
+    "WS",
+    "LS",
+    "OTS",
+    "INTERCUT",
+    "MONTAGE",
+    "CHYRON",
+    "SUPER",
+    "TITLE",
+    "FLASHBACK",
+    "SMASH",
+    "DISSOLVE",
+    "FADE",
 ];
 
 const MAX_DICTIONARY_FILE_BYTES: usize = 25 * 1024 * 1024;
@@ -190,9 +396,7 @@ fn is_safe_lang_tag(tag: &str) -> bool {
         && tag.len() <= 32
         && !tag.starts_with('-')
         && !tag.ends_with('-')
-        && tag
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && tag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 fn local_dicts_cache() -> &'static Mutex<HashMap<String, Arc<spellbook::Dictionary>>> {
@@ -586,8 +790,7 @@ fn check_single_word_in_dict(dict: &spellbook::Dictionary, word: &str) -> bool {
     };
     // Screenplays use ALL-CAPS for Scene Headings, Characters, Transitions, and emphasis.
     // Check lowercase and Title Case variants when the token is uppercase.
-    if candidate.chars().any(|c| c.is_alphabetic())
-        && candidate.chars().all(|c| !c.is_lowercase())
+    if candidate.chars().any(|c| c.is_alphabetic()) && candidate.chars().all(|c| !c.is_lowercase())
     {
         let lower = candidate.to_lowercase();
         if dict.check(&lower) {
@@ -716,79 +919,77 @@ fn check_with_spellbook_cached(
     let is_word_char =
         |c: char| c.is_alphanumeric() || is_combining_mark(c) || c == '\'' || c == '’' || c == '-';
 
-    let mut flush_token = |issues: &mut Vec<SpellIssue>,
-                           start_byte: usize,
-                           end_byte: usize,
-                           start_utf16: usize| {
-        let raw = &text[start_byte..end_byte];
-        let mut lead_trim_bytes = 0usize;
-        let mut lead_trim_utf16 = 0usize;
-        for ch in raw.chars() {
-            if ch == '\'' || ch == '’' || ch == '-' {
-                lead_trim_bytes += ch.len_utf8();
-                lead_trim_utf16 += ch.len_utf16();
-            } else {
-                break;
+    let mut flush_token =
+        |issues: &mut Vec<SpellIssue>, start_byte: usize, end_byte: usize, start_utf16: usize| {
+            let raw = &text[start_byte..end_byte];
+            let mut lead_trim_bytes = 0usize;
+            let mut lead_trim_utf16 = 0usize;
+            for ch in raw.chars() {
+                if ch == '\'' || ch == '’' || ch == '-' {
+                    lead_trim_bytes += ch.len_utf8();
+                    lead_trim_utf16 += ch.len_utf16();
+                } else {
+                    break;
+                }
             }
-        }
-        let mut tail_trim_bytes = 0usize;
-        for ch in raw.chars().rev() {
-            if ch == '\'' || ch == '’' || ch == '-' {
-                tail_trim_bytes += ch.len_utf8();
-            } else {
-                break;
+            let mut tail_trim_bytes = 0usize;
+            for ch in raw.chars().rev() {
+                if ch == '\'' || ch == '’' || ch == '-' {
+                    tail_trim_bytes += ch.len_utf8();
+                } else {
+                    break;
+                }
             }
-        }
-        if lead_trim_bytes + tail_trim_bytes >= raw.len() {
-            return;
-        }
-        let word = &raw[lead_trim_bytes..raw.len() - tail_trim_bytes];
-        let word_utf16_len = word.encode_utf16().count();
-        if word_utf16_len <= 1 || word.chars().any(|c| c.is_ascii_digit()) {
-            return;
-        }
-        if let Some(cache) = doc_cache.as_deref_mut() {
-            if let Some(cached) = cache.get(word) {
-                if let Some(sugs) = cached {
-                    issues.push(SpellIssue {
-                        start: start_utf16 + lead_trim_utf16,
-                        length: word_utf16_len,
-                        word: word.to_string(),
-                        suggestions: sugs.clone(),
-                    });
+            if lead_trim_bytes + tail_trim_bytes >= raw.len() {
+                return;
+            }
+            let word = &raw[lead_trim_bytes..raw.len() - tail_trim_bytes];
+            let word_utf16_len = word.encode_utf16().count();
+            if word_utf16_len <= 1 || word.chars().any(|c| c.is_ascii_digit()) {
+                return;
+            }
+            if let Some(cache) = doc_cache.as_deref_mut() {
+                if let Some(cached) = cache.get(word) {
+                    if let Some(sugs) = cached {
+                        issues.push(SpellIssue {
+                            start: start_utf16 + lead_trim_utf16,
+                            length: word_utf16_len,
+                            word: word.to_string(),
+                            suggestions: sugs.clone(),
+                        });
+                    }
+                    return;
+                }
+            }
+            if is_valid_in_spellbook(dict, word, extra_wl) {
+                if let Some(cache) = doc_cache.as_deref_mut() {
+                    cache.insert(word.to_string(), None);
                 }
                 return;
             }
-        }
-        if is_valid_in_spellbook(dict, word, extra_wl) {
-            if let Some(cache) = doc_cache.as_deref_mut() {
-                cache.insert(word.to_string(), None);
+            let mut suggestions = Vec::new();
+            if max_suggestions > 0 {
+                let norm = word.replace('’', "'");
+                let lookup = if norm.chars().any(|c| c.is_alphabetic())
+                    && norm.chars().all(|c| !c.is_lowercase())
+                {
+                    norm.to_lowercase()
+                } else {
+                    norm
+                };
+                dict.suggest(&lookup, &mut suggestions);
+                suggestions.truncate(max_suggestions);
             }
-            return;
-        }
-        let mut suggestions = Vec::new();
-        if max_suggestions > 0 {
-            let norm = word.replace('’', "'");
-            let lookup = if norm.chars().any(|c| c.is_alphabetic())
-                && norm.chars().all(|c| !c.is_lowercase())
-            {
-                norm.to_lowercase()
-            } else {
-                norm
-            };
-            dict.suggest(&lookup, &mut suggestions);
-            suggestions.truncate(max_suggestions);
-        }
-        if let Some(cache) = doc_cache.as_deref_mut() {
-            cache.insert(word.to_string(), Some(suggestions.clone()));
-        }
-        issues.push(SpellIssue {
-            start: start_utf16 + lead_trim_utf16,
-            length: word_utf16_len,
-            word: word.to_string(),
-            suggestions,
-        });
-    };
+            if let Some(cache) = doc_cache.as_deref_mut() {
+                cache.insert(word.to_string(), Some(suggestions.clone()));
+            }
+            issues.push(SpellIssue {
+                start: start_utf16 + lead_trim_utf16,
+                length: word_utf16_len,
+                word: word.to_string(),
+                suggestions,
+            });
+        };
 
     for (byte_idx, ch) in text.char_indices() {
         // Split screenplay em-dash / double-hyphen `--` into separate words
@@ -871,7 +1072,10 @@ fn char_offset_to_utf16(text: &str, char_idx: usize) -> usize {
 /// Parse one line from `hunspell -a` / `aspell -a` pipe protocol (`& word count offset: sug1, sug2`
 /// or `# word offset`) into `(word, char_offset, suggestions)`.
 #[cfg(any(test, all(unix, not(target_os = "macos"))))]
-fn parse_ispell_pipe_line(line: &str, max_suggestions: usize) -> Option<(String, usize, Vec<String>)> {
+fn parse_ispell_pipe_line(
+    line: &str,
+    max_suggestions: usize,
+) -> Option<(String, usize, Vec<String>)> {
     if let Some(rest) = line.strip_prefix("& ") {
         let (head, tail) = rest.split_once(": ")?;
         let mut parts = head.split_whitespace();
@@ -979,7 +1183,11 @@ mod platform_impl {
             let Some(err) = err_opt else { break };
             let start = unsafe { err.StartIndex() }.unwrap_or(0) as usize;
             let length = unsafe { err.Length() }.unwrap_or(0) as usize;
-            if length <= 1 || start.checked_add(length).is_none_or(|end| end > utf16.len()) {
+            if length <= 1
+                || start
+                    .checked_add(length)
+                    .is_none_or(|end| end > utf16.len())
+            {
                 continue;
             }
             let word = String::from_utf16_lossy(&utf16[start..start + length]);
@@ -987,42 +1195,41 @@ mod platform_impl {
                 continue;
             }
 
-            let suggestions = if let Some(cached) =
-                suggest_cache.as_deref().and_then(|c| c.get(&word))
-            {
-                cached.clone()
-            } else {
-                let mut sugs = Vec::new();
-                if let Ok(action) = unsafe { err.CorrectiveAction() } {
-                    if action == CORRECTIVE_ACTION_REPLACE {
-                        if let Ok(rep) = unsafe { err.Replacement() } {
-                            if !rep.is_null() {
-                                if let Ok(s) = unsafe { rep.to_string() } {
-                                    if !s.is_empty() {
-                                        sugs.push(s);
+            let suggestions =
+                if let Some(cached) = suggest_cache.as_deref().and_then(|c| c.get(&word)) {
+                    cached.clone()
+                } else {
+                    let mut sugs = Vec::new();
+                    if let Ok(action) = unsafe { err.CorrectiveAction() } {
+                        if action == CORRECTIVE_ACTION_REPLACE {
+                            if let Ok(rep) = unsafe { err.Replacement() } {
+                                if !rep.is_null() {
+                                    if let Ok(s) = unsafe { rep.to_string() } {
+                                        if !s.is_empty() {
+                                            sugs.push(s);
+                                        }
                                     }
+                                    unsafe { CoTaskMemFree(Some(rep.0 as *const _)) };
                                 }
-                                unsafe { CoTaskMemFree(Some(rep.0 as *const _)) };
                             }
                         }
                     }
-                }
 
-                if max_suggestions > 0 {
-                    let hword = HSTRING::from(word.as_str());
-                    if let Ok(sug_enum) = unsafe { checker.Suggest(PCWSTR(hword.as_ptr())) } {
-                        for s in drain_enum_string(&sug_enum, max_suggestions) {
-                            if !sugs.contains(&s) && sugs.len() < max_suggestions {
-                                sugs.push(s);
+                    if max_suggestions > 0 {
+                        let hword = HSTRING::from(word.as_str());
+                        if let Ok(sug_enum) = unsafe { checker.Suggest(PCWSTR(hword.as_ptr())) } {
+                            for s in drain_enum_string(&sug_enum, max_suggestions) {
+                                if !sugs.contains(&s) && sugs.len() < max_suggestions {
+                                    sugs.push(s);
+                                }
                             }
                         }
                     }
-                }
-                if let Some(cache) = suggest_cache.as_deref_mut() {
-                    cache.insert(word.clone(), sugs.clone());
-                }
-                sugs
-            };
+                    if let Some(cache) = suggest_cache.as_deref_mut() {
+                        cache.insert(word.clone(), sugs.clone());
+                    }
+                    sugs
+                };
 
             issues.push(SpellIssue {
                 start,
@@ -1316,7 +1523,11 @@ mod platform_impl {
         if ptr.is_null() {
             return None;
         }
-        Some(unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned())
+        Some(
+            unsafe { CStr::from_ptr(ptr) }
+                .to_string_lossy()
+                .into_owned(),
+        )
     }
 
     unsafe fn nsarray_to_strings(arr: ObjcId, limit: usize) -> Vec<String> {
@@ -1376,8 +1587,7 @@ mod platform_impl {
                         return Vec::new();
                     }
                     let sel = get_sel(c"availableLanguages");
-                    let send =
-                        std::mem::transmute::<*const (), SendFn>(objc_msgSend as *const ());
+                    let send = std::mem::transmute::<*const (), SendFn>(objc_msgSend as *const ());
                     let arr = send(checker, sel);
                     let mut langs = nsarray_to_strings(arr, 64);
                     sort_languages(&mut langs);
@@ -1436,7 +1646,8 @@ mod platform_impl {
             );
             let check_fn = std::mem::transmute::<*const (), CheckFn>(objc_msgSend as *const ());
 
-            let guess_sel = get_sel(c"guessesForWordRange:inString:language:inSpellDocumentWithTag:");
+            let guess_sel =
+                get_sel(c"guessesForWordRange:inString:language:inSpellDocumentWithTag:");
             let guess_fn = std::mem::transmute::<*const (), GuessFn>(objc_msgSend as *const ());
 
             let mut issues = Vec::new();
@@ -1666,7 +1877,13 @@ mod platform_impl {
                 }
                 BackendKind::Aspell => {
                     let mut c = Command::new("aspell");
-                    c.args(["-a", "--encoding=utf-8", "--dont-byte-offsets", "-l", raw_dict]);
+                    c.args([
+                        "-a",
+                        "--encoding=utf-8",
+                        "--dont-byte-offsets",
+                        "-l",
+                        raw_dict,
+                    ]);
                     c
                 }
             };
@@ -2010,9 +2227,7 @@ pub fn language_catalog() -> Vec<SpellLanguageInfo> {
         let in_os = os_langs
             .iter()
             .any(|l| canonicalize_lang_tag(l).eq_ignore_ascii_case(entry.tag));
-        let in_local = local_tags
-            .iter()
-            .any(|l| l.eq_ignore_ascii_case(entry.tag));
+        let in_local = local_tags.iter().any(|l| l.eq_ignore_ascii_case(entry.tag));
         let (installed, source) = if in_os {
             (true, "system")
         } else if in_local {
@@ -2185,7 +2400,9 @@ pub async fn install_dictionary(requested_lang: &str) -> Result<SpellLanguageInf
 
     let client_for_aff = client.clone();
     let aff_task =
-        tauri::async_runtime::spawn(async move { download_text_file(&client_for_aff, &aff_url).await });
+        tauri::async_runtime::spawn(
+            async move { download_text_file(&client_for_aff, &aff_url).await },
+        );
     let dic = match download_text_file(&client, &dic_url).await {
         Ok(d) => d,
         Err(e) => {
@@ -2218,8 +2435,18 @@ pub async fn install_dictionary(requested_lang: &str) -> Result<SpellLanguageInf
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let aff_tmp = dir.join(format!("{}.{}.{}.aff.tmp", tag_for_save, std::process::id(), nonce));
-        let dic_tmp = dir.join(format!("{}.{}.{}.dic.tmp", tag_for_save, std::process::id(), nonce));
+        let aff_tmp = dir.join(format!(
+            "{}.{}.{}.aff.tmp",
+            tag_for_save,
+            std::process::id(),
+            nonce
+        ));
+        let dic_tmp = dir.join(format!(
+            "{}.{}.{}.dic.tmp",
+            tag_for_save,
+            std::process::id(),
+            nonce
+        ));
 
         let save_res = (|| -> Result<(), String> {
             let mut f_aff = fs::OpenOptions::new()
@@ -2287,8 +2514,7 @@ mod tests {
         assert_eq!(off, 5);
         assert_eq!(sugs, vec!["the", "ten"]);
 
-        let (word2, off2, sugs2) =
-            parse_ispell_pipe_line("# xyzzyq 12", 5).expect("parse # line");
+        let (word2, off2, sugs2) = parse_ispell_pipe_line("# xyzzyq 12", 5).expect("parse # line");
         assert_eq!(word2, "xyzzyq");
         assert_eq!(off2, 12);
         assert!(sugs2.is_empty());
@@ -2307,7 +2533,12 @@ mod tests {
         // Valid words: normal, ALL-CAPS, French elision, hyphenated compound, emoji offset + misspelled word
         let text = "🎬 BONJOUR l'homme well-known bonjoru";
         let issues = check_with_spellbook(&dict, text, &extra_wl, 3);
-        assert_eq!(issues.len(), 1, "expected only 'bonjoru' flagged: {:?}", issues);
+        assert_eq!(
+            issues.len(),
+            1,
+            "expected only 'bonjoru' flagged: {:?}",
+            issues
+        );
         assert_eq!(issues[0].word, "bonjoru");
         // Emoji is 2 UTF-16 units
         let expected_start = text[..text.find("bonjoru").unwrap()].encode_utf16().count();
@@ -2405,12 +2636,14 @@ mod tests {
                 ],
             },
         ));
-        let dd_issues = check_document_with_spellbook(
-            &dict,
-            &doc,
-            &["ANNA".to_string(), "MARCO".to_string()],
+        let dd_issues =
+            check_document_with_spellbook(&dict, &doc, &["ANNA".to_string(), "MARCO".to_string()]);
+        assert_eq!(
+            dd_issues.len(),
+            2,
+            "expected issues in both dual columns: {:?}",
+            dd_issues
         );
-        assert_eq!(dd_issues.len(), 2, "expected issues in both dual columns: {:?}", dd_issues);
         assert_eq!(dd_issues[0].block_index, 0);
         assert_eq!(dd_issues[0].dual_side.as_deref(), Some("left"));
         assert_eq!(dd_issues[0].dual_para_index, Some(1));

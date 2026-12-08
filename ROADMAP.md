@@ -36,7 +36,7 @@ This roadmap tracks completed foundations and upcoming priorities for **Screenpl
 ## v0.3.0 — Welcome Hub, `screenplay-cli`, Batch Cast Sides & Full-Stack Optimization (Completed)
 
 - [x] **Welcome Hub & Global OS Drag & Drop**: Studio start hub with recent scripts, templates, saved custom presets, auto-backups, and full-window OS Drag & Drop for all 9 supported script formats
-- [x] **Headless CLI Companion (`screenplay-cli`)**: Standalone pure-Rust binary (`info`, `export`, `batch-sides`, `batch-pdf`, `diff`) for production pipelines, CI checks, and automated batch exports, published alongside desktop installers
+- [x] **Headless CLI Companion (`screenplay-cli`)**: Standalone pure-Rust binary (`info`, `export`, `batch-sides`, `batch-pdf`, `diff`, `check`) for production pipelines, CI checks, and automated batch exports, published alongside desktop installers
 - [x] **Batch Cast Sides (UI & CLI)**: Shared-stream 1-click generation of per-actor Production Sides PDFs with automatic yellow actor dialogue highlighting, scene filtering, preserved page numbering, and per-actor watermarks
 - [x] **Monochrome Studio UI & Unified Color Picker**: Pure monochrome Dark/Light studio aesthetic with an editorial serif wordmark and a unified high-contrast 12-color dropdown (`ColorPickerDropdown`) across Cast Highlighting, Notes, Scenes, Outline, Beat Board, and Revisions
 - [x] **Full-Stack Performance & Security Hardening Pass**: `zlib-rs` compression, dirty-block pagination fast-path (including single-paragraph undo/redo), O(1) TrueType ASCII glyph LUT & zero-copy bundled fonts, shared-stream Batch Cast Sides, non-blocking async settings I/O with 300ms debounce, per-document spellcheck caching + concurrent no-redirect atomic dictionary downloads, parser DoS & decompression-bomb budgets (PDF/FDR/FDX), UNC/ADS/symlink path guards, CSP3 hardening, drag-scoped React listeners, stabilized memoized subtrees, and lazy-loaded UI panels (`InspectorPanel`, `SplitViewPane`, `ScriptContextMenu`)
@@ -48,3 +48,4 @@ This roadmap tracks completed foundations and upcoming priorities for **Screenpl
 - [ ] **Optional Code Signing**: signed macOS notarization and Windows Authenticode builds if sponsored by the community
 - [ ] **Real-Time Collaborative Sessions (Local / P2P)**: opt-in encrypted peer-to-peer co-writing sessions without central cloud accounts
 - [ ] **Production Stripboard & Shooting Schedule View**: drag-and-drop scene scheduling board linked directly to Breakdown tags and Batch Cast Sides
+- [ ] **Complete 6-Language UI Coverage**: move remaining secondary modal labels (`DocumentModals`, `ProductionModals`, `SpellcheckModal`, `UpdateModal`) into `src/i18n.ts` across all 6 languages

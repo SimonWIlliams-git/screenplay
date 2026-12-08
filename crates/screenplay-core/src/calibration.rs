@@ -137,23 +137,24 @@ pub fn generate_fd13_calibration_script() -> Document {
         )));
 
         if scene_i % 6 == 0 {
-            doc.blocks.push(ContentBlock::DualDialogue(DualDialogueBlock {
-                id: uuid::Uuid::new_v4().to_string(),
-                left: vec![
-                    Paragraph::new(ElementType::Character, "DIRECTOR"),
-                    Paragraph::new(
-                        ElementType::Dialogue,
-                        "Roll sound and mark the take right on my cue!",
-                    ),
-                ],
-                right: vec![
-                    Paragraph::new(ElementType::Character, "SUPERVISOR"),
-                    Paragraph::new(
-                        ElementType::Dialogue,
-                        "Sound speed! Camera rolling on scene mark!",
-                    ),
-                ],
-            }));
+            doc.blocks
+                .push(ContentBlock::DualDialogue(DualDialogueBlock {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    left: vec![
+                        Paragraph::new(ElementType::Character, "DIRECTOR"),
+                        Paragraph::new(
+                            ElementType::Dialogue,
+                            "Roll sound and mark the take right on my cue!",
+                        ),
+                    ],
+                    right: vec![
+                        Paragraph::new(ElementType::Character, "SUPERVISOR"),
+                        Paragraph::new(
+                            ElementType::Dialogue,
+                            "Sound speed! Camera rolling on scene mark!",
+                        ),
+                    ],
+                }));
         }
 
         doc.blocks.push(ContentBlock::Paragraph(Paragraph::new(
@@ -247,7 +248,10 @@ fn extract_pdf_font_style_map(pdf_bytes: &[u8]) -> HashMap<String, (bool, bool)>
             .unwrap_or("");
         let lower = name.to_ascii_lowercase();
         let stripped = lower.split('+').next_back().unwrap_or(&lower);
-        let bold = lower.contains("bold") || lower.contains("-bd") || lower.contains("courbd") || stripped == "courb";
+        let bold = lower.contains("bold")
+            || lower.contains("-bd")
+            || lower.contains("courbd")
+            || stripped == "courb";
         let italic = lower.contains("italic")
             || lower.contains("oblique")
             || lower.contains("-it")
@@ -313,9 +317,7 @@ fn parse_bt_font_tag(block: &str) -> Option<&str> {
 }
 
 /// Collect decoded PDF text streams and ToUnicode CMaps within stream-count and cumulative byte caps.
-fn collect_pdf_text_streams(
-    pdf_bytes: &[u8],
-) -> Result<(HashMap<u16, char>, Vec<String>), String> {
+fn collect_pdf_text_streams(pdf_bytes: &[u8]) -> Result<(HashMap<u16, char>, Vec<String>), String> {
     collect_pdf_text_streams_with_limits(
         pdf_bytes,
         MAX_PDF_STREAMS,
@@ -433,9 +435,7 @@ fn collect_pdf_text_streams_with_limits(
 
 /// Extract styled positioned fragments per page for rich PDF screenplay import
 /// (preserves Bold/Italic runs AND separates left/right Dual Dialogue columns!).
-pub fn extract_pdf_styled_pages(
-    pdf_bytes: &[u8],
-) -> Result<Vec<Vec<PdfStyledFragment>>, String> {
+pub fn extract_pdf_styled_pages(pdf_bytes: &[u8]) -> Result<Vec<Vec<PdfStyledFragment>>, String> {
     let font_map = extract_pdf_font_style_map(pdf_bytes);
     let (cmap, decoded_streams) = collect_pdf_text_streams(pdf_bytes)?;
 
@@ -695,10 +695,7 @@ fn extract_visual_positioned_lines(
             if idx > 0 {
                 let prev_end =
                     row_frags[idx - 1].0 + (row_frags[idx - 1].1.chars().count() as f64) * 0.10;
-                if !combined.ends_with(' ')
-                    && !frag.starts_with(' ')
-                    && (*x_in - prev_end) > 0.02
-                {
+                if !combined.ends_with(' ') && !frag.starts_with(' ') && (*x_in - prev_end) > 0.02 {
                     combined.push(' ');
                 }
             }
@@ -784,8 +781,7 @@ fn decode_literal_string_block(block: &str) -> String {
                             c if (b'0'..=b'7').contains(&c) => {
                                 let mut val = (c - b'0') as u32;
                                 for _ in 0..2 {
-                                    if i + 1 < bytes.len()
-                                        && (b'0'..=b'7').contains(&bytes[i + 1])
+                                    if i + 1 < bytes.len() && (b'0'..=b'7').contains(&bytes[i + 1])
                                     {
                                         i += 1;
                                         val = val * 8 + (bytes[i] - b'0') as u32;
@@ -876,7 +872,11 @@ pub fn compare_layout_with_reference_pdf(
                     .iter()
                     .filter(|l| (l.y_pt - min_y).abs() < 3.0)
                     .collect();
-                same.sort_by(|a, b| a.x_pt.partial_cmp(&b.x_pt).unwrap_or(std::cmp::Ordering::Equal));
+                same.sort_by(|a, b| {
+                    a.x_pt
+                        .partial_cmp(&b.x_pt)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                });
                 same.into_iter()
                     .map(|l| l.text.trim())
                     .filter(|t| !t.is_empty())
@@ -896,7 +896,11 @@ pub fn compare_layout_with_reference_pdf(
                     .iter()
                     .filter(|l| (l.y_pt - max_y).abs() < 3.0)
                     .collect();
-                same.sort_by(|a, b| a.x_pt.partial_cmp(&b.x_pt).unwrap_or(std::cmp::Ordering::Equal));
+                same.sort_by(|a, b| {
+                    a.x_pt
+                        .partial_cmp(&b.x_pt)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                });
                 same.into_iter()
                     .map(|l| l.text.trim())
                     .filter(|t| !t.is_empty())
@@ -951,7 +955,8 @@ pub fn compare_layout_with_reference_pdf(
     let suggestion = if ref_pages.is_empty() {
         "No readable text streams found in the reference PDF (it may be scanned images). Export a text-based screenplay PDF.".to_string()
     } else if exact_match_pages == max_pages {
-        "100% page-for-page parity achieved! Every single page matches the reference PDF.".to_string()
+        "100% page-for-page parity achieved! Every single page matches the reference PDF."
+            .to_string()
     } else if layout.pages.len() > ref_pages.len() {
         format!(
             "Screenplay produced {} pages vs {} in the reference PDF (first drift on page {}). Try decreasing char_width_pt slightly (e.g. 7.04 pt) or setting max_lines_override to 55.",
@@ -1004,7 +1009,10 @@ mod tests {
         let bomb = zlib(&vec![b'A'; 10_000]);
         let (decoded, produced) = try_zlib_decompress(&bomb, 1024);
         assert!(decoded.is_none(), "over-budget stream must be rejected");
-        assert_eq!(produced, 1025, "rejected stream must still charge inflated work");
+        assert_eq!(
+            produced, 1025,
+            "rejected stream must still charge inflated work"
+        );
 
         let ok = zlib(b"BT (HELLO) Tj ET");
         let (decoded, produced) = try_zlib_decompress(&ok, 1024);

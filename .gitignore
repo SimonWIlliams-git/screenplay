@@ -12,16 +12,19 @@ npm-debug.log*
 Thumbs.db
 desktop.ini
 
+# Environment & coverage artifacts
+.env
+.env.*
+coverage/
+
 # Windows shortcuts & local editor configs
 *.lnk
 .vscode/
 .idea/
 
 # Local calibration screenplays & reference PDFs (NEVER commit third-party scripts!)
-/_COPYRIGHT_DA_SPOSTARE/
 *.pdf
 /calibration/*.fdx
-/calibration/*.pdf
 /calibration/*.fountain
 /calibration/*.docx
 /calibration/*.rtf

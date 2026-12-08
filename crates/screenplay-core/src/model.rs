@@ -1431,7 +1431,10 @@ impl Document {
     }
 
     /// Borrow the active `ElementSetting` for `element_type` with zero heap allocation on hit.
-    pub fn setting_for_ref(&self, element_type: &ElementType) -> std::borrow::Cow<'_, ElementSetting> {
+    pub fn setting_for_ref(
+        &self,
+        element_type: &ElementType,
+    ) -> std::borrow::Cow<'_, ElementSetting> {
         if let Some(found) = self
             .element_settings
             .iter()

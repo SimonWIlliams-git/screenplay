@@ -21,7 +21,7 @@ import {
   SceneLayoutSummary,
   UiLanguage,
 } from "../types";
-import { t } from "../i18n";
+import { I18nKey, t } from "../i18n";
 import { ColorPickerDropdown, HIGHLIGHT_COLOR_OPTIONS, sanitizeHexColor } from "./ColorPickerDropdown";
 
 function clampFinite(val: number, min: number, max: number, fallback: number): number {
@@ -73,25 +73,33 @@ const LANE_PRESETS: Record<BeatBoardTemplate, LaneDef[]> = {
   ],
 };
 
+type TemplateBeatSpec = { lane: number; color: string } & (
+  | { titleKey: I18nKey; bodyKey: I18nKey }
+  | { titleIt: string; titleEn: string; bodyIt: string; bodyEn: string }
+);
+
 function buildTemplateBeats(
   template: BeatBoardTemplate,
   language: UiLanguage
 ): { beats: BeatCard[]; connections: BeatConnection[] } {
-  const specs: { lane: number; titleIt: string; titleEn: string; bodyIt: string; bodyEn: string; color: string }[] =
+  const specs: TemplateBeatSpec[] =
     template === "save_the_cat"
       ? [
-          { lane: 0, titleIt: "1. Immagine d'Apertura", titleEn: "1. Opening Image", bodyIt: "Fotografia visiva del mondo 'prima'.", bodyEn: "Visual snapshot of the 'before' world.", color: "#D8ECFF" },
-          { lane: 0, titleIt: "2. Tema Dichiarato", titleEn: "2. Theme Stated", bodyIt: "Qualcuno anticipa la domanda morale del film.", bodyEn: "Someone hints at the story's central truth.", color: "#D8ECFF" },
-          { lane: 0, titleIt: "3. Setup & Catalizzatore", titleEn: "3. Set-Up & Catalyst", bodyIt: "Incidente scatenante (p. 12) che rompe lo status quo.", bodyEn: "Inciting incident (p. 12) disrupting the status quo.", color: "#FFF3B0" },
-          { lane: 0, titleIt: "4. Dibattito → Ingresso Atto II", titleEn: "4. Debate → Break into Two", bodyIt: "Il protagonista accetta la scelta irreversibile (p. 25).", bodyEn: "Protagonist makes the active leap into Act II (p. 25).", color: "#FFF3B0" },
-          { lane: 1, titleIt: "5. Storia B (Relazione)", titleEn: "5. B Story", bodyIt: "Relazione/mentore che porta il tema emotivo.", bodyEn: "Relationship/mentor carrying the thematic heart.", color: "#D4F5DD" },
-          { lane: 1, titleIt: "6. Promessa della Premessa", titleEn: "6. Fun and Games", bodyIt: "Il cuore del genere: le scene iconiche del trailer.", bodyEn: "The promise of the premise in full motion.", color: "#D4F5DD" },
-          { lane: 1, titleIt: "7. Midpoint (p. 55)", titleEn: "7. Midpoint (p. 55)", bodyIt: "Falsa vittoria o falsa sconfitta; la posta raddoppia.", bodyEn: "False victory or false defeat; stakes double.", color: "#FFE5CC" },
-          { lane: 2, titleIt: "8. I Cattivi Stringono", titleEn: "8. Bad Guys Close In", bodyIt: "Pressione esterna e fratture interne al team.", bodyEn: "External pressure and internal cracks converge.", color: "#FFE0EB" },
-          { lane: 2, titleIt: "9. Tutto è Perduto (p. 75)", titleEn: "9. All Is Lost (p. 75)", bodyIt: "Sconfitta più profonda / 'soffio di morte'.", bodyEn: "Lowest point / whiff of death.", color: "#FFE0EB" },
-          { lane: 2, titleIt: "10. Notte Oscura dell'Anima", titleEn: "10. Dark Night of the Soul", bodyIt: "Elaborazione emotiva prima della svolta finale.", bodyEn: "Emotional reckoning before the final realization.", color: "#EDE0FF" },
-          { lane: 3, titleIt: "11. Ingresso Atto III (p. 85)", titleEn: "11. Break into Three (p. 85)", bodyIt: "Storia A + Storia B si fondono nella soluzione.", bodyEn: "A Story + B Story synthesize into the solution.", color: "#EDE0FF" },
-          { lane: 3, titleIt: "12. Finale & Immagine Finale", titleEn: "12. Finale & Final Image", bodyIt: "Climax trasformativo e specchio dell'Immagine d'Apertura.", bodyEn: "Transformative climax & mirror of Opening Image.", color: "#FFF3B0" },
+          { lane: 0, titleKey: "stcBeat1Title", bodyKey: "stcBeat1Body", color: "#D8ECFF" },
+          { lane: 0, titleKey: "stcBeat2Title", bodyKey: "stcBeat2Body", color: "#D8ECFF" },
+          { lane: 0, titleKey: "stcBeat3Title", bodyKey: "stcBeat3Body", color: "#D8ECFF" },
+          { lane: 0, titleKey: "stcBeat4Title", bodyKey: "stcBeat4Body", color: "#FFF3B0" },
+          { lane: 0, titleKey: "stcBeat5Title", bodyKey: "stcBeat5Body", color: "#FFF3B0" },
+          { lane: 0, titleKey: "stcBeat6Title", bodyKey: "stcBeat6Body", color: "#FFF3B0" },
+          { lane: 1, titleKey: "stcBeat7Title", bodyKey: "stcBeat7Body", color: "#D4F5DD" },
+          { lane: 1, titleKey: "stcBeat8Title", bodyKey: "stcBeat8Body", color: "#D4F5DD" },
+          { lane: 1, titleKey: "stcBeat9Title", bodyKey: "stcBeat9Body", color: "#FFE5CC" },
+          { lane: 2, titleKey: "stcBeat10Title", bodyKey: "stcBeat10Body", color: "#FFE0EB" },
+          { lane: 2, titleKey: "stcBeat11Title", bodyKey: "stcBeat11Body", color: "#FFE0EB" },
+          { lane: 2, titleKey: "stcBeat12Title", bodyKey: "stcBeat12Body", color: "#EDE0FF" },
+          { lane: 3, titleKey: "stcBeat13Title", bodyKey: "stcBeat13Body", color: "#EDE0FF" },
+          { lane: 3, titleKey: "stcBeat14Title", bodyKey: "stcBeat14Body", color: "#FFF3B0" },
+          { lane: 3, titleKey: "stcBeat15Title", bodyKey: "stcBeat15Body", color: "#FFF3B0" },
         ]
       : template === "sequences"
       ? [
@@ -120,8 +128,8 @@ function buildTemplateBeats(
     laneCounts[sp.lane] = idxInLane + 1;
     return {
       id: crypto.randomUUID(),
-      title: language === "it" ? sp.titleIt : sp.titleEn,
-      body: language === "it" ? sp.bodyIt : sp.bodyEn,
+      title: "titleKey" in sp ? t(language, sp.titleKey) : language === "it" ? sp.titleIt : sp.titleEn,
+      body: "bodyKey" in sp ? t(language, sp.bodyKey) : language === "it" ? sp.bodyIt : sp.bodyEn,
       color: sp.color,
       x: laneDef.x + 22,
       y: 86 + idxInLane * 182,
@@ -462,26 +470,21 @@ export const BeatBoardView: React.FC<BeatBoardViewProps> = React.memo(({
           className="select-control"
           value={activeTemplate}
           onChange={(e) => applyTemplatePreset(e.target.value as BeatBoardTemplate)}
-          title={language === "it" ? "Corsie strutturali Beat Board" : "Beat Board structural lanes"}
+          title={t(language, "beatLanesTitle")}
           style={{ fontSize: 12 }}
         >
-          <option value="free">{language === "it" ? "Griglia: Libera" : "Lanes: Freeform"}</option>
-          <option value="three_act">{language === "it" ? "Corsie: 3 Atti" : "Lanes: 3-Act Structure"}</option>
-          <option value="save_the_cat">Save the Cat (15 Beat)</option>
-          <option value="sequences">{language === "it" ? "Corsie: 8 Sequenze" : "Lanes: 8 Sequences"}</option>
+          <option value="free">{t(language, "lanesFreeform")}</option>
+          <option value="three_act">{t(language, "lanesThreeAct")}</option>
+          <option value="save_the_cat">{t(language, "lanesSaveTheCat")}</option>
+          <option value="sequences">{t(language, "lanesEightSequences")}</option>
         </select>
 
         <button
           className="btn"
           onClick={generateTemplateCards}
-          title={
-            language === "it"
-              ? "Popola la board con le card strutturali del modello scelto"
-              : "Populate board with structural beat cards for the chosen template"
-          }
+          title={t(language, "fillStructureTitle")}
         >
-          <Sparkles size={13} />{" "}
-          {language === "it" ? "Popola Struttura" : "Fill Structure"}
+          <Sparkles size={13} /> {t(language, "fillStructure")}
         </button>
 
         <button className="btn" onClick={syncFromScenes} title={t(language, "syncFromScenes")}>

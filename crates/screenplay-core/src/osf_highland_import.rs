@@ -8,13 +8,14 @@
 //! Zero external dependencies beyond `flate2` and `quick-xml` already in `screenplay-core`.
 
 use crate::doc_import::extract_zip_entry_by;
+use crate::fdx::resolve_xml_ref;
 use crate::fountain::import_fountain;
 use crate::model::{
     Alignment, ContentBlock, Document, DualDialogueBlock, ElementType, PageLayout, Paragraph,
     SceneProperties, ScriptNote, TextRun, TextStyle,
 };
 use quick_xml::events::{BytesStart, Event};
-use quick_xml::Reader;
+use quick_xml::{Reader, XmlVersion};
 
 /// Import a **Highland 2 / Highland Pro** `.highland` file (ZIP TextBundle containing Fountain/Markdown).
 pub fn import_highland(bytes: &[u8]) -> Result<Document, String> {
@@ -124,16 +125,20 @@ fn basename_lower(entry_name: &str) -> String {
         .to_ascii_lowercase()
 }
 
-fn attr_val(e: &BytesStart<'_>, name: &[u8]) -> Option<String> {
+fn attr_val(e: &BytesStart<'_>, name: &str) -> Option<String> {
     for attr in e.attributes().flatten() {
         if attr.key.as_ref().eq_ignore_ascii_case(name) {
-            return Some(attr.unescape_value().unwrap_or_default().into_owned());
+            return Some(
+                attr.normalized_value(XmlVersion::Implicit1_0)
+                    .unwrap_or_default()
+                    .into_owned(),
+            );
         }
     }
     None
 }
 
-fn attr_truthy(e: &BytesStart<'_>, names: &[&[u8]]) -> bool {
+fn attr_truthy(e: &BytesStart<'_>, names: &[&str]) -> bool {
     for &n in names {
         if let Some(v) = attr_val(e, n) {
             let lv = v.trim().to_ascii_lowercase();
@@ -163,19 +168,19 @@ fn map_osf_style_to_element(style_name: &str) -> ElementType {
 
 fn apply_inline_style_attrs(e: &BytesStart<'_>, base: &TextStyle) -> TextStyle {
     let mut st = *base;
-    if attr_truthy(e, &[b"b", b"bold"]) {
+    if attr_truthy(e, &["b", "bold"]) {
         st.bold = true;
     }
-    if attr_truthy(e, &[b"i", b"italic", b"italics"]) {
+    if attr_truthy(e, &["i", "italic", "italics"]) {
         st.italic = true;
     }
-    if attr_truthy(e, &[b"u", b"underline"]) {
+    if attr_truthy(e, &["u", "underline"]) {
         st.underline = true;
     }
-    if attr_truthy(e, &[b"s", b"strike", b"strikethrough", b"strikeout"]) {
+    if attr_truthy(e, &["s", "strike", "strikethrough", "strikeout"]) {
         st.strikethrough = true;
     }
-    if let Some(style_str) = attr_val(e, b"style") {
+    if let Some(style_str) = attr_val(e, "style") {
         let ls = style_str.to_ascii_lowercase();
         if ls.contains("bold") {
             st.bold = true;
@@ -247,11 +252,12 @@ fn parse_osf_xml(xml: &str) -> Result<Document, String> {
         if let Some(right) = pending.take() {
             if !right.is_empty() {
                 if let Some(left) = pop_trailing_dialogue_group(&mut doc.blocks) {
-                    doc.blocks.push(ContentBlock::DualDialogue(DualDialogueBlock {
-                        id: uuid::Uuid::new_v4().to_string(),
-                        left,
-                        right,
-                    }));
+                    doc.blocks
+                        .push(ContentBlock::DualDialogue(DualDialogueBlock {
+                            id: uuid::Uuid::new_v4().to_string(),
+                            left,
+                            right,
+                        }));
                 } else {
                     for p in right {
                         doc.blocks.push(ContentBlock::Paragraph(p));
@@ -266,7 +272,7 @@ fn parse_osf_xml(xml: &str) -> Result<Document, String> {
         buf.clear();
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(e)) => {
-                let tag = String::from_utf8_lossy(e.name().as_ref()).to_ascii_lowercase();
+                let tag = e.name().as_ref().to_ascii_lowercase();
                 match tag.as_str() {
                     "page" | "pagesize" | "settings" => {
                         apply_osf_settings(&e, &mut doc);
@@ -288,10 +294,10 @@ fn parse_osf_xml(xml: &str) -> Result<Document, String> {
                     }
                     "para" if in_titlepage => {
                         in_para = true;
-                        cur_title_style = attr_val(&e, b"basestyle")
-                            .or_else(|| attr_val(&e, b"style"))
+                        cur_title_style = attr_val(&e, "basestyle")
+                            .or_else(|| attr_val(&e, "style"))
                             .unwrap_or_default();
-                        cur_title_centered = attr_val(&e, b"align")
+                        cur_title_centered = attr_val(&e, "align")
                             .map(|a| a.eq_ignore_ascii_case("center"))
                             .unwrap_or(false);
                         cur_title_text.clear();
@@ -300,11 +306,11 @@ fn parse_osf_xml(xml: &str) -> Result<Document, String> {
                         apply_style_tag(&e, &mut cur_para);
                     }
                     "style" if in_para && in_titlepage => {
-                        if let Some(bs) = attr_val(&e, b"basestyle").or_else(|| attr_val(&e, b"name"))
+                        if let Some(bs) = attr_val(&e, "basestyle").or_else(|| attr_val(&e, "name"))
                         {
                             cur_title_style = bs;
                         }
-                        if attr_val(&e, b"align")
+                        if attr_val(&e, "align")
                             .map(|a| a.eq_ignore_ascii_case("center"))
                             .unwrap_or(false)
                         {
@@ -317,8 +323,8 @@ fn parse_osf_xml(xml: &str) -> Result<Document, String> {
                         text_style_stack.clear();
                         text_style_stack.push(st);
                         if cur_para.revision_id.is_none() {
-                            if let Some(rev) = attr_val(&e, b"revision")
-                                .or_else(|| attr_val(&e, b"rev"))
+                            if let Some(rev) = attr_val(&e, "revision")
+                                .or_else(|| attr_val(&e, "rev"))
                                 .and_then(|v| v.parse::<u32>().ok())
                             {
                                 if rev > 0 {
@@ -353,11 +359,11 @@ fn parse_osf_xml(xml: &str) -> Result<Document, String> {
                     "note" if in_para && in_paragraphs => {
                         in_note = true;
                         cur_note_text.clear();
-                        cur_note_color = attr_val(&e, b"color")
+                        cur_note_color = attr_val(&e, "color")
                             .map(|c| c.trim().to_string())
                             .filter(|c| is_valid_hex_color(c))
                             .unwrap_or_else(|| "#F59E0B".to_string());
-                        cur_note_author = attr_val(&e, b"author")
+                        cur_note_author = attr_val(&e, "author")
                             .filter(|a| !a.trim().is_empty())
                             .unwrap_or_else(|| "Fade In".to_string());
                     }
@@ -365,7 +371,7 @@ fn parse_osf_xml(xml: &str) -> Result<Document, String> {
                 }
             }
             Ok(Event::Empty(e)) => {
-                let tag = String::from_utf8_lossy(e.name().as_ref()).to_ascii_lowercase();
+                let tag = e.name().as_ref().to_ascii_lowercase();
                 match tag.as_str() {
                     "page" | "pagesize" | "settings" => {
                         apply_osf_settings(&e, &mut doc);
@@ -374,11 +380,11 @@ fn parse_osf_xml(xml: &str) -> Result<Document, String> {
                         apply_style_tag(&e, &mut cur_para);
                     }
                     "style" if in_para && in_titlepage => {
-                        if let Some(bs) = attr_val(&e, b"basestyle").or_else(|| attr_val(&e, b"name"))
+                        if let Some(bs) = attr_val(&e, "basestyle").or_else(|| attr_val(&e, "name"))
                         {
                             cur_title_style = bs;
                         }
-                        if attr_val(&e, b"align")
+                        if attr_val(&e, "align")
                             .map(|a| a.eq_ignore_ascii_case("center"))
                             .unwrap_or(false)
                         {
@@ -393,7 +399,7 @@ fn parse_osf_xml(xml: &str) -> Result<Document, String> {
                 }
             }
             Ok(Event::Text(e)) => {
-                let decoded = e.unescape().unwrap_or_default();
+                let decoded = e.xml10_content();
                 if in_note {
                     cur_note_text.push_str(&decoded);
                 } else if in_text && in_paragraphs {
@@ -401,21 +407,33 @@ fn parse_osf_xml(xml: &str) -> Result<Document, String> {
                     push_merged_run(&mut cur_para.runs, &decoded, st);
                 } else if in_text && in_titlepage {
                     cur_title_text.push_str(&decoded);
+                }
+            }
+            Ok(Event::GeneralRef(r)) => {
+                if let Some(decoded) = resolve_xml_ref(&r) {
+                    if in_note {
+                        cur_note_text.push_str(&decoded);
+                    } else if in_text && in_paragraphs {
+                        let st = text_style_stack.last().cloned().unwrap_or_default();
+                        push_merged_run(&mut cur_para.runs, &decoded, st);
+                    } else if in_text && in_titlepage {
+                        cur_title_text.push_str(&decoded);
+                    }
                 }
             }
             Ok(Event::CData(e)) => {
-                let decoded = String::from_utf8_lossy(e.as_ref());
+                let decoded = e.as_ref();
                 if in_note {
-                    cur_note_text.push_str(&decoded);
+                    cur_note_text.push_str(decoded);
                 } else if in_text && in_paragraphs {
                     let st = text_style_stack.last().cloned().unwrap_or_default();
-                    push_merged_run(&mut cur_para.runs, &decoded, st);
+                    push_merged_run(&mut cur_para.runs, decoded, st);
                 } else if in_text && in_titlepage {
-                    cur_title_text.push_str(&decoded);
+                    cur_title_text.push_str(decoded);
                 }
             }
             Ok(Event::End(e)) => {
-                let tag = String::from_utf8_lossy(e.name().as_ref()).to_ascii_lowercase();
+                let tag = e.name().as_ref().to_ascii_lowercase();
                 match tag.as_str() {
                     "paragraphs" => {
                         flush_dual(&mut doc, &mut pending_dual_right);
@@ -462,10 +480,7 @@ fn parse_osf_xml(xml: &str) -> Result<Document, String> {
                     "para" if in_para && in_paragraphs && !in_note => {
                         in_para = false;
                         if !cur_para.is_synopsis {
-                            let el = cur_para
-                                .element_type
-                                .take()
-                                .unwrap_or(ElementType::Action);
+                            let el = cur_para.element_type.take().unwrap_or(ElementType::Action);
                             let mut p = Paragraph::new(el.clone(), "");
                             if !cur_para.runs.is_empty() {
                                 p.runs = std::mem::take(&mut cur_para.runs);
@@ -504,9 +519,7 @@ fn parse_osf_xml(xml: &str) -> Result<Document, String> {
                                 if el == ElementType::Character && pending_dual_right.is_some() {
                                     flush_dual(&mut doc, &mut pending_dual_right);
                                 }
-                                pending_dual_right
-                                    .get_or_insert_with(Vec::new)
-                                    .push(p);
+                                pending_dual_right.get_or_insert_with(Vec::new).push(p);
                             } else {
                                 flush_dual(&mut doc, &mut pending_dual_right);
                                 doc.blocks.push(ContentBlock::Paragraph(p));
@@ -551,12 +564,12 @@ fn apply_osf_settings(e: &BytesStart<'_>, doc: &mut Document) {
         doc.page_layout.page_width_in = a4.page_width_in;
         doc.page_layout.page_height_in = a4.page_height_in;
     };
-    if let Some(sz) = attr_val(e, b"size").or_else(|| attr_val(e, b"papersize")) {
+    if let Some(sz) = attr_val(e, "size").or_else(|| attr_val(e, "papersize")) {
         if sz.to_ascii_lowercase().contains("a4") {
             apply_a4_dims(doc);
         }
     }
-    if let Some(h_str) = attr_val(e, b"page_height").or_else(|| attr_val(e, b"height")) {
+    if let Some(h_str) = attr_val(e, "page_height").or_else(|| attr_val(e, "height")) {
         if let Ok(h) = h_str.parse::<f64>() {
             // A4 height: 2970 (0.1mm in Fade In v50), 11.69 in, 1169 (0.01 in), 842 pt, or 297 mm
             if (2900.0..=3050.0).contains(&h)
@@ -569,36 +582,43 @@ fn apply_osf_settings(e: &BytesStart<'_>, doc: &mut Document) {
             }
         }
     }
-    if let Some(val) = attr_val(e, b"break_on_sentences") {
-        doc.page_layout.break_dialogue_and_action_at_sentences =
-            matches!(val.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes");
+    if let Some(val) = attr_val(e, "break_on_sentences") {
+        doc.page_layout.break_dialogue_and_action_at_sentences = matches!(
+            val.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes"
+        );
     }
-    if let Some(val) = attr_val(e, b"more_text") {
+    if let Some(val) = attr_val(e, "more_text") {
         let t = val.trim();
         if !t.is_empty() {
             doc.mores_and_continueds.dialogue_bottom_text = t.to_string();
         }
     }
-    if let Some(val) = attr_val(e, b"cont_text") {
+    if let Some(val) = attr_val(e, "cont_text") {
         let t = val.trim();
         if !t.is_empty() {
             doc.mores_and_continueds.dialogue_top_text = t.to_string();
         }
     }
-    if let Some(val) = attr_val(e, b"scenes_continue") {
-        let on = matches!(val.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes");
+    if let Some(val) = attr_val(e, "scenes_continue") {
+        let on = matches!(
+            val.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes"
+        );
         doc.mores_and_continueds.scene_breaks_bottom = on;
         doc.mores_and_continueds.scene_breaks_top = on;
     }
-    if let Some(val) = attr_val(e, b"pages_locked") {
-        doc.locked_pages.pages_locked =
-            matches!(val.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes");
+    if let Some(val) = attr_val(e, "pages_locked") {
+        doc.locked_pages.pages_locked = matches!(
+            val.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes"
+        );
     }
 }
 
 fn init_para_from_attrs(e: &BytesStart<'_>) -> OsfParaBuilder {
     let mut b = OsfParaBuilder::default();
-    if let Some(bs) = attr_val(e, b"basestyle").or_else(|| attr_val(e, b"style")) {
+    if let Some(bs) = attr_val(e, "basestyle").or_else(|| attr_val(e, "style")) {
         let lower = bs.trim().to_ascii_lowercase();
         if lower == "synopsis" {
             b.is_synopsis = true;
@@ -606,36 +626,36 @@ fn init_para_from_attrs(e: &BytesStart<'_>) -> OsfParaBuilder {
             b.element_type = Some(map_osf_style_to_element(&bs));
         }
     }
-    if let Some(sn) = attr_val(e, b"scenenumber").or_else(|| attr_val(e, b"number")) {
+    if let Some(sn) = attr_val(e, "scenenumber").or_else(|| attr_val(e, "number")) {
         let t = sn.trim();
         if !t.is_empty() {
             b.scene_number = Some(t.to_string());
         }
     }
-    if let Some(col) = attr_val(e, b"color").or_else(|| attr_val(e, b"scenecolor")) {
+    if let Some(col) = attr_val(e, "color").or_else(|| attr_val(e, "scenecolor")) {
         let t = col.trim();
         if is_valid_hex_color(t) {
             b.scene_color = Some(t.to_string());
         }
     }
-    b.omitted = attr_truthy(e, &[b"omitted", b"omit"]);
-    b.starts_new_page = attr_truthy(e, &[b"pagebreak", b"break", b"startnewpage"]);
-    if let Some(al) = attr_val(e, b"align").or_else(|| attr_val(e, b"alignment")) {
+    b.omitted = attr_truthy(e, &["omitted", "omit"]);
+    b.starts_new_page = attr_truthy(e, &["pagebreak", "break", "startnewpage"]);
+    if let Some(al) = attr_val(e, "align").or_else(|| attr_val(e, "alignment")) {
         match al.trim().to_ascii_lowercase().as_str() {
             "center" | "centre" => b.alignment_override = Some(Alignment::Center),
             "right" => b.alignment_override = Some(Alignment::Right),
             _ => {}
         }
     }
-    if let Some(rev) = attr_val(e, b"revision")
-        .or_else(|| attr_val(e, b"rev"))
+    if let Some(rev) = attr_val(e, "revision")
+        .or_else(|| attr_val(e, "rev"))
         .and_then(|v| v.parse::<u32>().ok())
     {
         if rev > 0 {
             b.revision_id = Some(rev);
         }
     }
-    if let Some(dual) = attr_val(e, b"dual").or_else(|| attr_val(e, b"dualdialogue")) {
+    if let Some(dual) = attr_val(e, "dual").or_else(|| attr_val(e, "dualdialogue")) {
         b.dual_col = parse_dual_attr(&dual);
     }
     b
@@ -647,9 +667,9 @@ fn is_valid_hex_color(s: &str) -> bool {
 }
 
 fn apply_style_tag(e: &BytesStart<'_>, b: &mut OsfParaBuilder) {
-    if let Some(bs) = attr_val(e, b"basestyle")
-        .or_else(|| attr_val(e, b"baseStyleName"))
-        .or_else(|| attr_val(e, b"name"))
+    if let Some(bs) = attr_val(e, "basestyle")
+        .or_else(|| attr_val(e, "baseStyleName"))
+        .or_else(|| attr_val(e, "name"))
     {
         let lower = bs.trim().to_ascii_lowercase();
         if lower == "synopsis" {
@@ -658,20 +678,20 @@ fn apply_style_tag(e: &BytesStart<'_>, b: &mut OsfParaBuilder) {
             b.element_type = Some(map_osf_style_to_element(&bs));
         }
     }
-    if let Some(al) = attr_val(e, b"align").or_else(|| attr_val(e, b"alignment")) {
+    if let Some(al) = attr_val(e, "align").or_else(|| attr_val(e, "alignment")) {
         match al.trim().to_ascii_lowercase().as_str() {
             "center" | "centre" => b.alignment_override = Some(Alignment::Center),
             "right" => b.alignment_override = Some(Alignment::Right),
             _ => {}
         }
     }
-    if let Some(dual) = attr_val(e, b"dual").or_else(|| attr_val(e, b"dualdialogue")) {
+    if let Some(dual) = attr_val(e, "dual").or_else(|| attr_val(e, "dualdialogue")) {
         let col = parse_dual_attr(&dual);
         if col > 0 {
             b.dual_col = col;
         }
     }
-    if attr_truthy(e, &[b"pagebreak", b"break"]) {
+    if attr_truthy(e, &["pagebreak", "break"]) {
         b.starts_new_page = true;
     }
 }

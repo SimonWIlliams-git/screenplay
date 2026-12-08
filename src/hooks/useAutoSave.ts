@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { DocumentModel, UiLanguage } from "../types";
+import { t } from "../i18n";
 
 interface UseAutoSaveOptions {
   doc: DocumentModel | null;
@@ -48,7 +49,7 @@ export function useAutoSave({
     let unlisten: (() => void) | undefined;
     listen("app-close-requested", () => {
       onRequestClosePromptRef.current({
-        label: languageRef.current === "it" ? "chiudere Screenplay" : "closing Screenplay",
+        label: t(languageRef.current, "closingAppAction"),
         isAppClose: true,
         run: () => {
           invoke("confirm_close_window").catch(() => {});

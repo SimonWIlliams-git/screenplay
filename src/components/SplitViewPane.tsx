@@ -1,5 +1,6 @@
 import React, { Suspense, lazy, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
+import { t } from "../i18n";
 import {
   BeatBoardTemplate,
   BeatCard,
@@ -156,14 +157,10 @@ export const SplitViewPane: React.FC<SplitViewPaneProps> = React.memo(({
       <div className="split-pane-header">
         <span>
           {splitMode === "script"
-            ? language === "it"
-              ? "Vista Divisa — Riferimento Copione"
-              : "Split View — Script Reference"
+            ? t(language, "splitScriptRef")
             : splitMode === "beats"
-            ? "Split View — Beat Board"
-            : language === "it"
-            ? "Split View — Schede Scena"
-            : "Split View — Index Cards"}
+            ? t(language, "splitBeatBoard")
+            : t(language, "splitIndexCards")}
         </span>
         <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
           {splitMode === "script" && (
@@ -174,7 +171,7 @@ export const SplitViewPane: React.FC<SplitViewPaneProps> = React.memo(({
               onChange={(e) => onChangeSplitPageFilter(e.target.value)}
             >
               <option value="">
-                {language === "it" ? "Tutte le pagine" : "All pages"} ({deferredLayout.total_pages})
+                {t(language, "allPages")} ({deferredLayout.total_pages})
               </option>
               {deferredLayout.pages.map((pg) => (
                 <option key={`${pg.index}-${pg.label}`} value={pg.label}>
@@ -187,6 +184,8 @@ export const SplitViewPane: React.FC<SplitViewPaneProps> = React.memo(({
             className="btn"
             style={{ padding: "2px 6px", fontSize: 11 }}
             onClick={onCycleSplitMode}
+            title={t(language, "cycleSplitMode")}
+            aria-label={t(language, "cycleSplitMode")}
           >
             ⇄
           </button>
@@ -194,6 +193,8 @@ export const SplitViewPane: React.FC<SplitViewPaneProps> = React.memo(({
             className="btn"
             style={{ padding: "2px 6px", fontSize: 11 }}
             onClick={onClose}
+            title={t(language, "closeSplitView")}
+            aria-label={t(language, "closeSplitView")}
           >
             <X size={12} />
           </button>

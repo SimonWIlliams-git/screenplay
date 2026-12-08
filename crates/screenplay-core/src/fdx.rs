@@ -1,8 +1,37 @@
 use crate::model::*;
-use quick_xml::events::{BytesDecl, BytesEnd, BytesStart, BytesText, Event};
+use quick_xml::events::{BytesDecl, BytesEnd, BytesRef, BytesStart, BytesText, Event};
 use quick_xml::{Reader, Writer};
 use std::io::Cursor;
 use thiserror::Error;
+
+fn resolve_xml_ref_strict(r: &BytesRef<'_>) -> Result<String, FdxError> {
+    match r.resolve_char_ref() {
+        Ok(Some(ch)) => return Ok(ch.to_string()),
+        Ok(None) => {}
+        Err(err) => {
+            return Err(FdxError::Invalid(format!(
+                "Invalid XML character reference '&{};': {}",
+                r.as_ref(),
+                err
+            )))
+        }
+    }
+    match r.as_ref() {
+        "amp" => Ok("&".to_string()),
+        "lt" => Ok("<".to_string()),
+        "gt" => Ok(">".to_string()),
+        "quot" => Ok("\"".to_string()),
+        "apos" => Ok("'".to_string()),
+        other => Err(FdxError::Invalid(format!(
+            "Unresolved XML entity reference '&{};'",
+            other
+        ))),
+    }
+}
+
+pub(crate) fn resolve_xml_ref(r: &BytesRef<'_>) -> Option<String> {
+    resolve_xml_ref_strict(r).ok()
+}
 
 #[derive(Debug, Error)]
 pub enum FdxError {
@@ -18,10 +47,10 @@ pub enum FdxError {
     Invalid(String),
 }
 
-fn attr_str(e: &BytesStart<'_>, key: &[u8]) -> Option<String> {
+fn attr_str(e: &BytesStart<'_>, key: &str) -> Option<String> {
     for attr in e.attributes().flatten() {
         if attr.key.as_ref() == key {
-            if let Ok(v) = attr.unescape_value() {
+            if let Ok(v) = quick_xml::escape::unescape(&attr.value) {
                 return Some(v.into_owned());
             }
         }
@@ -29,17 +58,17 @@ fn attr_str(e: &BytesStart<'_>, key: &[u8]) -> Option<String> {
     None
 }
 
-fn attr_f64(e: &BytesStart<'_>, key: &[u8]) -> Option<f64> {
+fn attr_f64(e: &BytesStart<'_>, key: &str) -> Option<f64> {
     attr_str(e, key)
         .and_then(|s| s.trim().parse::<f64>().ok())
         .filter(|v| v.is_finite())
 }
 
-fn attr_u32(e: &BytesStart<'_>, key: &[u8]) -> Option<u32> {
+fn attr_u32(e: &BytesStart<'_>, key: &str) -> Option<u32> {
     attr_str(e, key).and_then(|s| s.trim().parse::<u32>().ok())
 }
 
-fn attr_bool_yes(e: &BytesStart<'_>, key: &[u8]) -> Option<bool> {
+fn attr_bool_yes(e: &BytesStart<'_>, key: &str) -> Option<bool> {
     attr_str(e, key).map(|s| matches!(s.trim(), "Yes" | "yes" | "True" | "true" | "1"))
 }
 
@@ -69,6 +98,9 @@ fn capture_raw_element(
             Event::Text(t) => {
                 writer.write_event(Event::Text(t.to_owned()))?;
             }
+            Event::GeneralRef(r) => {
+                writer.write_event(Event::GeneralRef(r.to_owned()))?;
+            }
             Event::CData(c) => {
                 writer.write_event(Event::CData(c.to_owned()))?;
             }
@@ -91,29 +123,29 @@ fn capture_raw_empty_element(empty: &BytesStart<'_>) -> Result<String, FdxError>
 }
 
 fn init_paragraph_from_attrs(start: &BytesStart<'_>) -> Paragraph {
-    let ptype = attr_str(start, b"Type")
+    let ptype = attr_str(start, "Type")
         .map(|s| ElementType::from_fdx_name(&s))
         .unwrap_or(ElementType::Action);
     let mut para = Paragraph::new(ptype, "");
     para.runs.clear();
-    para.starts_new_page = attr_bool_yes(start, b"StartsNewPage").unwrap_or(false);
-    para.alignment_override = attr_str(start, b"Alignment").map(|s| Alignment::from_fdx(&s));
-    para.space_before_override = attr_f64(start, b"SpaceBefore");
-    para.left_indent_override = attr_f64(start, b"LeftIndent");
-    para.right_indent_override = attr_f64(start, b"RightIndent");
-    para.revision_id = attr_u32(start, b"RevisionID").filter(|&id| id > 0);
-    if let Some(num) = attr_str(start, b"Number") {
+    para.starts_new_page = attr_bool_yes(start, "StartsNewPage").unwrap_or(false);
+    para.alignment_override = attr_str(start, "Alignment").map(|s| Alignment::from_fdx(&s));
+    para.space_before_override = attr_f64(start, "SpaceBefore");
+    para.left_indent_override = attr_f64(start, "LeftIndent");
+    para.right_indent_override = attr_f64(start, "RightIndent");
+    para.revision_id = attr_u32(start, "RevisionID").filter(|&id| id > 0);
+    if let Some(num) = attr_str(start, "Number") {
         let mut sp = para.scene_properties.unwrap_or_default();
         sp.number = Some(num);
         para.scene_properties = Some(sp);
     }
-    if let Some(page) = attr_str(start, b"LockedPage") {
+    if let Some(page) = attr_str(start, "LockedPage") {
         para.locked_page_break = Some(page);
     }
     para
 }
 
-fn skip_element(reader: &mut Reader<&[u8]>, tag: &[u8]) -> Result<(), FdxError> {
+fn skip_element(reader: &mut Reader<&[u8]>, tag: &str) -> Result<(), FdxError> {
     let mut depth = 1usize;
     let mut buf = Vec::new();
     loop {
@@ -151,70 +183,70 @@ fn parse_paragraph(
         buf.clear();
         match reader.read_event_into(&mut buf)? {
             Event::Start(e) => match e.name().as_ref() {
-                b"Paragraph" if in_script_note => {
+                "Paragraph" if in_script_note => {
                     if note_para_count > 0 && !current_note_text.ends_with('\n') {
                         current_note_text.push('\n');
                     }
                     note_para_count += 1;
                 }
-                b"Text" if !in_script_note => {
-                    let style = attr_str(&e, b"Style")
+                "Text" if !in_script_note => {
+                    let style = attr_str(&e, "Style")
                         .map(|s| TextStyle::from_fdx_style(&s))
                         .unwrap_or_default();
                     current_run = Some(TextRun {
                         text: String::new(),
                         style,
-                        font: attr_str(&e, b"Font"),
-                        size: attr_f64(&e, b"Size"),
-                        color: attr_str(&e, b"Color"),
-                        revision_id: attr_u32(&e, b"RevisionID").filter(|&id| id > 0),
+                        font: attr_str(&e, "Font"),
+                        size: attr_f64(&e, "Size"),
+                        color: attr_str(&e, "Color"),
+                        revision_id: attr_u32(&e, "RevisionID").filter(|&id| id > 0),
                     });
                 }
-                b"SceneProperties" if !in_script_note => {
+                "SceneProperties" if !in_script_note => {
                     let mut sp = para.scene_properties.unwrap_or_default();
-                    if let Some(t) = attr_str(&e, b"Title") {
+                    if let Some(t) = attr_str(&e, "Title") {
                         sp.title = Some(t);
                     }
-                    if let Some(l) = attr_str(&e, b"Length") {
+                    if let Some(l) = attr_str(&e, "Length") {
                         sp.length = Some(l);
                     }
-                    if let Some(p) = attr_str(&e, b"Page") {
+                    if let Some(p) = attr_str(&e, "Page") {
                         sp.page = Some(p);
                     }
-                    if let Some(om) = attr_bool_yes(&e, b"Omitted") {
+                    if let Some(om) = attr_bool_yes(&e, "Omitted") {
                         sp.omitted = om;
                     }
                     para.scene_properties = Some(sp);
                 }
-                b"ScriptNote" => {
+                "ScriptNote" => {
                     in_script_note = true;
                     note_para_count = 0;
                     current_note_text.clear();
-                    current_note_author = attr_str(&e, b"Author").unwrap_or_default();
-                    current_note_color = attr_str(&e, b"Color")
+                    current_note_author = attr_str(&e, "Author").unwrap_or_default();
+                    current_note_color = attr_str(&e, "Color")
                         .map(|c| sanitize_hex_color(&c, "#FFE14D"))
                         .unwrap_or_else(|| "#FFE14D".to_string());
                 }
                 _ => {}
             },
             Event::Empty(e) => match e.name().as_ref() {
-                b"SceneProperties" if !in_script_note => {
+                "SceneProperties" if !in_script_note => {
                     let mut sp = para.scene_properties.unwrap_or_default();
-                    if let Some(t) = attr_str(&e, b"Title") {
+                    if let Some(t) = attr_str(&e, "Title") {
                         sp.title = Some(t);
                     }
-                    if let Some(l) = attr_str(&e, b"Length") {
+                    if let Some(l) = attr_str(&e, "Length") {
                         sp.length = Some(l);
                     }
-                    if let Some(p) = attr_str(&e, b"Page") {
+                    if let Some(p) = attr_str(&e, "Page") {
                         sp.page = Some(p);
                     }
-                    if let Some(om) = attr_bool_yes(&e, b"Omitted") {
+                    if let Some(om) = attr_bool_yes(&e, "Omitted") {
                         sp.omitted = om;
                     }
                     para.scene_properties = Some(sp);
                 }
-                b"Break" => {
+                "Break" => {
                     if in_script_note {
                         current_note_text.push('\n');
                     } else if let Some(run) = current_run.as_mut() {
@@ -223,13 +255,21 @@ fn parse_paragraph(
                         para.runs.push(TextRun::plain("\n"));
                     }
                 }
-                b"Text" if !in_script_note => {
+                "Text" if !in_script_note => {
                     para.runs.push(TextRun::plain(""));
                 }
                 _ => {}
             },
             Event::Text(t) => {
-                let decoded = t.unescape()?.into_owned();
+                let decoded = t.xml10_content();
+                if in_script_note {
+                    current_note_text.push_str(&decoded);
+                } else if let Some(run) = current_run.as_mut() {
+                    run.text.push_str(&decoded);
+                }
+            }
+            Event::GeneralRef(r) => {
+                let decoded = resolve_xml_ref_strict(&r)?;
                 if in_script_note {
                     current_note_text.push_str(&decoded);
                 } else if let Some(run) = current_run.as_mut() {
@@ -237,12 +277,12 @@ fn parse_paragraph(
                 }
             }
             Event::End(e) => match e.name().as_ref() {
-                b"Text" if !in_script_note => {
+                "Text" if !in_script_note => {
                     if let Some(run) = current_run.take() {
                         para.runs.push(run);
                     }
                 }
-                b"ScriptNote" => {
+                "ScriptNote" => {
                     in_script_note = false;
                     para.notes.push(ScriptNote {
                         id: uuid::Uuid::new_v4().to_string(),
@@ -251,7 +291,7 @@ fn parse_paragraph(
                         color: current_note_color.clone(),
                     });
                 }
-                b"Paragraph" if !in_script_note => break,
+                "Paragraph" if !in_script_note => break,
                 _ => {}
             },
             Event::Eof => break,
@@ -278,7 +318,7 @@ fn parse_dual_dialogue(reader: &mut Reader<&[u8]>) -> Result<DualDialogueBlock, 
     loop {
         buf.clear();
         match reader.read_event_into(&mut buf)? {
-            Event::Start(e) if e.name().as_ref() == b"Paragraph" => {
+            Event::Start(e) if e.name().as_ref() == "Paragraph" => {
                 let p = parse_paragraph(reader, &e)?;
                 if p.element_type == ElementType::Character {
                     if seen_first_character {
@@ -293,7 +333,7 @@ fn parse_dual_dialogue(reader: &mut Reader<&[u8]>) -> Result<DualDialogueBlock, 
                     left.push(p);
                 }
             }
-            Event::End(e) if e.name().as_ref() == b"DualDialogue" => break,
+            Event::End(e) if e.name().as_ref() == "DualDialogue" => break,
             Event::Eof => break,
             _ => {}
         }
@@ -326,76 +366,75 @@ pub fn parse_fdx(xml: &str) -> Result<Document, FdxError> {
         buf.clear();
         match reader.read_event_into(&mut buf)? {
             Event::Start(e) => match e.name().as_ref() {
-                b"FinalDraft" => {
-                    if let Some(v) = attr_str(&e, b"Version") {
+                "FinalDraft" => {
+                    if let Some(v) = attr_str(&e, "Version") {
                         doc.fdx_version = v;
                     }
-                    if let Some(dt) = attr_str(&e, b"DocumentType") {
+                    if let Some(dt) = attr_str(&e, "DocumentType") {
                         doc.document_type = dt;
                     }
                 }
-                b"Content" => {
+                "Content" => {
                     parse_content(&mut reader, &mut doc.blocks)?;
                 }
-                b"ElementSettings" => {
+                "ElementSettings" => {
                     if let Some(es) = parse_element_settings(&mut reader, &e)? {
                         parsed_settings.push(es);
                     }
                 }
-                b"PageLayout" => {
+                "PageLayout" => {
                     if parse_page_layout(&mut reader, &e, &mut doc.page_layout)? {
                         explicit_font_profile = true;
                     }
                 }
-                b"MoresAndContinueds" => {
+                "MoresAndContinueds" => {
                     parse_mores_and_continueds(&mut reader, &mut doc.mores_and_continueds)?;
                 }
-                b"HeaderAndFooter" => {
+                "HeaderAndFooter" => {
                     parse_header_and_footer(&mut reader, &e, &mut doc.header_and_footer)?;
                 }
-                b"TitlePage" => {
+                "TitlePage" => {
                     parse_title_page(&mut reader, &mut doc.title_page)?;
                 }
-                b"Revisions" => {
+                "Revisions" => {
                     parse_revisions(&mut reader, &e, &mut doc.revisions)?;
                 }
-                b"LockedPages" => {
-                    doc.locked_pages.pages_locked =
-                        attr_bool_yes(&e, b"Locked").unwrap_or(true);
+                "LockedPages" => {
+                    doc.locked_pages.pages_locked = attr_bool_yes(&e, "Locked").unwrap_or(true);
                     doc.locked_pages.scenes_locked =
-                        attr_bool_yes(&e, b"ScenesLocked").unwrap_or(false);
-                    skip_element(&mut reader, b"LockedPages")?;
+                        attr_bool_yes(&e, "ScenesLocked").unwrap_or(false);
+                    skip_element(&mut reader, "LockedPages")?;
                 }
-                b"SmartType" => {
+                "SmartType" => {
                     parse_smart_type(&mut reader, &mut doc.smart_type)?;
                 }
-                b"ScreenplayMeta" => {
+                "ScreenplayMeta" => {
                     let mut mbuf = Vec::new();
                     loop {
                         mbuf.clear();
                         match reader.read_event_into(&mut mbuf)? {
                             Event::Empty(me) | Event::Start(me) => match me.name().as_ref() {
-                                b"Beat" => {
+                                "Beat" => {
                                     doc.beats.push(BeatCard {
-                                        id: attr_str(&me, b"ID")
+                                        id: attr_str(&me, "ID")
                                             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
-                                        title: attr_str(&me, b"Title").unwrap_or_default(),
-                                        body: attr_str(&me, b"Body").unwrap_or_default(),
-                                        color: attr_str(&me, b"Color")
+                                        title: attr_str(&me, "Title").unwrap_or_default(),
+                                        body: attr_str(&me, "Body").unwrap_or_default(),
+                                        color: attr_str(&me, "Color")
                                             .map(|c| sanitize_hex_color(&c, "#FFE14D"))
                                             .unwrap_or_else(|| "#FFE14D".to_string()),
-                                        x: attr_f64(&me, b"X").unwrap_or(40.0).clamp(0.0, 20_000.0),
-                                        y: attr_f64(&me, b"Y").unwrap_or(40.0).clamp(0.0, 20_000.0),
-                                        width: attr_f64(&me, b"Width")
+                                        x: attr_f64(&me, "X").unwrap_or(40.0).clamp(0.0, 20_000.0),
+                                        y: attr_f64(&me, "Y").unwrap_or(40.0).clamp(0.0, 20_000.0),
+                                        width: attr_f64(&me, "Width")
                                             .unwrap_or(240.0)
                                             .clamp(140.0, 800.0),
-                                        linked_scene_index: attr_u32(&me, b"SceneIndex")
+                                        linked_scene_index: attr_u32(&me, "SceneIndex")
                                             .map(|v| v as usize),
                                     });
                                 }
-                                b"Highlight" => {
+                                "Highlight" => {
                                     if let (Some(ch), Some(col)) =
-                                        (attr_str(&me, b"Character"), attr_str(&me, b"Color"))
+                                        (attr_str(&me, "Character"), attr_str(&me, "Color"))
                                     {
                                         if let Some(safe) = try_sanitize_hex_color(&col) {
                                             doc.character_highlights
@@ -403,89 +442,89 @@ pub fn parse_fdx(xml: &str) -> Result<Document, FdxError> {
                                         }
                                     }
                                 }
-                                b"OutlineGroup" => {
-                                    let sb = attr_u32(&me, b"StartBlock").unwrap_or(0) as usize;
+                                "OutlineGroup" => {
+                                    let sb = attr_u32(&me, "StartBlock").unwrap_or(0) as usize;
                                     deferred_outline_groups.push(OutlineGroup {
-                                        id: attr_str(&me, b"ID")
+                                        id: attr_str(&me, "ID")
                                             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
-                                        kind: attr_str(&me, b"Kind")
+                                        kind: attr_str(&me, "Kind")
                                             .unwrap_or_else(|| "act".to_string()),
-                                        title: attr_str(&me, b"Title").unwrap_or_default(),
-                                        color: attr_str(&me, b"Color")
+                                        title: attr_str(&me, "Title").unwrap_or_default(),
+                                        color: attr_str(&me, "Color")
                                             .map(|c| sanitize_hex_color(&c, "#3B82F6"))
                                             .unwrap_or_else(|| "#3B82F6".to_string()),
                                         start_block_index: sb,
                                         paragraph_id: Default::default(),
-                                        collapsed: attr_bool_yes(&me, b"Collapsed")
-                                            .unwrap_or(false),
+                                        collapsed: attr_bool_yes(&me, "Collapsed").unwrap_or(false),
                                     });
                                 }
-                                b"Bookmark" => {
-                                    let bi = attr_u32(&me, b"BlockIndex").unwrap_or(0) as usize;
+                                "Bookmark" => {
+                                    let bi = attr_u32(&me, "BlockIndex").unwrap_or(0) as usize;
                                     deferred_bookmarks.push(Bookmark {
-                                        id: attr_str(&me, b"ID")
+                                        id: attr_str(&me, "ID")
                                             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
-                                        label: attr_str(&me, b"Label").unwrap_or_default(),
+                                        label: attr_str(&me, "Label").unwrap_or_default(),
                                         block_index: bi,
                                         paragraph_id: Default::default(),
-                                        color: attr_str(&me, b"Color")
+                                        color: attr_str(&me, "Color")
                                             .map(|c| sanitize_hex_color(&c, "#71717A"))
                                             .unwrap_or_else(|| "#71717A".to_string()),
                                     });
                                 }
-                                b"Tag" => {
-                                    let bi = attr_u32(&me, b"BlockIndex").unwrap_or(0) as usize;
+                                "Tag" => {
+                                    let bi = attr_u32(&me, "BlockIndex").unwrap_or(0) as usize;
                                     deferred_tags.push(ScriptTag {
-                                        id: attr_str(&me, b"ID")
+                                        id: attr_str(&me, "ID")
                                             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
                                         block_index: bi,
                                         paragraph_id: Default::default(),
-                                        text: attr_str(&me, b"Text").unwrap_or_default(),
-                                        category: attr_str(&me, b"Category")
+                                        text: attr_str(&me, "Text").unwrap_or_default(),
+                                        category: attr_str(&me, "Category")
                                             .unwrap_or_else(|| "Props".to_string()),
                                     });
                                 }
-                                b"SceneColor" => {
+                                "SceneColor" => {
                                     if let (Some(bi), Some(col)) =
-                                        (attr_u32(&me, b"BlockIndex"), attr_str(&me, b"Color"))
+                                        (attr_u32(&me, "BlockIndex"), attr_str(&me, "Color"))
                                     {
                                         if let Some(safe) = try_sanitize_hex_color(&col) {
                                             deferred_scene_colors.push((bi as usize, safe));
                                         }
                                     }
                                 }
-                                b"Alt" => {
+                                "Alt" => {
                                     if let (Some(bi), Some(txt)) =
-                                        (attr_u32(&me, b"BlockIndex"), attr_str(&me, b"Text"))
+                                        (attr_u32(&me, "BlockIndex"), attr_str(&me, "Text"))
                                     {
                                         deferred_alts.push((
                                             bi as usize,
                                             txt,
-                                            attr_u32(&me, b"Active"),
+                                            attr_u32(&me, "Active"),
                                         ));
                                     }
                                 }
-                                b"BeatLink" => {
+                                "BeatLink" => {
                                     if let (Some(from_id), Some(to_id)) =
-                                        (attr_str(&me, b"From"), attr_str(&me, b"To"))
+                                        (attr_str(&me, "From"), attr_str(&me, "To"))
                                     {
                                         doc.beat_connections.push(BeatConnection {
-                                            id: attr_str(&me, b"ID")
-                                                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+                                            id: attr_str(&me, "ID").unwrap_or_else(|| {
+                                                uuid::Uuid::new_v4().to_string()
+                                            }),
                                             from_id,
                                             to_id,
-                                            label: attr_str(&me, b"Label").unwrap_or_default(),
+                                            label: attr_str(&me, "Label").unwrap_or_default(),
                                         });
                                     }
                                 }
-                                b"BeatBoardConfig" => {
-                                    if let Some(tpl) = attr_str(&me, b"Template") {
+                                "BeatBoardConfig" => {
+                                    if let Some(tpl) = attr_str(&me, "Template") {
                                         doc.beat_board_template = tpl;
                                     }
                                 }
                                 _ => {}
                             },
-                            Event::End(end) if end.name().as_ref() == b"ScreenplayMeta" => break,
+                            Event::End(end) if end.name().as_ref() == "ScreenplayMeta" => break,
                             Event::Eof => break,
                             _ => {}
                         }
@@ -498,22 +537,14 @@ pub fn parse_fdx(xml: &str) -> Result<Document, FdxError> {
                 }
             },
             Event::Empty(e) => match e.name().as_ref() {
-                b"LockedPages" => {
-                    doc.locked_pages.pages_locked =
-                        attr_bool_yes(&e, b"Locked").unwrap_or(true);
+                "LockedPages" => {
+                    doc.locked_pages.pages_locked = attr_bool_yes(&e, "Locked").unwrap_or(true);
                     doc.locked_pages.scenes_locked =
-                        attr_bool_yes(&e, b"ScenesLocked").unwrap_or(false);
+                        attr_bool_yes(&e, "ScenesLocked").unwrap_or(false);
                 }
-                b"Content"
-                | b"ElementSettings"
-                | b"PageLayout"
-                | b"MoresAndContinueds"
-                | b"HeaderAndFooter"
-                | b"TitlePage"
-                | b"Revisions"
-                | b"SmartType"
-                | b"ScreenplayMeta"
-                | b"FinalDraft" => {}
+                "Content" | "ElementSettings" | "PageLayout" | "MoresAndContinueds"
+                | "HeaderAndFooter" | "TitlePage" | "Revisions" | "SmartType"
+                | "ScreenplayMeta" | "FinalDraft" => {}
                 _ => {
                     let raw = capture_raw_empty_element(&e)?;
                     doc.preserved_xml_sections.push(raw);
@@ -554,8 +585,10 @@ pub fn parse_fdx(xml: &str) -> Result<Document, FdxError> {
     }
 
     if doc.blocks.is_empty() {
-        doc.blocks
-            .push(ContentBlock::Paragraph(Paragraph::new(ElementType::SceneHeading, "")));
+        doc.blocks.push(ContentBlock::Paragraph(Paragraph::new(
+            ElementType::SceneHeading,
+            "",
+        )));
     }
 
     for mut g in deferred_outline_groups {
@@ -609,23 +642,23 @@ fn parse_content(
         buf.clear();
         match reader.read_event_into(&mut buf)? {
             Event::Start(e) => match e.name().as_ref() {
-                b"Paragraph" => {
+                "Paragraph" => {
                     // Check if a Paragraph wraps a `<DualDialogue>` inside it (FDX 1-5 convention!)
                     let mut p = parse_paragraph_or_dual(reader, &e)?;
                     blocks.append(&mut p);
                 }
-                b"DualDialogue" => {
+                "DualDialogue" => {
                     let dd = parse_dual_dialogue(reader)?;
                     blocks.push(ContentBlock::DualDialogue(dd));
                 }
                 _ => {}
             },
-            Event::Empty(e) if e.name().as_ref() == b"Paragraph" => {
+            Event::Empty(e) if e.name().as_ref() == "Paragraph" => {
                 let mut para = init_paragraph_from_attrs(&e);
                 para.runs.push(TextRun::plain(""));
                 blocks.push(ContentBlock::Paragraph(para));
             }
-            Event::End(e) if e.name().as_ref() == b"Content" => break,
+            Event::End(e) if e.name().as_ref() == "Content" => break,
             Event::Eof => break,
             _ => {}
         }
@@ -655,75 +688,75 @@ fn parse_paragraph_or_dual(
         buf.clear();
         match reader.read_event_into(&mut buf)? {
             Event::Start(e) => match e.name().as_ref() {
-                b"Paragraph" if in_script_note => {
+                "Paragraph" if in_script_note => {
                     if note_para_count > 0 && !current_note_text.ends_with('\n') {
                         current_note_text.push('\n');
                     }
                     note_para_count += 1;
                 }
-                b"DualDialogue" if !in_script_note => {
+                "DualDialogue" if !in_script_note => {
                     had_dual = true;
                     let dd = parse_dual_dialogue(reader)?;
                     out.push(ContentBlock::DualDialogue(dd));
                 }
-                b"Text" if !in_script_note => {
-                    let style = attr_str(&e, b"Style")
+                "Text" if !in_script_note => {
+                    let style = attr_str(&e, "Style")
                         .map(|s| TextStyle::from_fdx_style(&s))
                         .unwrap_or_default();
                     current_run = Some(TextRun {
                         text: String::new(),
                         style,
-                        font: attr_str(&e, b"Font"),
-                        size: attr_f64(&e, b"Size"),
-                        color: attr_str(&e, b"Color"),
-                        revision_id: attr_u32(&e, b"RevisionID").filter(|&id| id > 0),
+                        font: attr_str(&e, "Font"),
+                        size: attr_f64(&e, "Size"),
+                        color: attr_str(&e, "Color"),
+                        revision_id: attr_u32(&e, "RevisionID").filter(|&id| id > 0),
                     });
                 }
-                b"SceneProperties" if !in_script_note => {
+                "SceneProperties" if !in_script_note => {
                     let mut sp = para.scene_properties.unwrap_or_default();
-                    if let Some(t) = attr_str(&e, b"Title") {
+                    if let Some(t) = attr_str(&e, "Title") {
                         sp.title = Some(t);
                     }
-                    if let Some(l) = attr_str(&e, b"Length") {
+                    if let Some(l) = attr_str(&e, "Length") {
                         sp.length = Some(l);
                     }
-                    if let Some(p) = attr_str(&e, b"Page") {
+                    if let Some(p) = attr_str(&e, "Page") {
                         sp.page = Some(p);
                     }
-                    if let Some(om) = attr_bool_yes(&e, b"Omitted") {
+                    if let Some(om) = attr_bool_yes(&e, "Omitted") {
                         sp.omitted = om;
                     }
                     para.scene_properties = Some(sp);
                 }
-                b"ScriptNote" => {
+                "ScriptNote" => {
                     in_script_note = true;
                     note_para_count = 0;
                     current_note_text.clear();
-                    current_note_author = attr_str(&e, b"Author").unwrap_or_default();
-                    current_note_color = attr_str(&e, b"Color")
+                    current_note_author = attr_str(&e, "Author").unwrap_or_default();
+                    current_note_color = attr_str(&e, "Color")
                         .map(|c| sanitize_hex_color(&c, "#FFE14D"))
                         .unwrap_or_else(|| "#FFE14D".to_string());
                 }
                 _ => {}
             },
             Event::Empty(e) => match e.name().as_ref() {
-                b"SceneProperties" if !in_script_note => {
+                "SceneProperties" if !in_script_note => {
                     let mut sp = para.scene_properties.unwrap_or_default();
-                    if let Some(t) = attr_str(&e, b"Title") {
+                    if let Some(t) = attr_str(&e, "Title") {
                         sp.title = Some(t);
                     }
-                    if let Some(l) = attr_str(&e, b"Length") {
+                    if let Some(l) = attr_str(&e, "Length") {
                         sp.length = Some(l);
                     }
-                    if let Some(p) = attr_str(&e, b"Page") {
+                    if let Some(p) = attr_str(&e, "Page") {
                         sp.page = Some(p);
                     }
-                    if let Some(om) = attr_bool_yes(&e, b"Omitted") {
+                    if let Some(om) = attr_bool_yes(&e, "Omitted") {
                         sp.omitted = om;
                     }
                     para.scene_properties = Some(sp);
                 }
-                b"Break" => {
+                "Break" => {
                     if in_script_note {
                         current_note_text.push('\n');
                     } else if let Some(run) = current_run.as_mut() {
@@ -732,13 +765,21 @@ fn parse_paragraph_or_dual(
                         para.runs.push(TextRun::plain("\n"));
                     }
                 }
-                b"Text" if !in_script_note => {
+                "Text" if !in_script_note => {
                     para.runs.push(TextRun::plain(""));
                 }
                 _ => {}
             },
             Event::Text(t) => {
-                let decoded = t.unescape()?.into_owned();
+                let decoded = t.xml10_content();
+                if in_script_note {
+                    current_note_text.push_str(&decoded);
+                } else if let Some(run) = current_run.as_mut() {
+                    run.text.push_str(&decoded);
+                }
+            }
+            Event::GeneralRef(r) => {
+                let decoded = resolve_xml_ref_strict(&r)?;
                 if in_script_note {
                     current_note_text.push_str(&decoded);
                 } else if let Some(run) = current_run.as_mut() {
@@ -746,12 +787,12 @@ fn parse_paragraph_or_dual(
                 }
             }
             Event::End(e) => match e.name().as_ref() {
-                b"Text" if !in_script_note => {
+                "Text" if !in_script_note => {
                     if let Some(run) = current_run.take() {
                         para.runs.push(run);
                     }
                 }
-                b"ScriptNote" => {
+                "ScriptNote" => {
                     in_script_note = false;
                     para.notes.push(ScriptNote {
                         id: uuid::Uuid::new_v4().to_string(),
@@ -760,7 +801,7 @@ fn parse_paragraph_or_dual(
                         color: current_note_color.clone(),
                     });
                 }
-                b"Paragraph" if !in_script_note => break,
+                "Paragraph" if !in_script_note => break,
                 _ => {}
             },
             Event::Eof => break,
@@ -790,8 +831,8 @@ fn parse_element_settings(
     reader: &mut Reader<&[u8]>,
     start: &BytesStart<'_>,
 ) -> Result<Option<ElementSetting>, FdxError> {
-    let Some(type_name) = attr_str(start, b"Type") else {
-        skip_element(reader, b"ElementSettings")?;
+    let Some(type_name) = attr_str(start, "Type") else {
+        skip_element(reader, "ElementSettings")?;
         return Ok(None);
     };
     let element_type = ElementType::from_fdx_name(&type_name);
@@ -817,43 +858,43 @@ fn parse_element_settings(
         buf.clear();
         match reader.read_event_into(&mut buf)? {
             Event::Start(e) | Event::Empty(e) => match e.name().as_ref() {
-                b"FontSpec" => {
-                    if let Some(f) = attr_str(&e, b"Font") {
+                "FontSpec" => {
+                    if let Some(f) = attr_str(&e, "Font") {
                         setting.font = f;
                     }
-                    if let Some(sz) = attr_f64(&e, b"Size") {
+                    if let Some(sz) = attr_f64(&e, "Size") {
                         setting.size_pt = sz;
                     }
-                    if let Some(st) = attr_str(&e, b"Style") {
+                    if let Some(st) = attr_str(&e, "Style") {
                         setting.style = TextStyle::from_fdx_style(&st);
                     }
                 }
-                b"ParagraphSpec" => {
-                    if let Some(a) = attr_str(&e, b"Alignment") {
+                "ParagraphSpec" => {
+                    if let Some(a) = attr_str(&e, "Alignment") {
                         setting.alignment = Alignment::from_fdx(&a);
                     }
-                    if let Some(v) = attr_f64(&e, b"LeftIndent") {
+                    if let Some(v) = attr_f64(&e, "LeftIndent") {
                         setting.left_indent_in = v;
                     }
-                    if let Some(v) = attr_f64(&e, b"RightIndent") {
+                    if let Some(v) = attr_f64(&e, "RightIndent") {
                         setting.right_indent_in = v;
                     }
-                    if let Some(v) = attr_f64(&e, b"FirstIndent") {
+                    if let Some(v) = attr_f64(&e, "FirstIndent") {
                         setting.first_indent_in = v;
                     }
-                    if let Some(v) = attr_f64(&e, b"SpaceBefore") {
+                    if let Some(v) = attr_f64(&e, "SpaceBefore") {
                         setting.space_before_pt = v;
                     }
-                    if let Some(v) = attr_f64(&e, b"Spacing") {
+                    if let Some(v) = attr_f64(&e, "Spacing") {
                         setting.spacing = v;
                     }
-                    if let Some(v) = attr_bool_yes(&e, b"StartsNewPage") {
+                    if let Some(v) = attr_bool_yes(&e, "StartsNewPage") {
                         setting.starts_new_page = v;
                     }
                 }
                 _ => {}
             },
-            Event::End(e) if e.name().as_ref() == b"ElementSettings" => break,
+            Event::End(e) if e.name().as_ref() == "ElementSettings" => break,
             Event::Eof => break,
             _ => {}
         }
@@ -868,36 +909,36 @@ fn parse_page_layout(
 ) -> Result<bool, FdxError> {
     let mut explicit_font_profile = false;
     // FDX stores PageLayout margins in 72nds of an inch (points)
-    if let Some(v) = attr_f64(start, b"TopMargin") {
+    if let Some(v) = attr_f64(start, "TopMargin") {
         layout.top_margin_in = v / 72.0;
     }
-    if let Some(v) = attr_f64(start, b"BottomMargin") {
+    if let Some(v) = attr_f64(start, "BottomMargin") {
         layout.bottom_margin_in = v / 72.0;
     }
-    if let Some(v) = attr_f64(start, b"HeaderMargin") {
+    if let Some(v) = attr_f64(start, "HeaderMargin") {
         layout.header_margin_in = v / 72.0;
     }
-    if let Some(v) = attr_f64(start, b"FooterMargin") {
+    if let Some(v) = attr_f64(start, "FooterMargin") {
         layout.footer_margin_in = v / 72.0;
     }
-    if let Some(v) = attr_bool_yes(start, b"BreakDialogueAndActionAtSentences") {
+    if let Some(v) = attr_bool_yes(start, "BreakDialogueAndActionAtSentences") {
         layout.break_dialogue_and_action_at_sentences = v;
     }
-    if let Some(mode) = attr_str(start, b"LineSpacing") {
+    if let Some(mode) = attr_str(start, "LineSpacing") {
         layout.line_spacing_mode = LineSpacingMode::from_fdx(&mode);
     }
-    if let Some(fp) = attr_str(start, b"FontProfile").and_then(|s| FontProfile::from_fdx_profile(&s))
+    if let Some(fp) = attr_str(start, "FontProfile").and_then(|s| FontProfile::from_fdx_profile(&s))
     {
         layout.font_profile = fp;
         explicit_font_profile = true;
     }
-    if let Some(v) = attr_bool_yes(start, b"ShowSceneNumbers") {
+    if let Some(v) = attr_bool_yes(start, "ShowSceneNumbers") {
         layout.show_scene_numbers = v;
     }
-    if let Some(v) = attr_bool_yes(start, b"SceneNumbersLeft") {
+    if let Some(v) = attr_bool_yes(start, "SceneNumbersLeft") {
         layout.scene_numbers_left = v;
     }
-    if let Some(v) = attr_bool_yes(start, b"SceneNumbersRight") {
+    if let Some(v) = attr_bool_yes(start, "SceneNumbersRight") {
         layout.scene_numbers_right = v;
     }
 
@@ -906,11 +947,11 @@ fn parse_page_layout(
         buf.clear();
         match reader.read_event_into(&mut buf)? {
             Event::Start(e) | Event::Empty(e) => {
-                if e.name().as_ref() == b"PageSize" {
-                    if let Some(w) = attr_f64(&e, b"Width") {
+                if e.name().as_ref() == "PageSize" {
+                    if let Some(w) = attr_f64(&e, "Width") {
                         layout.page_width_in = w;
                     }
-                    if let Some(h) = attr_f64(&e, b"Height") {
+                    if let Some(h) = attr_f64(&e, "Height") {
                         layout.page_height_in = h;
                     }
                     if (layout.page_width_in - 8.5).abs() < 0.05
@@ -926,7 +967,7 @@ fn parse_page_layout(
                     }
                 }
             }
-            Event::End(e) if e.name().as_ref() == b"PageLayout" => break,
+            Event::End(e) if e.name().as_ref() == "PageLayout" => break,
             Event::Eof => break,
             _ => {}
         }
@@ -943,46 +984,46 @@ fn parse_mores_and_continueds(
         buf.clear();
         match reader.read_event_into(&mut buf)? {
             Event::Start(e) | Event::Empty(e) => match e.name().as_ref() {
-                b"DialogueBreaks" => {
-                    if let Some(v) = attr_bool_yes(&e, b"TopOfNext") {
+                "DialogueBreaks" => {
+                    if let Some(v) = attr_bool_yes(&e, "TopOfNext") {
                         mc.dialogue_breaks_top = v;
                     }
-                    if let Some(v) = attr_bool_yes(&e, b"BottomOfPage") {
+                    if let Some(v) = attr_bool_yes(&e, "BottomOfPage") {
                         mc.dialogue_breaks_bottom = v;
                     }
-                    if let Some(v) = attr_bool_yes(&e, b"AutomaticCharacterContinueds") {
+                    if let Some(v) = attr_bool_yes(&e, "AutomaticCharacterContinueds") {
                         mc.automatic_character_continueds = v;
                     }
-                    if let Some(s) = attr_str(&e, b"DialogueTop") {
+                    if let Some(s) = attr_str(&e, "DialogueTop") {
                         mc.dialogue_top_text = s;
                     }
-                    if let Some(s) = attr_str(&e, b"DialogueBottom") {
+                    if let Some(s) = attr_str(&e, "DialogueBottom") {
                         mc.dialogue_bottom_text = s;
                     }
-                    if let Some(s) = attr_str(&e, b"DialogueCont") {
+                    if let Some(s) = attr_str(&e, "DialogueCont") {
                         mc.character_continued_text = s;
                     }
                 }
-                b"SceneBreaks" => {
-                    if let Some(v) = attr_bool_yes(&e, b"SceneTopOfNext") {
+                "SceneBreaks" => {
+                    if let Some(v) = attr_bool_yes(&e, "SceneTopOfNext") {
                         mc.scene_breaks_top = v;
                     }
-                    if let Some(v) = attr_bool_yes(&e, b"SceneBottomOfPage") {
+                    if let Some(v) = attr_bool_yes(&e, "SceneBottomOfPage") {
                         mc.scene_breaks_bottom = v;
                     }
-                    if let Some(v) = attr_bool_yes(&e, b"ContinuedNumber") {
+                    if let Some(v) = attr_bool_yes(&e, "ContinuedNumber") {
                         mc.scene_continued_number = v;
                     }
-                    if let Some(s) = attr_str(&e, b"SceneTop") {
+                    if let Some(s) = attr_str(&e, "SceneTop") {
                         mc.scene_top_text = s;
                     }
-                    if let Some(s) = attr_str(&e, b"SceneBottom") {
+                    if let Some(s) = attr_str(&e, "SceneBottom") {
                         mc.scene_bottom_text = s;
                     }
                 }
                 _ => {}
             },
-            Event::End(e) if e.name().as_ref() == b"MoresAndContinueds" => break,
+            Event::End(e) if e.name().as_ref() == "MoresAndContinueds" => break,
             Event::Eof => break,
             _ => {}
         }
@@ -995,47 +1036,85 @@ fn parse_header_and_footer(
     start: &BytesStart<'_>,
     hf: &mut HeaderAndFooter,
 ) -> Result<(), FdxError> {
-    if let Some(v) = attr_bool_yes(start, b"HeaderVisible") {
+    if let Some(v) = attr_bool_yes(start, "HeaderVisible") {
         hf.header_visible = v;
     }
-    if let Some(v) = attr_bool_yes(start, b"HeaderFirstPage") {
+    if let Some(v) = attr_bool_yes(start, "HeaderFirstPage") {
         hf.header_first_page = v;
     }
-    if let Some(v) = attr_bool_yes(start, b"FooterVisible") {
+    if let Some(v) = attr_bool_yes(start, "FooterVisible") {
         hf.footer_visible = v;
     }
-    if let Some(v) = attr_bool_yes(start, b"FooterFirstPage") {
+    if let Some(v) = attr_bool_yes(start, "FooterFirstPage") {
         hf.footer_first_page = v;
     }
-    if let Some(v) = attr_u32(start, b"StartingPage") {
+    if let Some(v) = attr_u32(start, "StartingPage") {
         hf.starting_page = v;
     }
-    let has_explicit_cols = attr_str(start, b"HeaderLeft").is_some()
-        || attr_str(start, b"HeaderCenter").is_some()
-        || attr_str(start, b"HeaderRight").is_some();
+    let has_explicit_cols = attr_str(start, "HeaderLeft").is_some()
+        || attr_str(start, "HeaderCenter").is_some()
+        || attr_str(start, "HeaderRight").is_some();
     if has_explicit_cols {
-        hf.header_left_text = attr_str(start, b"HeaderLeft").unwrap_or_default();
-        hf.header_center_text = attr_str(start, b"HeaderCenter").unwrap_or_default();
-        hf.header_right_text = attr_str(start, b"HeaderRight").unwrap_or_default();
+        hf.header_left_text = attr_str(start, "HeaderLeft").unwrap_or_default();
+        hf.header_center_text = attr_str(start, "HeaderCenter").unwrap_or_default();
+        hf.header_right_text = attr_str(start, "HeaderRight").unwrap_or_default();
     }
-    if let Some(v) = attr_bool_yes(start, b"ShowPageNumber") {
+    if let Some(v) = attr_bool_yes(start, "ShowPageNumber") {
         hf.show_page_number = v;
     }
 
     let mut in_header = false;
     let mut in_footer = false;
+    let mut hf_text_buf = String::new();
+    let flush_hf_text = |hf: &mut HeaderAndFooter,
+                         text_buf: &mut String,
+                         in_header: bool,
+                         in_footer: bool,
+                         has_explicit_cols: bool| {
+        let trimmed = text_buf.trim();
+        if !trimmed.is_empty() && trimmed != "." {
+            if in_header && !has_explicit_cols {
+                if !hf.header_left_text.is_empty() {
+                    hf.header_left_text.push(' ');
+                }
+                hf.header_left_text.push_str(trimmed);
+            } else if in_footer {
+                if !hf.footer_text.is_empty() {
+                    hf.footer_text.push(' ');
+                }
+                hf.footer_text.push_str(trimmed);
+            }
+        }
+        text_buf.clear();
+    };
     let mut buf = Vec::new();
     loop {
         buf.clear();
         match reader.read_event_into(&mut buf)? {
-            Event::Start(e) => match e.name().as_ref() {
-                b"Header" => in_header = true,
-                b"Footer" => in_footer = true,
-                _ => {}
-            },
+            Event::Start(e) => {
+                flush_hf_text(
+                    &mut *hf,
+                    &mut hf_text_buf,
+                    in_header,
+                    in_footer,
+                    has_explicit_cols,
+                );
+                match e.name().as_ref() {
+                    "Header" => in_header = true,
+                    "Footer" => in_footer = true,
+                    _ => {}
+                }
+            }
             Event::Empty(e) => {
-                if e.name().as_ref() == b"DynamicLabel" {
-                    let ty = attr_str(&e, b"Type").unwrap_or_default();
+                flush_hf_text(
+                    &mut *hf,
+                    &mut hf_text_buf,
+                    in_header,
+                    in_footer,
+                    has_explicit_cols,
+                );
+                if e.name().as_ref() == "DynamicLabel" {
+                    let ty = attr_str(&e, "Type").unwrap_or_default();
                     match ty.as_str() {
                         "Page #" => {
                             if in_header {
@@ -1079,28 +1158,26 @@ fn parse_header_and_footer(
                 }
             }
             Event::Text(t) => {
-                let s = t.unescape()?.into_owned();
-                let trimmed = s.trim();
-                if !trimmed.is_empty() && trimmed != "." {
-                    if in_header && !has_explicit_cols {
-                        if !hf.header_left_text.is_empty() {
-                            hf.header_left_text.push(' ');
-                        }
-                        hf.header_left_text.push_str(trimmed);
-                    } else if in_footer {
-                        if !hf.footer_text.is_empty() {
-                            hf.footer_text.push(' ');
-                        }
-                        hf.footer_text.push_str(trimmed);
-                    }
+                hf_text_buf.push_str(&t.xml10_content());
+            }
+            Event::GeneralRef(r) => {
+                hf_text_buf.push_str(&resolve_xml_ref_strict(&r)?);
+            }
+            Event::End(e) => {
+                flush_hf_text(
+                    &mut *hf,
+                    &mut hf_text_buf,
+                    in_header,
+                    in_footer,
+                    has_explicit_cols,
+                );
+                match e.name().as_ref() {
+                    "Header" => in_header = false,
+                    "Footer" => in_footer = false,
+                    "HeaderAndFooter" => break,
+                    _ => {}
                 }
             }
-            Event::End(e) => match e.name().as_ref() {
-                b"Header" => in_header = false,
-                b"Footer" => in_footer = false,
-                b"HeaderAndFooter" => break,
-                _ => {}
-            },
             Event::Eof => break,
             _ => {}
         }
@@ -1119,19 +1196,22 @@ fn parse_title_page(reader: &mut Reader<&[u8]>, tp: &mut TitlePage) -> Result<()
         buf.clear();
         match reader.read_event_into(&mut buf)? {
             Event::Start(e) => match e.name().as_ref() {
-                b"Text" => in_text = true,
-                b"Paragraph" => {
+                "Text" => in_text = true,
+                "Paragraph" => {
                     current_line.clear();
-                    current_field = attr_str(&e, b"Field");
+                    current_field = attr_str(&e, "Field");
                 }
                 _ => {}
             },
             Event::Text(t) if in_text => {
-                current_line.push_str(&t.unescape()?);
+                current_line.push_str(&t.xml10_content());
+            }
+            Event::GeneralRef(r) if in_text => {
+                current_line.push_str(&resolve_xml_ref_strict(&r)?);
             }
             Event::End(e) => match e.name().as_ref() {
-                b"Text" => in_text = false,
-                b"Paragraph" => {
+                "Text" => in_text = false,
+                "Paragraph" => {
                     let trimmed = current_line.trim().to_string();
                     if !trimmed.is_empty() {
                         lines.push((current_field.take(), trimmed));
@@ -1139,7 +1219,7 @@ fn parse_title_page(reader: &mut Reader<&[u8]>, tp: &mut TitlePage) -> Result<()
                         current_field = None;
                     }
                 }
-                b"TitlePage" => break,
+                "TitlePage" => break,
                 _ => {}
             },
             Event::Eof => break,
@@ -1200,16 +1280,16 @@ fn parse_revisions(
     start: &BytesStart<'_>,
     rev: &mut RevisionConfig,
 ) -> Result<(), FdxError> {
-    if let Some(a) = attr_bool_yes(start, b"RevisionMode") {
+    if let Some(a) = attr_bool_yes(start, "RevisionMode") {
         rev.active = a;
     }
-    if let Some(id) = attr_u32(start, b"ActiveSet") {
+    if let Some(id) = attr_u32(start, "ActiveSet") {
         rev.active_set_id = id;
     }
-    if let Some(sp) = attr_bool_yes(start, b"ShowAllPages") {
+    if let Some(sp) = attr_bool_yes(start, "ShowAllPages") {
         rev.show_page_colors = sp;
     }
-    if let Some(sc) = attr_bool_yes(start, b"ShowAllColors") {
+    if let Some(sc) = attr_bool_yes(start, "ShowAllColors") {
         rev.show_text_colors = sc;
     }
     let mut parsed_sets = Vec::new();
@@ -1217,13 +1297,13 @@ fn parse_revisions(
     loop {
         buf.clear();
         match reader.read_event_into(&mut buf)? {
-            Event::Start(e) | Event::Empty(e) if e.name().as_ref() == b"Revision" => {
-                let id = attr_u32(&e, b"ID").unwrap_or((parsed_sets.len() + 1) as u32);
-                let name = attr_str(&e, b"Name").unwrap_or_else(|| format!("Rev. {}", id));
-                let mark = attr_str(&e, b"Mark").unwrap_or_else(|| "*".into());
-                let page_color = attr_str(&e, b"PageColor").unwrap_or_else(|| "#FFFFFF".into());
-                let color = attr_str(&e, b"Color").unwrap_or_else(|| "#000000".into());
-                let date = attr_str(&e, b"Date").unwrap_or_default();
+            Event::Start(e) | Event::Empty(e) if e.name().as_ref() == "Revision" => {
+                let id = attr_u32(&e, "ID").unwrap_or((parsed_sets.len() + 1) as u32);
+                let name = attr_str(&e, "Name").unwrap_or_else(|| format!("Rev. {}", id));
+                let mark = attr_str(&e, "Mark").unwrap_or_else(|| "*".into());
+                let page_color = attr_str(&e, "PageColor").unwrap_or_else(|| "#FFFFFF".into());
+                let color = attr_str(&e, "Color").unwrap_or_else(|| "#000000".into());
+                let date = attr_str(&e, "Date").unwrap_or_default();
                 parsed_sets.push(RevisionSet {
                     id,
                     name,
@@ -1233,7 +1313,7 @@ fn parse_revisions(
                     date,
                 });
             }
-            Event::End(e) if e.name().as_ref() == b"Revisions" => break,
+            Event::End(e) if e.name().as_ref() == "Revisions" => break,
             Event::Eof => break,
             _ => {}
         }
@@ -1274,12 +1354,7 @@ fn to_fdx_color(c: &str) -> String {
     if let Some(hex) = s.strip_prefix('#') {
         if hex.bytes().all(|b| b.is_ascii_hexdigit()) {
             if hex.len() == 6 {
-                return format!(
-                    "#{0}{0}{1}{1}{2}{2}",
-                    &hex[0..2],
-                    &hex[2..4],
-                    &hex[4..6]
-                );
+                return format!("#{0}{0}{1}{1}{2}{2}", &hex[0..2], &hex[2..4], &hex[4..6]);
             } else if hex.len() == 12 {
                 return format!("#{}", hex);
             }
@@ -1288,41 +1363,44 @@ fn to_fdx_color(c: &str) -> String {
     "#000000000000".to_string()
 }
 
-fn parse_smart_type(
-    reader: &mut Reader<&[u8]>,
-    st: &mut SmartTypeLists,
-) -> Result<(), FdxError> {
+fn parse_smart_type(reader: &mut Reader<&[u8]>, st: &mut SmartTypeLists) -> Result<(), FdxError> {
     let mut section = String::new();
     let mut in_item = false;
     let mut current = String::new();
     let mut buf = Vec::new();
     let mut seen_chars: std::collections::HashSet<String> = st.characters.iter().cloned().collect();
     let mut seen_exts: std::collections::HashSet<String> = st.extensions.iter().cloned().collect();
-    let mut seen_intros: std::collections::HashSet<String> = st.scene_intros.iter().cloned().collect();
+    let mut seen_intros: std::collections::HashSet<String> =
+        st.scene_intros.iter().cloned().collect();
     let mut seen_locs: std::collections::HashSet<String> = st.locations.iter().cloned().collect();
-    let mut seen_times: std::collections::HashSet<String> = st.times_of_day.iter().cloned().collect();
-    let mut seen_trans: std::collections::HashSet<String> = st.transitions.iter().cloned().collect();
+    let mut seen_times: std::collections::HashSet<String> =
+        st.times_of_day.iter().cloned().collect();
+    let mut seen_trans: std::collections::HashSet<String> =
+        st.transitions.iter().cloned().collect();
     loop {
         buf.clear();
         match reader.read_event_into(&mut buf)? {
             Event::Start(e) => match e.name().as_ref() {
-                b"Characters" | b"Extensions" | b"SceneIntros" | b"Locations" | b"TimesOfDay"
-                | b"Transitions" => {
-                    section = String::from_utf8_lossy(e.name().as_ref()).into_owned();
+                "Characters" | "Extensions" | "SceneIntros" | "Locations" | "TimesOfDay"
+                | "Transitions" => {
+                    section = e.name().as_ref().to_string();
                 }
-                b"Character" | b"Extension" | b"SceneIntro" | b"Location" | b"TimeOfDay"
-                | b"Transition" => {
+                "Character" | "Extension" | "SceneIntro" | "Location" | "TimeOfDay"
+                | "Transition" => {
                     in_item = true;
                     current.clear();
                 }
                 _ => {}
             },
             Event::Text(t) if in_item => {
-                current.push_str(&t.unescape()?);
+                current.push_str(&t.xml10_content());
+            }
+            Event::GeneralRef(r) if in_item => {
+                current.push_str(&resolve_xml_ref_strict(&r)?);
             }
             Event::End(e) => match e.name().as_ref() {
-                b"Character" | b"Extension" | b"SceneIntro" | b"Location" | b"TimeOfDay"
-                | b"Transition" => {
+                "Character" | "Extension" | "SceneIntro" | "Location" | "TimeOfDay"
+                | "Transition" => {
                     in_item = false;
                     let val = current.trim().to_string();
                     if !val.is_empty() {
@@ -1342,7 +1420,7 @@ fn parse_smart_type(
                         }
                     }
                 }
-                b"SmartType" => break,
+                "SmartType" => break,
                 _ => {}
             },
             Event::Eof => break,
@@ -1368,7 +1446,11 @@ fn resolve_fdx_font(explicit: &str, profile: FontProfile) -> &str {
 /// Serialize a `Document` into standard Final Draft 13 `.fdx` XML.
 pub fn serialize_fdx(doc: &Document) -> Result<String, FdxError> {
     let mut writer = Writer::new_with_indent(Cursor::new(Vec::new()), b' ', 2);
-    writer.write_event(Event::Decl(BytesDecl::new("1.0", Some("UTF-8"), Some("no"))))?;
+    writer.write_event(Event::Decl(BytesDecl::new(
+        "1.0",
+        Some("UTF-8"),
+        Some("no"),
+    )))?;
 
     let mut root = BytesStart::new("FinalDraft");
     root.push_attribute(("DocumentType", doc.document_type.as_str()));
@@ -1407,7 +1489,10 @@ pub fn serialize_fdx(doc: &Document) -> Result<String, FdxError> {
         fs.push_attribute(("AdornmentStyle", "0"));
         fs.push_attribute(("Background", "#FFFFFFFFFFFF"));
         fs.push_attribute(("Color", "#000000000000"));
-        fs.push_attribute(("Font", resolve_fdx_font(&es.font, doc.page_layout.font_profile)));
+        fs.push_attribute((
+            "Font",
+            resolve_fdx_font(&es.font, doc.page_layout.font_profile),
+        ));
         fs.push_attribute(("RevisionID", "0"));
         let sz = format!("{}", es.size_pt as i32);
         fs.push_attribute(("Size", sz.as_str()));
@@ -1428,7 +1513,10 @@ pub fn serialize_fdx(doc: &Document) -> Result<String, FdxError> {
         ps.push_attribute(("RightIndent", ri.as_str()));
         ps.push_attribute(("SpaceBefore", sb.as_str()));
         ps.push_attribute(("Spacing", sp.as_str()));
-        ps.push_attribute(("StartsNewPage", if es.starts_new_page { "Yes" } else { "No" }));
+        ps.push_attribute((
+            "StartsNewPage",
+            if es.starts_new_page { "Yes" } else { "No" },
+        ));
         writer.write_event(Event::Empty(ps))?;
 
         writer.write_event(Event::End(BytesEnd::new("ElementSettings")))?;
@@ -1437,10 +1525,19 @@ pub fn serialize_fdx(doc: &Document) -> Result<String, FdxError> {
     // <PageLayout>
     let mut pl = BytesStart::new("PageLayout");
     pl.push_attribute(("BackgroundColor", "#FFFFFFFFFFFF"));
-    let bm = format!("{}", (doc.page_layout.bottom_margin_in * 72.0).round() as i32);
+    let bm = format!(
+        "{}",
+        (doc.page_layout.bottom_margin_in * 72.0).round() as i32
+    );
     let tm = format!("{}", (doc.page_layout.top_margin_in * 72.0).round() as i32);
-    let hm = format!("{}", (doc.page_layout.header_margin_in * 72.0).round() as i32);
-    let fm = format!("{}", (doc.page_layout.footer_margin_in * 72.0).round() as i32);
+    let hm = format!(
+        "{}",
+        (doc.page_layout.header_margin_in * 72.0).round() as i32
+    );
+    let fm = format!(
+        "{}",
+        (doc.page_layout.footer_margin_in * 72.0).round() as i32
+    );
     pl.push_attribute(("BottomMargin", bm.as_str()));
     pl.push_attribute((
         "BreakDialogueAndActionAtSentences",
@@ -1458,15 +1555,27 @@ pub fn serialize_fdx(doc: &Document) -> Result<String, FdxError> {
     pl.push_attribute(("FontProfile", doc.page_layout.font_profile.to_fdx_profile()));
     pl.push_attribute((
         "ShowSceneNumbers",
-        if doc.page_layout.show_scene_numbers { "Yes" } else { "No" },
+        if doc.page_layout.show_scene_numbers {
+            "Yes"
+        } else {
+            "No"
+        },
     ));
     pl.push_attribute((
         "SceneNumbersLeft",
-        if doc.page_layout.scene_numbers_left { "Yes" } else { "No" },
+        if doc.page_layout.scene_numbers_left {
+            "Yes"
+        } else {
+            "No"
+        },
     ));
     pl.push_attribute((
         "SceneNumbersRight",
-        if doc.page_layout.scene_numbers_right { "Yes" } else { "No" },
+        if doc.page_layout.scene_numbers_right {
+            "Yes"
+        } else {
+            "No"
+        },
     ));
     pl.push_attribute(("TopMargin", tm.as_str()));
     writer.write_event(Event::Start(pl))?;
@@ -1483,33 +1592,62 @@ pub fn serialize_fdx(doc: &Document) -> Result<String, FdxError> {
     let mut hf = BytesStart::new("HeaderAndFooter");
     hf.push_attribute((
         "FooterFirstPage",
-        if doc.header_and_footer.footer_first_page { "Yes" } else { "No" },
+        if doc.header_and_footer.footer_first_page {
+            "Yes"
+        } else {
+            "No"
+        },
     ));
     hf.push_attribute((
         "FooterVisible",
-        if doc.header_and_footer.footer_visible { "Yes" } else { "No" },
+        if doc.header_and_footer.footer_visible {
+            "Yes"
+        } else {
+            "No"
+        },
     ));
     hf.push_attribute((
         "HeaderFirstPage",
-        if doc.header_and_footer.header_first_page { "Yes" } else { "No" },
+        if doc.header_and_footer.header_first_page {
+            "Yes"
+        } else {
+            "No"
+        },
     ));
     hf.push_attribute((
         "HeaderVisible",
-        if doc.header_and_footer.header_visible { "Yes" } else { "No" },
+        if doc.header_and_footer.header_visible {
+            "Yes"
+        } else {
+            "No"
+        },
     ));
     let spg = doc.header_and_footer.starting_page.to_string();
     hf.push_attribute(("StartingPage", spg.as_str()));
     hf.push_attribute((
         "ShowPageNumber",
-        if doc.header_and_footer.show_page_number { "Yes" } else { "No" },
+        if doc.header_and_footer.show_page_number {
+            "Yes"
+        } else {
+            "No"
+        },
     ));
     if !doc.header_and_footer.header_left_text.is_empty()
         || !doc.header_and_footer.header_center_text.is_empty()
         || !doc.header_and_footer.header_right_text.is_empty()
     {
-        hf.push_attribute(("HeaderLeft", doc.header_and_footer.header_left_text.as_str()));
-        hf.push_attribute(("HeaderCenter", doc.header_and_footer.header_center_text.as_str()));
-        hf.push_attribute(("HeaderRight", doc.header_and_footer.header_right_text.as_str()));
+        hf.push_attribute((
+            "HeaderLeft",
+            doc.header_and_footer.header_left_text.as_str(),
+        ));
+        hf.push_attribute((
+            "HeaderCenter",
+            doc.header_and_footer.header_center_text.as_str(),
+        ));
+        hf.push_attribute((
+            "HeaderRight",
+            doc.header_and_footer.header_right_text.as_str(),
+        ));
     }
     writer.write_event(Event::Start(hf))?;
 
@@ -1530,7 +1668,10 @@ pub fn serialize_fdx(doc: &Document) -> Result<String, FdxError> {
         )?;
     }
     if !doc.header_and_footer.header_right_text.is_empty() {
-        write_hf_template_with_dynamic_labels(&mut writer, &doc.header_and_footer.header_right_text)?;
+        write_hf_template_with_dynamic_labels(
+            &mut writer,
+            &doc.header_and_footer.header_right_text,
+        )?;
     } else if doc.header_and_footer.show_page_number {
         let mut dl = BytesStart::new("DynamicLabel");
         dl.push_attribute(("Type", "Page #"));
@@ -1556,35 +1697,71 @@ pub fn serialize_fdx(doc: &Document) -> Result<String, FdxError> {
     let mut db = BytesStart::new("DialogueBreaks");
     db.push_attribute((
         "AutomaticCharacterContinueds",
-        if doc.mores_and_continueds.automatic_character_continueds { "Yes" } else { "No" },
+        if doc.mores_and_continueds.automatic_character_continueds {
+            "Yes"
+        } else {
+            "No"
+        },
     ));
     db.push_attribute((
         "BottomOfPage",
-        if doc.mores_and_continueds.dialogue_breaks_bottom { "Yes" } else { "No" },
+        if doc.mores_and_continueds.dialogue_breaks_bottom {
+            "Yes"
+        } else {
+            "No"
+        },
     ));
-    db.push_attribute(("DialogueBottom", doc.mores_and_continueds.dialogue_bottom_text.as_str()));
-    db.push_attribute(("DialogueCont", doc.mores_and_continueds.character_continued_text.as_str()));
-    db.push_attribute(("DialogueTop", doc.mores_and_continueds.dialogue_top_text.as_str()));
+    db.push_attribute((
+        "DialogueBottom",
+        doc.mores_and_continueds.dialogue_bottom_text.as_str(),
+    ));
+    db.push_attribute((
+        "DialogueCont",
+        doc.mores_and_continueds.character_continued_text.as_str(),
+    ));
+    db.push_attribute((
+        "DialogueTop",
+        doc.mores_and_continueds.dialogue_top_text.as_str(),
+    ));
     db.push_attribute((
         "TopOfNext",
-        if doc.mores_and_continueds.dialogue_breaks_top { "Yes" } else { "No" },
+        if doc.mores_and_continueds.dialogue_breaks_top {
+            "Yes"
+        } else {
+            "No"
+        },
     ));
     writer.write_event(Event::Empty(db))?;
 
     let mut sb = BytesStart::new("SceneBreaks");
     sb.push_attribute((
         "ContinuedNumber",
-        if doc.mores_and_continueds.scene_continued_number { "Yes" } else { "No" },
+        if doc.mores_and_continueds.scene_continued_number {
+            "Yes"
+        } else {
+            "No"
+        },
     ));
-    sb.push_attribute(("SceneBottom", doc.mores_and_continueds.scene_bottom_text.as_str()));
+    sb.push_attribute((
+        "SceneBottom",
+        doc.mores_and_continueds.scene_bottom_text.as_str(),
+    ));
     sb.push_attribute((
         "SceneBottomOfPage",
-        if doc.mores_and_continueds.scene_breaks_bottom { "Yes" } else { "No" },
+        if doc.mores_and_continueds.scene_breaks_bottom {
+            "Yes"
+        } else {
+            "No"
+        },
     ));
     sb.push_attribute(("SceneTop", doc.mores_and_continueds.scene_top_text.as_str()));
     sb.push_attribute((
         "SceneTopOfNext",
-        if doc.mores_and_continueds.scene_breaks_top { "Yes" } else { "No" },
+        if doc.mores_and_continueds.scene_breaks_top {
+            "Yes"
+        } else {
+            "No"
+        },
     ));
     writer.write_event(Event::Empty(sb))?;
     writer.write_event(Event::End(BytesEnd::new("MoresAndContinueds")))?;
@@ -1622,9 +1799,26 @@ pub fn serialize_fdx(doc: &Document) -> Result<String, FdxError> {
     let active_id = doc.revisions.active_set_id.to_string();
     revs.push_attribute(("ActiveSet", active_id.as_str()));
     revs.push_attribute(("Location", "7.75"));
-    revs.push_attribute(("RevisionMode", if doc.revisions.active { "Yes" } else { "No" }));
-    revs.push_attribute(("ShowAllPages", if doc.revisions.show_page_colors { "Yes" } else { "No" }));
-    revs.push_attribute(("ShowAllColors", if doc.revisions.show_text_colors { "Yes" } else { "No" }));
+    revs.push_attribute((
+        "RevisionMode",
+        if doc.revisions.active { "Yes" } else { "No" },
+    ));
+    revs.push_attribute((
+        "ShowAllPages",
+        if doc.revisions.show_page_colors {
+            "Yes"
+        } else {
+            "No"
+        },
+    ));
+    revs.push_attribute((
+        "ShowAllColors",
+        if doc.revisions.show_text_colors {
+            "Yes"
+        } else {
+            "No"
+        },
+    ));
     writer.write_event(Event::Start(revs))?;
     for set in &doc.revisions.sets {
         let mut r = BytesStart::new("Revision");
@@ -1648,23 +1842,61 @@ pub fn serialize_fdx(doc: &Document) -> Result<String, FdxError> {
         let mut lp = BytesStart::new("LockedPages");
         lp.push_attribute((
             "Locked",
-            if doc.locked_pages.pages_locked { "Yes" } else { "No" },
+            if doc.locked_pages.pages_locked {
+                "Yes"
+            } else {
+                "No"
+            },
         ));
         lp.push_attribute((
             "ScenesLocked",
-            if doc.locked_pages.scenes_locked { "Yes" } else { "No" },
+            if doc.locked_pages.scenes_locked {
+                "Yes"
+            } else {
+                "No"
+            },
         ));
         writer.write_event(Event::Empty(lp))?;
     }
 
     // <SmartType>
     writer.write_event(Event::Start(BytesStart::new("SmartType")))?;
-    write_smart_list(&mut writer, "Characters", "Character", &doc.smart_type.characters)?;
-    write_smart_list(&mut writer, "Extensions", "Extension", &doc.smart_type.extensions)?;
-    write_smart_list(&mut writer, "SceneIntros", "SceneIntro", &doc.smart_type.scene_intros)?;
-    write_smart_list(&mut writer, "Locations", "Location", &doc.smart_type.locations)?;
-    write_smart_list(&mut writer, "TimesOfDay", "TimeOfDay", &doc.smart_type.times_of_day)?;
-    write_smart_list(&mut writer, "Transitions", "Transition", &doc.smart_type.transitions)?;
+    write_smart_list(
+        &mut writer,
+        "Characters",
+        "Character",
+        &doc.smart_type.characters,
+    )?;
+    write_smart_list(
+        &mut writer,
+        "Extensions",
+        "Extension",
+        &doc.smart_type.extensions,
+    )?;
+    write_smart_list(
+        &mut writer,
+        "SceneIntros",
+        "SceneIntro",
+        &doc.smart_type.scene_intros,
+    )?;
+    write_smart_list(
+        &mut writer,
+        "Locations",
+        "Location",
+        &doc.smart_type.locations,
+    )?;
+    write_smart_list(
+        &mut writer,
+        "TimesOfDay",
+        "TimeOfDay",
+        &doc.smart_type.times_of_day,
+    )?;
+    write_smart_list(
+        &mut writer,
+        "Transitions",
+        "Transition",
+        &doc.smart_type.transitions,
+    )?;
     writer.write_event(Event::End(BytesEnd::new("SmartType")))?;
 
     // Persist Screenplay metadata cleanly as native XML (ignored safely by FD13)
@@ -1727,21 +1959,22 @@ pub fn serialize_fdx(doc: &Document) -> Result<String, FdxError> {
             he.push_attribute(("Color", col.as_str()));
             writer.write_event(Event::Empty(he))?;
         }
-        let block_id_map: Option<std::collections::HashMap<&str, usize>> =
-            if !doc.outline_groups.is_empty()
-                || !doc.bookmarks.is_empty()
-                || !doc.tags.is_empty()
-            {
-                Some(
-                    doc.blocks
-                        .iter()
-                        .enumerate()
-                        .map(|(i, b)| (b.id(), i))
-                        .collect(),
-                )
-            } else {
-                None
-            };
+        let block_id_map: Option<std::collections::HashMap<&str, usize>> = if !doc
+            .outline_groups
+            .is_empty()
+            || !doc.bookmarks.is_empty()
+            || !doc.tags.is_empty()
+        {
+            Some(
+                doc.blocks
+                    .iter()
+                    .enumerate()
+                    .map(|(i, b)| (b.id(), i))
+                    .collect(),
+            )
+        } else {
+            None
+        };
         let resolve_idx = |pid: Option<&str>, fallback: usize| -> usize {
             if let Some(id) = pid.filter(|s| !s.is_empty()) {
                 if let Some(map) = &block_id_map {
@@ -2003,4 +2236,70 @@ fn write_hf_template_with_dynamic_labels<W: std::io::Write>(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quick_xml_042_preserves_general_ref_entities_across_fdx_sections() {
+        let fdx = r##"<?xml version="1.0" encoding="UTF-8" standalone="no" ?>
+<FinalDraft DocumentType="Script" Template="No" Version="5">
+  <Content>
+    <Paragraph Type="Action">
+      <Text>Tom &amp; Jerry &lt;1&gt; &quot;hi&quot; &apos;ok&apos; &#x2014; end</Text>
+      <ScriptNote Author="Dir">Check &amp; verify &#x2014; now</ScriptNote>
+    </Paragraph>
+  </Content>
+  <HeaderAndFooter HeaderVisible="Yes" FooterVisible="Yes">
+    <Header><Paragraph><Text>Draft &amp; Notes</Text></Paragraph></Header>
+    <Footer><Paragraph><Text>A &amp; B</Text></Paragraph></Footer>
+  </HeaderAndFooter>
+  <TitlePage>
+    <Content>
+      <Paragraph Field="Title"><Text>ROCK &amp; ROLL</Text></Paragraph>
+    </Content>
+  </TitlePage>
+  <SmartType>
+    <Characters><Character>A&amp;R EXEC</Character></Characters>
+  </SmartType>
+  <ScreenplayMeta>
+    <Beat ID="b1" Title="Opening" Body="First
+Second &amp; Third" Color="#FFF3B0" X="10" Y="20" Width="260" />
+  </ScreenplayMeta>
+  <CustomVendorData>Keep &amp; preserve &lt;tag&gt;</CustomVendorData>
+</FinalDraft>"##;
+
+        let doc = parse_fdx(fdx).expect("parse fdx with entities");
+        let ContentBlock::Paragraph(p) = &doc.blocks[0] else {
+            panic!("expected paragraph");
+        };
+        assert_eq!(p.plain_text(), "Tom & Jerry <1> \"hi\" 'ok' — end");
+        assert_eq!(p.notes[0].text, "Check & verify — now");
+        assert_eq!(doc.header_and_footer.header_left_text, "Draft & Notes");
+        assert_eq!(doc.header_and_footer.footer_text, "A & B");
+        assert_eq!(doc.title_page.title, "ROCK & ROLL");
+        assert!(doc.smart_type.characters.iter().any(|c| c == "A&R EXEC"));
+        assert_eq!(doc.beats.len(), 1);
+        assert_eq!(doc.beats[0].body, "First\nSecond & Third");
+        assert!(doc
+            .preserved_xml_sections
+            .iter()
+            .any(|s| s.contains("Keep &amp; preserve &lt;tag&gt;")));
+
+        let out = serialize_fdx(&doc).expect("serialize fdx");
+        let reparsed = parse_fdx(&out).expect("reparse fdx");
+        let ContentBlock::Paragraph(p2) = &reparsed.blocks[0] else {
+            panic!("expected paragraph after round-trip");
+        };
+        assert_eq!(p2.plain_text(), "Tom & Jerry <1> \"hi\" 'ok' — end");
+        assert_eq!(p2.notes[0].text, "Check & verify — now");
+
+        let bad_entity = r#"<?xml version="1.0" encoding="UTF-8" ?>
+<FinalDraft DocumentType="Script" Template="No" Version="5">
+  <Content><Paragraph Type="Action"><Text>A&vendor;B</Text></Paragraph></Content>
+</FinalDraft>"#;
+        assert!(parse_fdx(bad_entity).is_err());
+    }
 }

@@ -72,11 +72,12 @@ pub fn import_fountain(input: &str) -> Document {
         if let Some(right) = buf.take() {
             if !right.is_empty() {
                 if let Some(left) = pop_trailing_dialogue_group(&mut doc.blocks) {
-                    doc.blocks.push(ContentBlock::DualDialogue(DualDialogueBlock {
-                        id: uuid::Uuid::new_v4().to_string(),
-                        left,
-                        right,
-                    }));
+                    doc.blocks
+                        .push(ContentBlock::DualDialogue(DualDialogueBlock {
+                            id: uuid::Uuid::new_v4().to_string(),
+                            left,
+                            right,
+                        }));
                 } else {
                     for p in right {
                         doc.blocks.push(ContentBlock::Paragraph(p));
@@ -226,8 +227,10 @@ pub fn import_fountain(input: &str) -> Document {
     flush_dual(&mut doc, &mut dual_right_buf);
 
     if doc.blocks.is_empty() {
-        doc.blocks
-            .push(ContentBlock::Paragraph(Paragraph::new(ElementType::SceneHeading, "")));
+        doc.blocks.push(ContentBlock::Paragraph(Paragraph::new(
+            ElementType::SceneHeading,
+            "",
+        )));
     }
 
     doc.refresh_smart_type();
@@ -546,7 +549,11 @@ pub fn export_fountain(doc: &Document) -> String {
                     write_fountain_para(&mut out, p, false);
                 }
                 for (i, p) in dd.right.iter().enumerate() {
-                    write_fountain_para(&mut out, p, i == 0 && p.element_type == ElementType::Character);
+                    write_fountain_para(
+                        &mut out,
+                        p,
+                        i == 0 && p.element_type == ElementType::Character,
+                    );
                 }
                 if !out.ends_with("\n\n") {
                     out.push('\n');
@@ -734,10 +741,7 @@ fn write_fountain_para(out: &mut String, p: &Paragraph, dual_caret: bool) {
             append_fountain_notes(out, &p.notes);
             out.push_str("\n\n");
         }
-        ElementType::Action
-        | ElementType::Shot
-        | ElementType::General
-        | ElementType::Custom(_) => {
+        ElementType::Action | ElementType::Shot | ElementType::General | ElementType::Custom(_) => {
             let formatted = format_fountain_runs(&p.runs, false);
             if p.alignment_override == Some(Alignment::Center) && !formatted.trim().is_empty() {
                 out.push_str(&format!("> {} <", formatted.trim()));

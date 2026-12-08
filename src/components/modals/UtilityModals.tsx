@@ -2,6 +2,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { BackupEntry, ScriptSpellIssue, UiLanguage } from "../../types";
 import { t } from "../../i18n";
+import { ModalDialog } from "./ModalDialog";
 
 export const BackupsModal: React.FC<{
   recentFiles: string[];
@@ -14,10 +15,13 @@ export const BackupsModal: React.FC<{
     if (!epoch) return "";
     return new Date(epoch * 1000).toLocaleString();
   };
+  const backupDir =
+    backups.length > 0
+      ? backups[0].path.replace(/[\\/][^\\/]+$/, "")
+      : null;
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal" style={{ width: 780 }} onClick={(e) => e.stopPropagation()}>
+    <ModalDialog onClose={onClose} ariaLabel={t(language, "recentBackupsTitle")} style={{ width: 780 }}>
         <div className="modal-header">
           <h2>{t(language, "recentBackupsTitle")}</h2>
           <button className="btn" onClick={onClose}>
@@ -30,7 +34,7 @@ export const BackupsModal: React.FC<{
           </div>
           {recentFiles.length === 0 ? (
             <div style={{ color: "var(--text-muted)", fontSize: 12 }}>
-              No recent files yet. Open or save a .fdx file to see it here.
+              {t(language, "noRecentFilesHint")}
             </div>
           ) : (
             <table className="data-table">
@@ -46,7 +50,7 @@ export const BackupsModal: React.FC<{
                           onClose();
                         }}
                       >
-                        Open
+                        {t(language, "open")}
                       </button>
                     </td>
                   </tr>
@@ -56,11 +60,12 @@ export const BackupsModal: React.FC<{
           )}
 
           <div className="inspector-section-title" style={{ marginTop: 12 }}>
-            Autosave Backups ({backups.length} snapshots in %LOCALAPPDATA%\Screenplay\backups)
+            {t(language, "autosaveBackupsHeading")} ({backups.length} {t(language, "snapshotsWord")}{" "}
+            — {backupDir ?? t(language, "localAppDataFolder")})
           </div>
           {backups.length === 0 ? (
             <div style={{ color: "var(--text-muted)", fontSize: 12 }}>
-              Autosave runs automatically every 30 seconds while you write.
+              {t(language, "autosaveIntervalHint")}
             </div>
           ) : (
             <table className="data-table">
@@ -86,7 +91,7 @@ export const BackupsModal: React.FC<{
                           onClose();
                         }}
                       >
-                        Restore
+                        {t(language, "restoreBackup")}
                       </button>
                     </td>
                   </tr>
@@ -95,8 +100,7 @@ export const BackupsModal: React.FC<{
             </table>
           )}
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 };
 
@@ -127,8 +131,7 @@ export const CommandPaletteModal: React.FC<{
   }, [commands, q]);
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal" style={{ width: 540 }} onClick={(e) => e.stopPropagation()}>
+    <ModalDialog onClose={onClose} ariaLabel={t(language, "commandPlaceholder")} style={{ width: 540 }}>
         <div className="modal-header">
           <input
             className="search-input"
@@ -169,8 +172,7 @@ export const CommandPaletteModal: React.FC<{
             </button>
           ))}
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 };
 
@@ -359,8 +361,12 @@ export const SpellcheckModal: React.FC<{
   };
 
   return (
-    <div className="modal-backdrop" onClick={handleSafeClose}>
-      <div className="modal" style={{ width: 720 }} onClick={(e) => e.stopPropagation()}>
+    <ModalDialog
+      onClose={handleSafeClose}
+      disableBackdropClose={installingLang !== null}
+      ariaLabel={t(language, "spellcheckAndDict")}
+      style={{ width: 720 }}
+    >
         <div className="modal-header">
           <h2>
             {language === "it"
@@ -697,8 +703,7 @@ export const SpellcheckModal: React.FC<{
             </div>
           )}
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 };
 
@@ -712,21 +717,20 @@ export const UnsavedChangesModal: React.FC<{
   onCancel: () => void;
 }> = ({ language, actionLabel, onSaveAndContinue, onDiscardAndContinue, onCancel }) => {
   return (
-    <div className="modal-backdrop" onClick={onCancel}>
-      <div className="modal" style={{ width: 460 }} onClick={(e) => e.stopPropagation()}>
+    <ModalDialog
+      onClose={onCancel}
+      ariaLabel={t(language, "unsavedChangesTitle")}
+      style={{ width: 460 }}
+    >
         <div className="modal-header">
-          <h2>
-            {language === "it" ? "Modifiche non salvate" : "Unsaved Changes"}
-          </h2>
+          <h2>{t(language, "unsavedChangesTitle")}</h2>
           <button className="btn" onClick={onCancel}>
             {t(language, "cancel")}
           </button>
         </div>
         <div className="modal-body">
           <p style={{ margin: 0, lineHeight: 1.5, color: "var(--text-main)" }}>
-            {language === "it"
-              ? `Hai modifiche non salvate nella sceneggiatura corrente. Vuoi salvare prima di ${actionLabel}?`
-              : `You have unsaved changes in the current screenplay. Save before ${actionLabel}?`}
+            {t(language, "unsavedChangesPrompt")} {actionLabel}?
           </p>
         </div>
         <div className="modal-footer" style={{ justifyContent: "space-between" }}>
@@ -734,19 +738,18 @@ export const UnsavedChangesModal: React.FC<{
             className="btn danger-active"
             onClick={onDiscardAndContinue}
           >
-            {language === "it" ? "Scarta modifiche" : "Discard Changes"}
+            {t(language, "discardChanges")}
           </button>
           <div style={{ display: "flex", gap: 8 }}>
             <button className="btn" onClick={onCancel}>
               {t(language, "cancel")}
             </button>
             <button className="btn primary" onClick={onSaveAndContinue}>
-              {language === "it" ? "Salva e continua" : "Save & Continue"}
+              {t(language, "saveAndContinue")}
             </button>
           </div>
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 };
 
@@ -796,13 +799,12 @@ export const UpdateModal: React.FC<{
   const formattedDate = updateInfo?.date ? updateInfo.date.slice(0, 10) : null;
 
   return (
-    <div
-      className="modal-backdrop"
-      onClick={() => {
-        if (!installing) onClose();
-      }}
+    <ModalDialog
+      onClose={onClose}
+      disableBackdropClose={installing}
+      ariaLabel={isIt ? "Aggiornamenti di Screenplay" : "Screenplay Updates"}
+      style={{ width: 520 }}
     >
-      <div className="modal" style={{ width: 520 }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h2>{isIt ? "Aggiornamenti di Screenplay" : "Screenplay Updates"}</h2>
           {!installing && (
@@ -995,8 +997,7 @@ export const UpdateModal: React.FC<{
             )}
           </div>
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 };
 

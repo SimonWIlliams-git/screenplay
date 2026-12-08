@@ -150,11 +150,7 @@ pub fn export_pdf_from_layout(doc: &Document, layout: &LayoutDocument) -> Vec<u8
 
 /// Format an individual recipient's anti-leak diagonal watermark string from a template
 /// (e.g. `"CONFIDENTIAL — {NAME}"`) and optional date stamp.
-pub fn format_batch_watermark(
-    template: &str,
-    recipient: &str,
-    date_stamp: Option<&str>,
-) -> String {
+pub fn format_batch_watermark(template: &str, recipient: &str, date_stamp: Option<&str>) -> String {
     let rec = recipient.trim();
     let tpl = template.trim();
     let mut base = if tpl.is_empty() {
@@ -342,7 +338,10 @@ where
         && base_options.revision_set_id.is_none()
         && !is_sides
     {
-        pages_spec.push((None, build_title_page_stream(doc, layout, None, &mut encoder)));
+        pages_spec.push((
+            None,
+            build_title_page_stream(doc, layout, None, &mut encoder),
+        ));
     }
 
     for (page_idx, page) in layout.pages.iter().enumerate() {
@@ -424,7 +423,11 @@ where
 
     base_pdf.set_object(1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec());
     base_pdf.set_object(2, Vec::new());
-    install_fonts(&mut base_pdf, &encoder, [f_regular, f_bold, f_italic, f_bold_italic]);
+    install_fonts(
+        &mut base_pdf,
+        &encoder,
+        [f_regular, f_bold, f_italic, f_bold_italic],
+    );
 
     let mut bg_objs: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let mut page_content_refs: Vec<(Option<usize>, usize)> = Vec::with_capacity(pages_spec.len());
@@ -435,7 +438,10 @@ where
                 return Some(existing);
             }
             let (r, g, b) = parse_hex_rgb(&hex)?;
-            let bg_stream = format!("q {:.3} {:.3} {:.3} rg 0 0 {:.2} {:.2} re f Q\n", r, g, b, w, h);
+            let bg_stream = format!(
+                "q {:.3} {:.3} {:.3} rg 0 0 {:.2} {:.2} re f Q\n",
+                r, g, b, w, h
+            );
             let id = base_pdf.push_object(compress_pdf_stream(bg_stream.as_bytes()));
             bg_objs.insert(hex, id);
             Some(id)
@@ -649,7 +655,11 @@ where
                     if let (Ok(start), Ok(end)) =
                         (a.trim().parse::<usize>(), b.trim().parse::<usize>())
                     {
-                        let (lo, hi) = if start <= end { (start, end) } else { (end, start) };
+                        let (lo, hi) = if start <= end {
+                            (start, end)
+                        } else {
+                            (end, start)
+                        };
                         for n in lo..=hi.min(lo.saturating_add(500)) {
                             wanted.insert(n.to_string());
                         }
@@ -848,16 +858,20 @@ where
 
     // Pre-build & compress each referenced page body stream ONCE (bg tint and per-actor yellow
     // highlight are layered cleanly via PDF /Contents [bg? hl? wm? body]).
-    let include_doc_highlights = !highlight_actor_dialogue && base_options.include_character_highlights;
-    let mut compressed_bodies: HashMap<usize, Vec<u8>> = HashMap::with_capacity(referenced_pages.len());
+    let include_doc_highlights =
+        !highlight_actor_dialogue && base_options.include_character_highlights;
+    let mut compressed_bodies: HashMap<usize, Vec<u8>> =
+        HashMap::with_capacity(referenced_pages.len());
     let mut compressed_bgs: HashMap<String, Vec<u8>> = HashMap::new();
 
     for &pidx in &referenced_pages {
         let page = &layout.pages[pidx];
         if page.page_color_hex != "#FFFFFF" && !compressed_bgs.contains_key(&page.page_color_hex) {
             if let Some((r, g, b)) = parse_hex_rgb(&page.page_color_hex) {
-                let bg_stream =
-                    format!("q {:.3} {:.3} {:.3} rg 0 0 {:.2} {:.2} re f Q\n", r, g, b, w, h);
+                let bg_stream = format!(
+                    "q {:.3} {:.3} {:.3} rg 0 0 {:.2} {:.2} re f Q\n",
+                    r, g, b, w, h
+                );
                 compressed_bgs.insert(
                     page.page_color_hex.clone(),
                     compress_pdf_stream(bg_stream.as_bytes()),
@@ -897,7 +911,11 @@ where
     let mut font_template = PdfBuilder::new();
     font_template.set_object(1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec());
     font_template.set_object(2, Vec::new());
-    install_fonts(&mut font_template, &encoder, [f_regular, f_bold, f_italic, f_bold_italic]);
+    install_fonts(
+        &mut font_template,
+        &encoder,
+        [f_regular, f_bold, f_italic, f_bold_italic],
+    );
 
     let mut summaries: Vec<CastSideSummary> = Vec::with_capacity(actor_jobs.len());
 
@@ -1055,7 +1073,12 @@ pub fn export_pdf_with_options(
         && options.revision_set_id.is_none()
         && !is_sides
     {
-        page_streams.push(build_title_page_stream(doc, layout, watermark, &mut encoder));
+        page_streams.push(build_title_page_stream(
+            doc,
+            layout,
+            watermark,
+            &mut encoder,
+        ));
     }
 
     // Script pages (optionally filtered to Revised Pages Only, single Revision Color, or Production Sides!)
@@ -1105,7 +1128,11 @@ pub fn export_pdf_with_options(
     pdf.set_object(1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec());
     pdf.set_object(2, Vec::new());
 
-    install_fonts(&mut pdf, &encoder, [f_regular, f_bold, f_italic, f_bold_italic]);
+    install_fonts(
+        &mut pdf,
+        &encoder,
+        [f_regular, f_bold, f_italic, f_bold_italic],
+    );
 
     let mut page_ids: Vec<usize> = Vec::new();
     let w = layout.page_width_pt;
@@ -1257,13 +1284,7 @@ fn font_ref_and_idx(style: &TextStyle) -> (&'static str, usize) {
     }
 }
 
-fn push_watermark(
-    s: &mut String,
-    watermark: &str,
-    w: f64,
-    h: f64,
-    enc: &mut PdfTextEncoder,
-) {
+fn push_watermark(s: &mut String, watermark: &str, w: f64, h: f64, enc: &mut PdfTextEncoder) {
     let wm_upper = watermark.to_uppercase();
     let len = wm_upper.chars().count().max(1) as f64;
     // Scale font size to fit nicely diagonally across the page (~32pt..54pt)
@@ -1298,36 +1319,61 @@ fn build_title_page_stream(
     }
     s.push_str("0 0 0 rg 0 0 0 RG\n");
 
-    let mut draw_centered = |out: &mut String, text: &str, y_from_top_pt: f64, bold: bool, underline: bool| {
-        if text.trim().is_empty() {
-            return;
-        }
-        let text_w = text.chars().count() as f64 * cw;
-        let x = ((w - text_w) / 2.0).max(72.0);
-        let pdf_y = h - y_from_top_pt;
-        let (font, fidx) = if bold { ("/F2", 1) } else { ("/F1", 0) };
-        let encoded = enc.encode(fidx, text);
-        out.push_str(&format!(
-            "BT {} 12 Tf {:.3} Tc 1 0 0 1 {:.2} {:.2} Tm {} Tj ET\n",
-            font, tc, x, pdf_y, encoded
-        ));
-        if underline {
+    let mut draw_centered =
+        |out: &mut String, text: &str, y_from_top_pt: f64, bold: bool, underline: bool| {
+            if text.trim().is_empty() {
+                return;
+            }
+            let text_w = text.chars().count() as f64 * cw;
+            let x = ((w - text_w) / 2.0).max(72.0);
+            let pdf_y = h - y_from_top_pt;
+            let (font, fidx) = if bold { ("/F2", 1) } else { ("/F1", 0) };
+            let encoded = enc.encode(fidx, text);
             out.push_str(&format!(
-                "0.6 w {:.2} {:.2} m {:.2} {:.2} l S\n",
-                x,
-                pdf_y - 2.0,
-                x + text_w,
-                pdf_y - 2.0
+                "BT {} 12 Tf {:.3} Tc 1 0 0 1 {:.2} {:.2} Tm {} Tj ET\n",
+                font, tc, x, pdf_y, encoded
             ));
-        }
-    };
+            if underline {
+                out.push_str(&format!(
+                    "0.6 w {:.2} {:.2} m {:.2} {:.2} l S\n",
+                    x,
+                    pdf_y - 2.0,
+                    x + text_w,
+                    pdf_y - 2.0
+                ));
+            }
+        };
 
     // Standard screenplay title page positioning (~3.5" from top)
-    draw_centered(&mut s, &doc.title_page.title.to_uppercase(), 3.6 * PT_PER_INCH, true, true);
-    draw_centered(&mut s, &doc.title_page.credit, 4.15 * PT_PER_INCH, false, false);
-    draw_centered(&mut s, &doc.title_page.author, 4.45 * PT_PER_INCH, false, false);
+    draw_centered(
+        &mut s,
+        &doc.title_page.title.to_uppercase(),
+        3.6 * PT_PER_INCH,
+        true,
+        true,
+    );
+    draw_centered(
+        &mut s,
+        &doc.title_page.credit,
+        4.15 * PT_PER_INCH,
+        false,
+        false,
+    );
+    draw_centered(
+        &mut s,
+        &doc.title_page.author,
+        4.45 * PT_PER_INCH,
+        false,
+        false,
+    );
     if !doc.title_page.source.trim().is_empty() {
-        draw_centered(&mut s, &doc.title_page.source, 4.95 * PT_PER_INCH, false, false);
+        draw_centered(
+            &mut s,
+            &doc.title_page.source,
+            4.95 * PT_PER_INCH,
+            false,
+            false,
+        );
     }
 
     // Contact bottom-left
@@ -1386,7 +1432,8 @@ fn resolve_line_speaker(doc: &Document, line: &PositionedLine) -> Option<String>
     }
     match line.kind {
         LineKind::DualDialogueLeft | LineKind::DualDialogueRight => {
-            if let Some(crate::model::ContentBlock::DualDialogue(d)) = doc.blocks.get(line.block_index)
+            if let Some(crate::model::ContentBlock::DualDialogue(d)) =
+                doc.blocks.get(line.block_index)
             {
                 let col = if line.kind == LineKind::DualDialogueLeft {
                     &d.left
@@ -1475,7 +1522,11 @@ fn compute_sides_page_indices(
             if let Some((a, b)) = t.split_once('-') {
                 if let (Ok(start), Ok(end)) = (a.trim().parse::<usize>(), b.trim().parse::<usize>())
                 {
-                    let (lo, hi) = if start <= end { (start, end) } else { (end, start) };
+                    let (lo, hi) = if start <= end {
+                        (start, end)
+                    } else {
+                        (end, start)
+                    };
                     for n in lo..=hi.min(lo.saturating_add(500)) {
                         wanted.insert(n.to_string());
                     }
@@ -1562,7 +1613,11 @@ fn build_script_page_stream(
     // Optional WGA colored revision page tint
     if emit_bg && page.page_color_hex != "#FFFFFF" {
         if let Some((r, g, b)) = parse_hex_rgb(&page.page_color_hex) {
-            let _ = writeln!(s, "q {:.3} {:.3} {:.3} rg 0 0 {:.2} {:.2} re f Q", r, g, b, w, h);
+            let _ = writeln!(
+                s,
+                "q {:.3} {:.3} {:.3} rg 0 0 {:.2} {:.2} re f Q",
+                r, g, b, w, h
+            );
         }
     }
 
@@ -1592,14 +1647,22 @@ fn build_script_page_stream(
         if !page.header_center.is_empty() {
             let tw = page.header_center.chars().count() as f64 * cw;
             let cx = ((w - tw) / 2.0).max(1.50 * PT_PER_INCH);
-            let _ = write!(s, "BT /F1 12 Tf {:.3} Tc 1 0 0 1 {:.2} {:.2} Tm ", tc, cx, hy);
+            let _ = write!(
+                s,
+                "BT /F1 12 Tf {:.3} Tc 1 0 0 1 {:.2} {:.2} Tm ",
+                tc, cx, hy
+            );
             enc.encode_into(0, &page.header_center, &mut s);
             s.push_str(" Tj ET\n");
         }
         if !page.header_right.is_empty() {
             let tw = page.header_right.chars().count() as f64 * cw;
             let rx = (7.50 * PT_PER_INCH - tw).max(1.50 * PT_PER_INCH);
-            let _ = write!(s, "BT /F1 12 Tf {:.3} Tc 1 0 0 1 {:.2} {:.2} Tm ", tc, rx, hy);
+            let _ = write!(
+                s,
+                "BT /F1 12 Tf {:.3} Tc 1 0 0 1 {:.2} {:.2} Tm ",
+                tc, rx, hy
+            );
             enc.encode_into(0, &page.header_right, &mut s);
             s.push_str(" Tj ET\n");
         }
@@ -1709,7 +1772,11 @@ fn build_script_page_stream(
             None
         };
         if let Some((r, g, b)) = rev_ink_rgb {
-            let _ = writeln!(s, "{:.3} {:.3} {:.3} rg {:.3} {:.3} {:.3} RG", r, g, b, r, g, b);
+            let _ = writeln!(
+                s,
+                "{:.3} {:.3} {:.3} rg {:.3} {:.3} {:.3} RG",
+                r, g, b, r, g, b
+            );
         }
 
         // Draw styled spans sequentially with exact monospaced advance (synchronized via Tc)
@@ -1891,7 +1958,12 @@ impl PdfBuilder {
         }
 
         let xref_offset = out.len();
-        write!(&mut out, "xref\n0 {}\n0000000000 65535 f \n", self.objects.len()).ok();
+        write!(
+            &mut out,
+            "xref\n0 {}\n0000000000 65535 f \n",
+            self.objects.len()
+        )
+        .ok();
         for off in offsets.iter().skip(1) {
             writeln!(&mut out, "{:010} 00000 n ", off).ok();
         }
