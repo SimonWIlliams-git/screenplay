@@ -2,6 +2,7 @@
 //! Zero external dependencies beyond `flate2` and `quick-xml` already in `screenplay-core`.
 //! Preserves inline Bold, Italic, and Underline runs while classifying screenplay elements.
 
+use crate::fdx::resolve_xml_ref;
 use crate::model::{ContentBlock, Document, ElementType, Paragraph, TextRun, TextStyle};
 use flate2::read::DeflateDecoder;
 use quick_xml::events::Event;
@@ -189,28 +190,28 @@ pub fn import_docx(docx_bytes: &[u8]) -> Result<Document, String> {
         buf.clear();
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(e)) => match local_name(e.name().as_ref()) {
-                b"p" => {
+                "p" => {
                     in_p = true;
                     cur_runs.clear();
                 }
-                b"r" if in_p => {
+                "r" if in_p => {
                     in_r = true;
                     run_style = TextStyle::default();
                     run_text.clear();
                 }
-                b"rPr" if in_r => in_rpr = true,
-                b"t" if in_r => in_t = true,
-                b"b" if in_rpr => run_style.bold = attr_not_false(&e),
-                b"i" if in_rpr => run_style.italic = attr_not_false(&e),
-                b"u" if in_rpr => run_style.underline = attr_not_none(&e),
+                "rPr" if in_r => in_rpr = true,
+                "t" if in_r => in_t = true,
+                "b" if in_rpr => run_style.bold = attr_not_false(&e),
+                "i" if in_rpr => run_style.italic = attr_not_false(&e),
+                "u" if in_rpr => run_style.underline = attr_not_none(&e),
                 _ => {}
             },
             Ok(Event::Empty(e)) => match local_name(e.name().as_ref()) {
-                b"b" if in_rpr => run_style.bold = attr_not_false(&e),
-                b"i" if in_rpr => run_style.italic = attr_not_false(&e),
-                b"u" if in_rpr => run_style.underline = attr_not_none(&e),
-                b"tab" if in_r => run_text.push(' '),
-                b"br" | b"cr" if in_r => {
+                "b" if in_rpr => run_style.bold = attr_not_false(&e),
+                "i" if in_rpr => run_style.italic = attr_not_false(&e),
+                "u" if in_rpr => run_style.underline = attr_not_none(&e),
+                "tab" if in_r => run_text.push(' '),
+                "br" | "cr" if in_r => {
                     flush_run(&mut cur_runs, &mut run_text, &run_style);
                     if !cur_runs.is_empty() {
                         raw_paragraphs.push(std::mem::take(&mut cur_runs));
@@ -219,18 +220,21 @@ pub fn import_docx(docx_bytes: &[u8]) -> Result<Document, String> {
                 _ => {}
             },
             Ok(Event::Text(t)) if in_t => {
-                if let Ok(u) = t.unescape() {
-                    run_text.push_str(&u);
+                run_text.push_str(&t.xml10_content());
+            }
+            Ok(Event::GeneralRef(r)) if in_t => {
+                if let Some(resolved) = resolve_xml_ref(&r) {
+                    run_text.push_str(&resolved);
                 }
             }
             Ok(Event::End(e)) => match local_name(e.name().as_ref()) {
-                b"t" => in_t = false,
-                b"rPr" => in_rpr = false,
-                b"r" => {
+                "t" => in_t = false,
+                "rPr" => in_rpr = false,
+                "r" => {
                     flush_run(&mut cur_runs, &mut run_text, &run_style);
                     in_r = false;
                 }
-                b"p" => {
+                "p" => {
                     if !cur_runs.is_empty() {
                         raw_paragraphs.push(std::mem::take(&mut cur_runs));
                     }
@@ -628,8 +632,8 @@ fn trim_runs(mut runs: Vec<TextRun>) -> Vec<TextRun> {
     runs
 }
 
-fn local_name(raw: &[u8]) -> &[u8] {
-    match raw.iter().rposition(|&b| b == b':') {
+fn local_name(raw: &str) -> &str {
+    match raw.rfind(':') {
         Some(idx) => &raw[idx + 1..],
         None => raw,
     }
@@ -637,8 +641,8 @@ fn local_name(raw: &[u8]) -> &[u8] {
 
 fn attr_not_false(e: &quick_xml::events::BytesStart<'_>) -> bool {
     for a in e.attributes().flatten() {
-        if local_name(a.key.as_ref()) == b"val" {
-            let v = String::from_utf8_lossy(&a.value).to_lowercase();
+        if local_name(a.key.as_ref()) == "val" {
+            let v = a.value.to_lowercase();
             return v != "0" && v != "false";
         }
     }
@@ -647,8 +651,8 @@ fn attr_not_false(e: &quick_xml::events::BytesStart<'_>) -> bool {
 
 fn attr_not_none(e: &quick_xml::events::BytesStart<'_>) -> bool {
     for a in e.attributes().flatten() {
-        if local_name(a.key.as_ref()) == b"val" {
-            let v = String::from_utf8_lossy(&a.value).to_lowercase();
+        if local_name(a.key.as_ref()) == "val" {
+            let v = a.value.to_lowercase();
             return v != "none" && v != "0" && v != "false";
         }
     }
