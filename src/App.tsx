@@ -3566,7 +3566,12 @@ export const App: React.FC = () => {
             >
               {showReplaceRow ? t(language, "hideReplace") : t(language, "replaceBtn")}
             </button>
-            <button className="btn" onClick={() => setShowFindBar(false)}>
+            <button
+              className="btn"
+              onClick={() => setShowFindBar(false)}
+              title={t(language, "close")}
+              aria-label={t(language, "close")}
+            >
               <X size={13} />
             </button>
           </div>

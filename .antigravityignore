@@ -1,0 +1,31 @@
+# Build artifacts & dependencies
+target/
+src-tauri/target/
+src-tauri/gen/
+node_modules/
+dist/
+coverage/
+
+# Local calibration & lockfiles
+calibration/
+*.lock
+package-lock.json
+
+# Binaries, installers & archives
+*.exe
+*.msi
+*.dmg
+*.deb
+*.rpm
+*.AppImage
+*.zip
+*.tar.gz
+
+# Generated documents, fonts & media assets
+*.pdf
+*.ttf
+*.woff2
+*.png
+*.jpg
+*.ico
+*.icns

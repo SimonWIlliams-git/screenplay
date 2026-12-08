@@ -1,6 +1,7 @@
 ﻿import React, { useState } from "react";
 import { Alignment, CustomFormatPreset, DocumentModel, ElementSetting, ElementType, FontProfile, HeaderAndFooter, LineSpacingMode, PaperSizePreset, STANDARD_ELEMENTS, UiLanguage, elementLabel, elementTypeEquals, elementTypeKey } from "../../types";
 import { t } from "../../i18n";
+import { ModalDialog } from "./ModalDialog";
 
 export const TitlePageModal: React.FC<{
   doc: DocumentModel;
@@ -12,8 +13,7 @@ export const TitlePageModal: React.FC<{
     onChange({ ...doc, title_page: { ...tp, ...patch } });
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
+    <ModalDialog onClose={onClose} ariaLabel="Title Page">
         <div className="modal-header">
           <h2>Title Page</h2>
           <button className="btn" onClick={onClose}>
@@ -87,8 +87,7 @@ export const TitlePageModal: React.FC<{
             Done
           </button>
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 };
 
@@ -120,8 +119,7 @@ export const PageLayoutModal: React.FC<{
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
+    <ModalDialog onClose={onClose} ariaLabel="Page Layout, Metrics & Mores/Continueds">
         <div className="modal-header">
           <h2>Page Layout, Metrics &amp; Mores/Continueds</h2>
           <button className="btn" onClick={onClose}>
@@ -401,8 +399,7 @@ export const PageLayoutModal: React.FC<{
             {t(language, "applyRepaginate")}
           </button>
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 };
 
@@ -462,8 +459,7 @@ export const HeaderFooterModal: React.FC<{
   ];
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal" style={{ width: 680 }} onClick={(e) => e.stopPropagation()}>
+    <ModalDialog onClose={onClose} ariaLabel={t(language, "dynamicHeaderFooter")} style={{ width: 680 }}>
         <div className="modal-header">
           <h2>
             {language === "it"
@@ -629,8 +625,7 @@ export const HeaderFooterModal: React.FC<{
             </label>
           </div>
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 };
 
@@ -732,8 +727,7 @@ export const TemplatePickerModal: React.FC<{
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal" style={{ width: 760 }} onClick={(e) => e.stopPropagation()}>
+    <ModalDialog onClose={onClose} ariaLabel={t(language, "switchFormatTemplate")} style={{ width: 760 }}>
         <div className="modal-header">
           <h2>
             {mode === "apply"
@@ -1035,8 +1029,7 @@ export const TemplatePickerModal: React.FC<{
             })}
           </div>
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 };
 
@@ -1097,8 +1090,7 @@ export const ElementSettingsModal: React.FC<{
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal" style={{ width: 720 }} onClick={(e) => e.stopPropagation()}>
+    <ModalDialog onClose={onClose} ariaLabel={t(language, "elementsMenu")} style={{ width: 720 }}>
         <div className="modal-header">
           <h2>
             {language === "it"
@@ -1285,7 +1277,6 @@ export const ElementSettingsModal: React.FC<{
             </button>
           </div>
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 };

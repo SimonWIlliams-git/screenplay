@@ -1,43 +1,175 @@
-﻿# Registers `.fdx` and `.fountain` file associations for the current Windows user (NO Admin required!)
-# and creates a Desktop shortcut pointing to target\release\screenplay.exe.
+﻿# Registers screenplay file associations for the current Windows user (NO Admin required!)
+# Supports install and clean uninstall across all Screenplay-compatible extensions,
+# backs up prior default ProgIDs before updating, refreshes Explorer via SHChangeNotify,
+# and optionally creates a Desktop shortcut.
+
+[CmdletBinding()]
+param(
+    [string]$ExePath,
+    [switch]$Uninstall,
+    [switch]$NoShortcut,
+    [switch]$Force
+)
+
 $ErrorActionPreference = "Stop"
 
 $Root = Split-Path -Parent $PSScriptRoot
-$ExePath = Join-Path $Root "target\release\screenplay.exe"
+$ProgId = "Screenplay.Document"
+$Extensions = @(".fdx", ".fountain", ".fdr", ".fdt", ".fadein", ".osf", ".highland")
+$Desktop = [Environment]::GetFolderPath("Desktop")
+$ShortcutPath = Join-Path $Desktop "Screenplay.lnk"
 
-if (-not (Test-Path $ExePath)) {
-    Write-Error "Executable not found at $ExePath. Build release first."
+function Invoke-ShellChangeNotify {
+    if (-not ("ScreenplayShellNative" -as [type])) {
+        Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+
+public static class ScreenplayShellNative {
+    [DllImport("shell32.dll", CharSet = CharSet.Auto, SetLastError = false)]
+    public static extern void SHChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
+}
+"@
+    }
+    # SHCNE_ASSOCCHANGED (0x08000000), SHCNF_IDLIST (0x0000)
+    [ScreenplayShellNative]::SHChangeNotify(0x08000000, 0x0000, [IntPtr]::Zero, [IntPtr]::Zero)
+}
+
+function Resolve-ScreenplayExe {
+    param([string]$RequestedPath)
+
+    if (-not [string]::IsNullOrWhiteSpace($RequestedPath)) {
+        if (Test-Path -LiteralPath $RequestedPath) {
+            return (Resolve-Path -LiteralPath $RequestedPath).Path
+        }
+        Write-Error "Executable not found at '$RequestedPath'."
+        exit 1
+    }
+
+    $candidates = @(
+        (Join-Path $Root "target\release\screenplay.exe")
+    )
+    if ($env:LOCALAPPDATA) {
+        $candidates += (Join-Path $env:LOCALAPPDATA "Screenplay\screenplay.exe")
+    }
+    if ($env:ProgramFiles) {
+        $candidates += (Join-Path $env:ProgramFiles "Screenplay\screenplay.exe")
+    }
+
+    foreach ($candidate in $candidates) {
+        if (Test-Path -LiteralPath $candidate) {
+            return (Resolve-Path -LiteralPath $candidate).Path
+        }
+    }
+
+    Write-Error ("Screenplay executable not found. Checked:`n - " + ($candidates -join "`n - ") + "`nPass -ExePath <path> or build/install Screenplay first.")
     exit 1
 }
 
-$ProgId = "Screenplay.Document"
+if ($Uninstall) {
+    foreach ($ext in $Extensions) {
+        $extKey = "HKCU:\Software\Classes\$ext"
+        $openWithKey = "$extKey\OpenWithProgids"
+
+        if (Test-Path -LiteralPath $openWithKey) {
+            Remove-ItemProperty -LiteralPath $openWithKey -Name $ProgId -ErrorAction SilentlyContinue
+        }
+
+        if (Test-Path -LiteralPath $extKey) {
+            $props = Get-ItemProperty -LiteralPath $extKey -ErrorAction SilentlyContinue
+            $currentDefault = if ($null -ne $props) { $props.'(default)' } else { $null }
+            $previousProgId = if ($null -ne $props) { $props.ScreenplayPreviousProgId } else { $null }
+
+            if ($currentDefault -eq $ProgId) {
+                if (-not [string]::IsNullOrWhiteSpace($previousProgId)) {
+                    Set-ItemProperty -LiteralPath $extKey -Name "(Default)" -Value $previousProgId
+                } else {
+                    Remove-ItemProperty -LiteralPath $extKey -Name "(Default)" -ErrorAction SilentlyContinue
+                }
+            }
+            if ($null -ne $previousProgId) {
+                Remove-ItemProperty -LiteralPath $extKey -Name "ScreenplayPreviousProgId" -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
+    $progIdKey = "HKCU:\Software\Classes\$ProgId"
+    if (Test-Path -LiteralPath $progIdKey) {
+        Remove-Item -LiteralPath $progIdKey -Recurse -Force
+    }
+
+    if (Test-Path -LiteralPath $ShortcutPath) {
+        Remove-Item -LiteralPath $ShortcutPath -Force
+    }
+
+    Invoke-ShellChangeNotify
+    Write-Host "Removed Screenplay file associations ($($Extensions -join ', ')) and refreshed Windows Explorer."
+    exit 0
+}
+
+$ResolvedExe = Resolve-ScreenplayExe -RequestedPath $ExePath
 
 # Register ProgID under HKCU\Software\Classes (user-level, zero UAC prompt)
 New-Item -Path "HKCU:\Software\Classes\$ProgId" -Force | Out-Null
-Set-ItemProperty -Path "HKCU:\Software\Classes\$ProgId" -Name "(Default)" -Value "Screenplay Document"
+Set-ItemProperty -LiteralPath "HKCU:\Software\Classes\$ProgId" -Name "(Default)" -Value "Screenplay Document"
 
 New-Item -Path "HKCU:\Software\Classes\$ProgId\DefaultIcon" -Force | Out-Null
-Set-ItemProperty -Path "HKCU:\Software\Classes\$ProgId\DefaultIcon" -Name "(Default)" -Value "`"$ExePath`",0"
+Set-ItemProperty -LiteralPath "HKCU:\Software\Classes\$ProgId\DefaultIcon" -Name "(Default)" -Value "`"$ResolvedExe`",0"
 
 New-Item -Path "HKCU:\Software\Classes\$ProgId\shell\open\command" -Force | Out-Null
-Set-ItemProperty -Path "HKCU:\Software\Classes\$ProgId\shell\open\command" -Name "(Default)" -Value "`"$ExePath`" `"%1`""
+Set-ItemProperty -LiteralPath "HKCU:\Software\Classes\$ProgId\shell\open\command" -Name "(Default)" -Value "`"$ResolvedExe`" `"%1`""
 
-foreach ($ext in @(".fdx", ".fountain")) {
-    New-Item -Path "HKCU:\Software\Classes\$ext" -Force | Out-Null
-    Set-ItemProperty -Path "HKCU:\Software\Classes\$ext" -Name "(Default)" -Value $ProgId
-    New-Item -Path "HKCU:\Software\Classes\$ext\OpenWithProgids" -Force | Out-Null
-    Set-ItemProperty -Path "HKCU:\Software\Classes\$ext\OpenWithProgids" -Name $ProgId -Value ""
+$setDefaults = @()
+$skippedDefaults = @()
+
+foreach ($ext in $Extensions) {
+    $extKey = "HKCU:\Software\Classes\$ext"
+    New-Item -Path $extKey -Force | Out-Null
+    New-Item -Path "$extKey\OpenWithProgids" -Force | Out-Null
+    Set-ItemProperty -LiteralPath "$extKey\OpenWithProgids" -Name $ProgId -Value ""
+
+    $props = Get-ItemProperty -LiteralPath $extKey -ErrorAction SilentlyContinue
+    $existingDefault = if ($null -ne $props) { $props.'(default)' } else { $null }
+
+    if ([string]::IsNullOrWhiteSpace($existingDefault) -or $existingDefault -eq $ProgId) {
+        Set-ItemProperty -LiteralPath $extKey -Name "(Default)" -Value $ProgId
+        $setDefaults += $ext
+    } else {
+        $shouldOverwrite = $Force
+        if (-not $Force) {
+            $reply = Read-Host "Extension '$ext' currently defaults to '$existingDefault'. Set Screenplay as default handler? [y/N]"
+            $shouldOverwrite = $reply -match '^(y|yes)$'
+        }
+        if ($shouldOverwrite) {
+            Set-ItemProperty -LiteralPath $extKey -Name "ScreenplayPreviousProgId" -Value $existingDefault
+            Set-ItemProperty -LiteralPath $extKey -Name "(Default)" -Value $ProgId
+            $setDefaults += $ext
+        } else {
+            $skippedDefaults += $ext
+        }
+    }
 }
 
-# Create Desktop shortcut
-$Desktop = [Environment]::GetFolderPath("Desktop")
-$ShortcutPath = Join-Path $Desktop "Screenplay.lnk"
-$Wsh = New-Object -ComObject WScript.Shell
-$Sc = $Wsh.CreateShortcut($ShortcutPath)
-$Sc.TargetPath = $ExePath
-$Sc.WorkingDirectory = $Root
-$Sc.IconLocation = "$ExePath,0"
-$Sc.Description = "Screenplay — Cinema-Standard Screenwriting"
-$Sc.Save()
+if (-not $NoShortcut) {
+    $Wsh = New-Object -ComObject WScript.Shell
+    $Sc = $Wsh.CreateShortcut($ShortcutPath)
+    $Sc.TargetPath = $ResolvedExe
+    $Sc.WorkingDirectory = Split-Path -Parent $ResolvedExe
+    $Sc.IconLocation = "$ResolvedExe,0"
+    $Sc.Description = "Screenplay — Cinema-Standard Screenwriting"
+    $Sc.Save()
+    Write-Host "Created Desktop shortcut: $ShortcutPath"
+}
 
-Write-Host "Registered .fdx and .fountain with Screenplay and created Desktop shortcut: $ShortcutPath"
+Invoke-ShellChangeNotify
+
+Write-Host "Registered OpenWithProgids for: $($Extensions -join ', ') -> $ResolvedExe"
+if ($setDefaults.Count -gt 0) {
+    Write-Host "Set default HKCU handler for: $($setDefaults -join ', ')"
+}
+if ($skippedDefaults.Count -gt 0) {
+    Write-Host "Preserved existing default handler for: $($skippedDefaults -join ', ') (Screenplay added to 'Open with')"
+}
+Write-Host ""
+Write-Host "Note (Windows 10/11 UserChoice): If Explorer previously locked another app for an extension via UserChoice,"
+Write-Host "right-click a file -> 'Open with' -> 'Choose another app' -> select Screenplay -> 'Always' (or set it in Windows Settings -> Default apps)."

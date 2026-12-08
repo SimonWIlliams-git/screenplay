@@ -1,6 +1,7 @@
 import React from "react";
 import { FileText, FolderPlus, Plus, X } from "lucide-react";
 import { UiLanguage } from "../types";
+import { t } from "../i18n";
 
 export interface TabBarItem {
   id: string;
@@ -40,9 +41,17 @@ export const TabBar: React.FC<TabBarProps> = React.memo(
                 key={tab.id}
                 role="tab"
                 aria-selected={isActive}
+                tabIndex={0}
                 className={`studio-tab ${isActive ? "active" : ""}`}
                 title={tab.filePath || tab.label}
                 onClick={() => onSelectTab(tab.id)}
+                onKeyDown={(e) => {
+                  if (e.target !== e.currentTarget) return;
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    onSelectTab(tab.id);
+                  }
+                }}
                 onMouseDown={(e) => {
                   if (e.button === 1) {
                     e.preventDefault();
@@ -55,7 +64,7 @@ export const TabBar: React.FC<TabBarProps> = React.memo(
                 {tab.dirty && (
                   <span
                     className="studio-tab-dirty"
-                    title={language === "it" ? "Modifiche non salvate" : "Unsaved changes"}
+                    title={t(language, "unsavedChanges")}
                   >
                     ●
                   </span>
@@ -64,7 +73,8 @@ export const TabBar: React.FC<TabBarProps> = React.memo(
                 {tabs.length > 1 && (
                   <button
                     className="studio-tab-close"
-                    title={language === "it" ? "Chiudi scheda (Ctrl+W)" : "Close tab (Ctrl+W)"}
+                    title={t(language, "closeTabTooltip")}
+                    aria-label={t(language, "closeTabTooltip")}
                     onClick={(e) => {
                       e.stopPropagation();
                       onCloseTab(tab.id);
@@ -82,18 +92,16 @@ export const TabBar: React.FC<TabBarProps> = React.memo(
           <button
             className="studio-tab-action-btn"
             onClick={onNewTab}
-            title={language === "it" ? "Nuova scheda copione (Ctrl+T)" : "New script tab (Ctrl+T)"}
+            title={t(language, "newTabTooltip")}
+            aria-label={t(language, "newTabTooltip")}
           >
             <Plus size={13} />
           </button>
           <button
             className="studio-tab-action-btn"
             onClick={onOpenInNewTab}
-            title={
-              language === "it"
-                ? "Apri un altro copione in una nuova scheda..."
-                : "Open another screenplay in a new tab..."
-            }
+            title={t(language, "openInNewTabTooltip")}
+            aria-label={t(language, "openInNewTabTooltip")}
           >
             <FolderPlus size={13} />
           </button>

@@ -266,6 +266,8 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
       <div
         key={sc.paragraph_id}
         data-nav-scene-ord={!isFiltered && navTab === "scenes" ? ord : undefined}
+        role="button"
+        tabIndex={0}
         onPointerDown={(e) => {
           if (e.button !== 0 || isFiltered || navTab !== "scenes") return;
           if ((e.target as HTMLElement | null)?.closest(".scene-item-actions")) return;
@@ -285,6 +287,13 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
           if (suppressClickRef.current) return;
           onSelectScene(sc);
         }}
+        onKeyDown={(e) => {
+          if ((e.target as HTMLElement).closest(".scene-item-actions, button, input, select")) return;
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onSelectScene(sc);
+          }
+        }}
         title={`${sc.heading} (Page ${sc.start_page}, ${sc.length_eighths} pgs)`}
       >
         <div className="scene-item-top">
@@ -300,6 +309,7 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
               <button
                 className="mini-icon-btn"
                 title="Move scene up"
+                aria-label="Move scene up"
                 disabled={ord === 0}
                 onClick={() => onReorderScene(ord, ord - 1)}
               >
@@ -308,6 +318,7 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
               <button
                 className="mini-icon-btn"
                 title="Move scene down"
+                aria-label="Move scene down"
                 disabled={ord + 1 >= scenes.length}
                 onClick={() => onReorderScene(ord, ord + 1)}
               >
@@ -318,6 +329,7 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
           <button
             className="mini-icon-btn"
             title={sc.omitted ? "Restore omitted scene" : "Mark scene OMITTED"}
+            aria-label={sc.omitted ? "Restore omitted scene" : "Mark scene OMITTED"}
             onClick={() => onToggleOmitScene(sc.block_index)}
           >
             <Ban size={11} />
@@ -397,6 +409,7 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
               style={{ padding: "4px 8px" }}
               onClick={handleAddBookmark}
               title={language === "it" ? "Aggiungi segnalibro qui" : "Add bookmark at current block"}
+              aria-label={language === "it" ? "Aggiungi segnalibro qui" : "Add bookmark at current block"}
             >
               <Plus size={13} />
             </button>
@@ -417,9 +430,18 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
               return (
                 <div
                   key={bm.id}
+                  role="button"
+                  tabIndex={0}
                   className={`scene-item ${selectedBlockIndex === liveIdx ? "selected" : ""}`}
                   style={{ borderLeftWidth: 3, borderLeftStyle: "solid", borderLeftColor: safeBmColor }}
                   onClick={() => onJumpToBlock(liveIdx)}
+                  onKeyDown={(e) => {
+                    if ((e.target as HTMLElement).closest("button")) return;
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      onJumpToBlock(liveIdx);
+                    }
+                  }}
                 >
                   <div className="scene-item-top">
                     <span style={{ color: safeBmColor, fontWeight: 700, display: "flex", alignItems: "center", gap: 4 }}>
@@ -432,6 +454,7 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
                         onUpdateBookmarks(bookmarks.filter((b) => b.id !== bm.id));
                       }}
                       title="Delete bookmark"
+                      aria-label="Delete bookmark"
                     >
                       <Trash2 size={11} />
                     </button>
@@ -504,6 +527,9 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
             <div key={bucket.group?.id ?? `unassigned-${idx}`} style={{ marginBottom: 6 }}>
               {bucket.group && (
                 <div
+                  role="button"
+                  tabIndex={0}
+                  aria-expanded={!bucket.group.collapsed}
                   style={{
                     display: "flex",
                     alignItems: "center",
@@ -525,6 +551,17 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
                       )
                     )
                   }
+                  onKeyDown={(e) => {
+                    if ((e.target as HTMLElement).closest("button")) return;
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      onUpdateOutlineGroups(
+                        outlineGroups.map((og) =>
+                          og.id === bucket.group!.id ? { ...og, collapsed: !og.collapsed } : og
+                        )
+                      );
+                    }
+                  }}
                 >
                   <span style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 11, fontWeight: 700 }}>
                     {bucket.group.collapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
@@ -538,6 +575,7 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
                   <button
                     className="mini-icon-btn"
                     title="Delete folder"
+                    aria-label="Delete folder"
                     onClick={(e) => {
                       e.stopPropagation();
                       onUpdateOutlineGroups(outlineGroups.filter((og) => og.id !== bucket.group!.id));

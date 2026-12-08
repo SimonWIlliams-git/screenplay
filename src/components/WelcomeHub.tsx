@@ -10,6 +10,7 @@ import {
   X,
 } from "lucide-react";
 import type { CustomFormatPreset, UiLanguage } from "../types";
+import { ModalDialog } from "./modals/ModalDialog";
 
 interface WelcomeCopy {
   subtitle: string;
@@ -336,8 +337,12 @@ export const WelcomeHub: React.FC<{
   const copy = WELCOME_COPY[language] ?? WELCOME_COPY.en;
 
   return (
-    <div className="welcome-hub-backdrop" onClick={onContinueToEditor}>
-      <div className="welcome-hub-card" onClick={(e) => e.stopPropagation()}>
+    <ModalDialog
+      onClose={onContinueToEditor}
+      ariaLabel="Screenplay Studio Welcome Hub"
+      backdropClassName="welcome-hub-backdrop"
+      dialogClassName="welcome-hub-card"
+    >
         <div className="welcome-hub-header">
           <div className="welcome-hub-brand">
             <div className="welcome-hub-logo">
@@ -361,6 +366,7 @@ export const WelcomeHub: React.FC<{
               className="btn"
               onClick={onContinueToEditor}
               title={copy.closeTitle}
+              aria-label={copy.closeTitle}
             >
               <X size={15} />
             </button>
@@ -471,7 +477,6 @@ export const WelcomeHub: React.FC<{
             </div>
           </section>
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 };

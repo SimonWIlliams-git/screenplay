@@ -11,6 +11,7 @@ import {
   UiLanguage,
 } from "../../types";
 import { t } from "../../i18n";
+import { ModalDialog } from "./ModalDialog";
 import {
   ColorPickerDropdown,
   VIVID_COLOR_OPTIONS,
@@ -29,8 +30,7 @@ export const ReportsModal: React.FC<{
   );
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal" style={{ width: 880 }} onClick={(e) => e.stopPropagation()}>
+    <ModalDialog onClose={onClose} ariaLabel={t(language, "prodReportsTitle")} style={{ width: 880 }}>
         <div className="modal-header">
           <h2>
             {t(language, "prodReportsTitle")} &mdash; {reports.total_pages}{" "}
@@ -191,8 +191,7 @@ export const ReportsModal: React.FC<{
             </table>
           )}
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 };
 
@@ -203,8 +202,7 @@ export const CalibrationModal: React.FC<{
   onClose: () => void;
 }> = ({ report, onGenerateSuite, onComparePdf, onClose }) => {
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal" style={{ width: 880 }} onClick={(e) => e.stopPropagation()}>
+    <ModalDialog onClose={onClose} ariaLabel="PDF Pagination Verification Tool" style={{ width: 880 }}>
         <div className="modal-header">
           <h2>PDF Pagination Verification Tool</h2>
           <button className="btn" onClick={onClose}>
@@ -289,8 +287,7 @@ export const CalibrationModal: React.FC<{
             </>
           )}
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 };
 
@@ -502,8 +499,7 @@ export const PdfExportModal: React.FC<{
   });
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal" style={{ width: 600 }} onClick={(e) => e.stopPropagation()}>
+    <ModalDialog onClose={onClose} ariaLabel={t(language, "pdfOptionsTitle")} style={{ width: 600 }}>
         <div className="modal-header">
           <h2>{t(language, "pdfOptionsTitle")}</h2>
           <button className="btn" onClick={onClose}>
@@ -1024,8 +1020,7 @@ export const PdfExportModal: React.FC<{
             </button>
           )}
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 };
 
@@ -1074,8 +1069,7 @@ export const SmartTypeModal: React.FC<{
   const items = tab === "characters" ? charCounts : locCounts;
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal" style={{ width: 680 }} onClick={(e) => e.stopPropagation()}>
+    <ModalDialog onClose={onClose} ariaLabel="SmartType Manager" style={{ width: 680 }}>
         <div className="modal-header">
           <h2>
             SmartType Manager &mdash;{" "}
@@ -1206,8 +1200,7 @@ export const SmartTypeModal: React.FC<{
             </tbody>
           </table>
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 };
 
@@ -1253,8 +1246,7 @@ export const RevisionManagerModal: React.FC<{
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal" style={{ width: 780 }} onClick={(e) => e.stopPropagation()}>
+    <ModalDialog onClose={onClose} ariaLabel={t(language, "revisionSetsMenu")} style={{ width: 780 }}>
         <div className="modal-header">
           <h2>
             {language === "it"
@@ -1469,8 +1461,7 @@ export const RevisionManagerModal: React.FC<{
             </button>
           </div>
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 };
 
@@ -1542,12 +1533,11 @@ export const DiffViewerModal: React.FC<{
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div
-        className="modal"
-        style={{ width: 920, maxWidth: "94vw", maxHeight: "90vh", display: "flex", flexDirection: "column" }}
-        onClick={(e) => e.stopPropagation()}
-      >
+    <ModalDialog
+      onClose={onClose}
+      ariaLabel={t(language, "compareWithDraft")}
+      style={{ width: 920, maxWidth: "94vw", maxHeight: "90vh", display: "flex", flexDirection: "column" }}
+    >
         <div className="modal-header">
           <div>
             <h2 style={{ margin: 0 }}>
@@ -1642,8 +1632,17 @@ export const DiffViewerModal: React.FC<{
                       key={idx}
                       className={`diff-row diff-row-${entry.kind} ${clickable ? "clickable" : ""}`}
                       style={{ contentVisibility: "auto", containIntrinsicSize: "0 44px" }}
+                      role={clickable ? "button" : undefined}
+                      tabIndex={clickable ? 0 : undefined}
                       onClick={() => {
                         if (entry.current_block_index !== null) {
+                          onJumpToBlock(entry.current_block_index);
+                          onClose();
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (clickable && (e.key === "Enter" || e.key === " ") && entry.current_block_index !== null) {
+                          e.preventDefault();
                           onJumpToBlock(entry.current_block_index);
                           onClose();
                         }
@@ -1717,8 +1716,7 @@ export const DiffViewerModal: React.FC<{
             </button>
           </div>
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 };
 

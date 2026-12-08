@@ -82,16 +82,19 @@ function buildTemplateBeats(
       ? [
           { lane: 0, titleIt: "1. Immagine d'Apertura", titleEn: "1. Opening Image", bodyIt: "Fotografia visiva del mondo 'prima'.", bodyEn: "Visual snapshot of the 'before' world.", color: "#D8ECFF" },
           { lane: 0, titleIt: "2. Tema Dichiarato", titleEn: "2. Theme Stated", bodyIt: "Qualcuno anticipa la domanda morale del film.", bodyEn: "Someone hints at the story's central truth.", color: "#D8ECFF" },
-          { lane: 0, titleIt: "3. Setup & Catalizzatore", titleEn: "3. Set-Up & Catalyst", bodyIt: "Incidente scatenante (p. 12) che rompe lo status quo.", bodyEn: "Inciting incident (p. 12) disrupting the status quo.", color: "#FFF3B0" },
-          { lane: 0, titleIt: "4. Dibattito → Ingresso Atto II", titleEn: "4. Debate → Break into Two", bodyIt: "Il protagonista accetta la scelta irreversibile (p. 25).", bodyEn: "Protagonist makes the active leap into Act II (p. 25).", color: "#FFF3B0" },
-          { lane: 1, titleIt: "5. Storia B (Relazione)", titleEn: "5. B Story", bodyIt: "Relazione/mentore che porta il tema emotivo.", bodyEn: "Relationship/mentor carrying the thematic heart.", color: "#D4F5DD" },
-          { lane: 1, titleIt: "6. Promessa della Premessa", titleEn: "6. Fun and Games", bodyIt: "Il cuore del genere: le scene iconiche del trailer.", bodyEn: "The promise of the premise in full motion.", color: "#D4F5DD" },
-          { lane: 1, titleIt: "7. Midpoint (p. 55)", titleEn: "7. Midpoint (p. 55)", bodyIt: "Falsa vittoria o falsa sconfitta; la posta raddoppia.", bodyEn: "False victory or false defeat; stakes double.", color: "#FFE5CC" },
-          { lane: 2, titleIt: "8. I Cattivi Stringono", titleEn: "8. Bad Guys Close In", bodyIt: "Pressione esterna e fratture interne al team.", bodyEn: "External pressure and internal cracks converge.", color: "#FFE0EB" },
-          { lane: 2, titleIt: "9. Tutto è Perduto (p. 75)", titleEn: "9. All Is Lost (p. 75)", bodyIt: "Sconfitta più profonda / 'soffio di morte'.", bodyEn: "Lowest point / whiff of death.", color: "#FFE0EB" },
-          { lane: 2, titleIt: "10. Notte Oscura dell'Anima", titleEn: "10. Dark Night of the Soul", bodyIt: "Elaborazione emotiva prima della svolta finale.", bodyEn: "Emotional reckoning before the final realization.", color: "#EDE0FF" },
-          { lane: 3, titleIt: "11. Ingresso Atto III (p. 85)", titleEn: "11. Break into Three (p. 85)", bodyIt: "Storia A + Storia B si fondono nella soluzione.", bodyEn: "A Story + B Story synthesize into the solution.", color: "#EDE0FF" },
-          { lane: 3, titleIt: "12. Finale & Immagine Finale", titleEn: "12. Finale & Final Image", bodyIt: "Climax trasformativo e specchio dell'Immagine d'Apertura.", bodyEn: "Transformative climax & mirror of Opening Image.", color: "#FFF3B0" },
+          { lane: 0, titleIt: "3. Setup", titleEn: "3. Set-Up", bodyIt: "Mondo ordinario, difetto del protagonista e posta in gioco.", bodyEn: "Ordinary world, hero's flaw, and stakes.", color: "#D8ECFF" },
+          { lane: 0, titleIt: "4. Catalizzatore", titleEn: "4. Catalyst", bodyIt: "Incidente scatenante (p. 12) che rompe lo status quo.", bodyEn: "Inciting incident (p. 12) disrupting the status quo.", color: "#FFF3B0" },
+          { lane: 0, titleIt: "5. Dibattito", titleEn: "5. Debate", bodyIt: "Esitazione e domanda: accetterà la sfida?", bodyEn: "Hesitation and question: should the hero act?", color: "#FFF3B0" },
+          { lane: 0, titleIt: "6. Ingresso nell'Atto II", titleEn: "6. Break into Two", bodyIt: "Il protagonista compie la scelta irreversibile (p. 25).", bodyEn: "Protagonist makes the active leap into Act II (p. 25).", color: "#FFF3B0" },
+          { lane: 1, titleIt: "7. Storia B", titleEn: "7. B Story", bodyIt: "Relazione/mentore che porta il tema emotivo.", bodyEn: "Relationship/mentor carrying the thematic heart.", color: "#D4F5DD" },
+          { lane: 1, titleIt: "8. Promessa della Premessa", titleEn: "8. Fun and Games", bodyIt: "Il cuore del genere: le scene iconiche del trailer.", bodyEn: "The promise of the premise in full motion.", color: "#D4F5DD" },
+          { lane: 1, titleIt: "9. Midpoint (p. 55)", titleEn: "9. Midpoint (p. 55)", bodyIt: "Falsa vittoria o falsa sconfitta; la posta raddoppia.", bodyEn: "False victory or false defeat; stakes double.", color: "#FFE5CC" },
+          { lane: 2, titleIt: "10. I Cattivi Stringono", titleEn: "10. Bad Guys Close In", bodyIt: "Pressione esterna e fratture interne al team.", bodyEn: "External pressure and internal cracks converge.", color: "#FFE0EB" },
+          { lane: 2, titleIt: "11. Tutto è Perduto (p. 75)", titleEn: "11. All Is Lost (p. 75)", bodyIt: "Sconfitta più profonda / 'soffio di morte'.", bodyEn: "Lowest point / whiff of death.", color: "#FFE0EB" },
+          { lane: 2, titleIt: "12. Notte Oscura dell'Anima", titleEn: "12. Dark Night of the Soul", bodyIt: "Elaborazione emotiva prima della svolta finale.", bodyEn: "Emotional reckoning before the final realization.", color: "#EDE0FF" },
+          { lane: 3, titleIt: "13. Ingresso nell'Atto III (p. 85)", titleEn: "13. Break into Three (p. 85)", bodyIt: "Storia A + Storia B si fondono nella soluzione.", bodyEn: "A Story + B Story synthesize into the solution.", color: "#EDE0FF" },
+          { lane: 3, titleIt: "14. Finale", titleEn: "14. Finale", bodyIt: "Climax trasformativo in cui l'eroe dimostra il cambiamento.", bodyEn: "Transformative climax proving the hero has changed.", color: "#FFF3B0" },
+          { lane: 3, titleIt: "15. Immagine Finale", titleEn: "15. Final Image", bodyIt: "Specchio visivo dell'Immagine d'Apertura nel mondo 'dopo'.", bodyEn: "Visual mirror of Opening Image in the 'after' world.", color: "#FFF3B0" },
         ]
       : template === "sequences"
       ? [
@@ -462,26 +465,21 @@ export const BeatBoardView: React.FC<BeatBoardViewProps> = React.memo(({
           className="select-control"
           value={activeTemplate}
           onChange={(e) => applyTemplatePreset(e.target.value as BeatBoardTemplate)}
-          title={language === "it" ? "Corsie strutturali Beat Board" : "Beat Board structural lanes"}
+          title={t(language, "beatLanesTitle")}
           style={{ fontSize: 12 }}
         >
-          <option value="free">{language === "it" ? "Griglia: Libera" : "Lanes: Freeform"}</option>
-          <option value="three_act">{language === "it" ? "Corsie: 3 Atti" : "Lanes: 3-Act Structure"}</option>
-          <option value="save_the_cat">Save the Cat (15 Beat)</option>
-          <option value="sequences">{language === "it" ? "Corsie: 8 Sequenze" : "Lanes: 8 Sequences"}</option>
+          <option value="free">{t(language, "lanesFreeform")}</option>
+          <option value="three_act">{t(language, "lanesThreeAct")}</option>
+          <option value="save_the_cat">{t(language, "lanesSaveTheCat")}</option>
+          <option value="sequences">{t(language, "lanesEightSequences")}</option>
         </select>
 
         <button
           className="btn"
           onClick={generateTemplateCards}
-          title={
-            language === "it"
-              ? "Popola la board con le card strutturali del modello scelto"
-              : "Populate board with structural beat cards for the chosen template"
-          }
+          title={t(language, "fillStructureTitle")}
         >
-          <Sparkles size={13} />{" "}
-          {language === "it" ? "Popola Struttura" : "Fill Structure"}
+          <Sparkles size={13} /> {t(language, "fillStructure")}
         </button>
 
         <button className="btn" onClick={syncFromScenes} title={t(language, "syncFromScenes")}>

@@ -269,7 +269,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
             <Tag size={13} /> {tags.length}
           </button>
         </div>
-        <button className="btn" onClick={onClose} title={t(language, "close")}>
+        <button className="btn" onClick={onClose} title={t(language, "close")} aria-label={t(language, "close")}>
           <X size={14} />
         </button>
       </div>
@@ -384,7 +384,16 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                   key={tg.id}
                   className="note-card clickable"
                   style={{ borderLeftColor: catColor(tg.category) }}
+                  role="button"
+                  tabIndex={0}
                   onClick={() => onSelectBlock(liveIdx)}
+                  onKeyDown={(e) => {
+                    if ((e.target as HTMLElement).closest("button")) return;
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      onSelectBlock(liveIdx);
+                    }
+                  }}
                 >
                   <div className="note-card-head">
                     <span
@@ -399,6 +408,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                     </span>
                     <button
                       className="mini-icon-btn"
+                      aria-label={language === "it" ? "Elimina tag" : "Delete tag"}
                       onClick={(e) => {
                         e.stopPropagation();
                         onUpdateTags(tags.filter((x) => x.id !== tg.id));
@@ -438,12 +448,22 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                         key={tg.id}
                         className="note-card clickable"
                         style={{ borderLeftColor: cat.color, padding: "5px 8px" }}
+                        role="button"
+                        tabIndex={0}
                         onClick={() => onSelectBlock(liveIdx)}
+                        onKeyDown={(e) => {
+                          if ((e.target as HTMLElement).closest("button")) return;
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            onSelectBlock(liveIdx);
+                          }
+                        }}
                       >
                         <div className="note-card-head">
                           <strong style={{ fontSize: 12 }}>{tg.text}</strong>
                           <button
                             className="mini-icon-btn"
+                            aria-label={language === "it" ? "Elimina tag" : "Delete tag"}
                             onClick={(e) => {
                               e.stopPropagation();
                               onUpdateTags(tags.filter((x) => x.id !== tg.id));
@@ -559,6 +579,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                     <strong>{n.author || "Note"}</strong>
                     <button
                       className="mini-icon-btn"
+                      aria-label={language === "it" ? "Elimina nota" : "Delete note"}
                       onClick={() => onDeleteNote(selectedBlockIndex, n.id)}
                     >
                       <Trash2 size={12} />
@@ -583,7 +604,15 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                 key={note.id}
                 className="note-card clickable"
                 style={{ borderLeftColor: note.color }}
+                role="button"
+                tabIndex={0}
                 onClick={() => onSelectBlock(blockIndex)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    onSelectBlock(blockIndex);
+                  }
+                }}
               >
                 <div className="note-card-head">
                   <strong>{note.author || "Note"}</strong>
@@ -627,7 +656,15 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
               >
                 <div
                   className="tuner-card-head"
+                  role="button"
+                  tabIndex={0}
                   onClick={() => onSelectBlock(item.blockIndex)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      onSelectBlock(item.blockIndex);
+                    }
+                  }}
                   title="Jump to this line in script"
                 >
                   <span className="scene-num">p. {item.pageLabel}</span>

@@ -155,11 +155,20 @@ export const IndexCardsView: React.FC<IndexCardsViewProps> = React.memo(({
           <div
             key={card.scene.paragraph_id}
             data-index-card-ord={card.ord}
+            role="button"
+            tabIndex={0}
+            aria-label={`${card.scene.heading || "Scene"} #${card.scene.number}`}
             onPointerDown={(e) => {
               if (e.button !== 0) return;
               startCardDrag(card.ord, e.clientX, e.clientY);
             }}
             onDoubleClick={() => onOpenSceneInScript(card.scene)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                onOpenSceneInScript(card.scene);
+              }
+            }}
             className={`index-card ${dragOver === card.ord && dragFrom !== card.ord ? "drag-over" : ""}`}
             style={{
               borderTopColor: card.accent,
