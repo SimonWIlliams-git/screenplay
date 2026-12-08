@@ -107,16 +107,23 @@ if ($Uninstall) {
     exit 0
 }
 
+function Ensure-RegistryKey {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) {
+        New-Item -Path $Path -Force | Out-Null
+    }
+}
+
 $ResolvedExe = Resolve-ScreenplayExe -RequestedPath $ExePath
 
 # Register ProgID under HKCU\Software\Classes (user-level, zero UAC prompt)
-New-Item -Path "HKCU:\Software\Classes\$ProgId" -Force | Out-Null
+Ensure-RegistryKey "HKCU:\Software\Classes\$ProgId"
 Set-ItemProperty -LiteralPath "HKCU:\Software\Classes\$ProgId" -Name "(Default)" -Value "Screenplay Document"
 
-New-Item -Path "HKCU:\Software\Classes\$ProgId\DefaultIcon" -Force | Out-Null
+Ensure-RegistryKey "HKCU:\Software\Classes\$ProgId\DefaultIcon"
 Set-ItemProperty -LiteralPath "HKCU:\Software\Classes\$ProgId\DefaultIcon" -Name "(Default)" -Value "`"$ResolvedExe`",0"
 
-New-Item -Path "HKCU:\Software\Classes\$ProgId\shell\open\command" -Force | Out-Null
+Ensure-RegistryKey "HKCU:\Software\Classes\$ProgId\shell\open\command"
 Set-ItemProperty -LiteralPath "HKCU:\Software\Classes\$ProgId\shell\open\command" -Name "(Default)" -Value "`"$ResolvedExe`" `"%1`""
 
 $setDefaults = @()
@@ -124,24 +131,31 @@ $skippedDefaults = @()
 
 foreach ($ext in $Extensions) {
     $extKey = "HKCU:\Software\Classes\$ext"
-    New-Item -Path $extKey -Force | Out-Null
-    New-Item -Path "$extKey\OpenWithProgids" -Force | Out-Null
+    $hklmKey = "HKLM:\Software\Classes\$ext"
+
+    $hkcuProps = if (Test-Path -LiteralPath $extKey) { Get-ItemProperty -LiteralPath $extKey -ErrorAction SilentlyContinue } else { $null }
+    $hkcuDefault = if ($null -ne $hkcuProps) { $hkcuProps.'(default)' } else { $null }
+    $hklmProps = if (Test-Path -LiteralPath $hklmKey) { Get-ItemProperty -LiteralPath $hklmKey -ErrorAction SilentlyContinue } else { $null }
+    $hklmDefault = if ($null -ne $hklmProps) { $hklmProps.'(default)' } else { $null }
+    $effectiveDefault = if (-not [string]::IsNullOrWhiteSpace($hkcuDefault)) { $hkcuDefault } else { $hklmDefault }
+
+    Ensure-RegistryKey $extKey
+    Ensure-RegistryKey "$extKey\OpenWithProgids"
     Set-ItemProperty -LiteralPath "$extKey\OpenWithProgids" -Name $ProgId -Value ""
 
-    $props = Get-ItemProperty -LiteralPath $extKey -ErrorAction SilentlyContinue
-    $existingDefault = if ($null -ne $props) { $props.'(default)' } else { $null }
-
-    if ([string]::IsNullOrWhiteSpace($existingDefault) -or $existingDefault -eq $ProgId) {
+    if ([string]::IsNullOrWhiteSpace($effectiveDefault) -or $effectiveDefault -eq $ProgId) {
         Set-ItemProperty -LiteralPath $extKey -Name "(Default)" -Value $ProgId
         $setDefaults += $ext
     } else {
         $shouldOverwrite = $Force
         if (-not $Force) {
-            $reply = Read-Host "Extension '$ext' currently defaults to '$existingDefault'. Set Screenplay as default handler? [y/N]"
+            $reply = Read-Host "Extension '$ext' currently defaults to '$effectiveDefault'. Set Screenplay as default handler? [y/N]"
             $shouldOverwrite = $reply -match '^(y|yes)$'
         }
         if ($shouldOverwrite) {
-            Set-ItemProperty -LiteralPath $extKey -Name "ScreenplayPreviousProgId" -Value $existingDefault
+            if (-not [string]::IsNullOrWhiteSpace($hkcuDefault)) {
+                Set-ItemProperty -LiteralPath $extKey -Name "ScreenplayPreviousProgId" -Value $hkcuDefault
+            }
             Set-ItemProperty -LiteralPath $extKey -Name "(Default)" -Value $ProgId
             $setDefaults += $ext
         } else {

@@ -36,7 +36,7 @@ This Code of Conduct applies within all community spaces, and also applies when 
 
 ## Enforcement
 
-Instances of abusive, harassing, or otherwise unacceptable behavior may be reported privately to the project maintainers via [GitHub Security Advisories](https://github.com/SimonWIlliams-git/screenplay/security/advisories/new) or by opening a minimal report referencing the Code of Conduct on the repository issue tracker.
+Instances of abusive, harassing, or otherwise unacceptable behavior may be reported privately to the project maintainers via [GitHub Security Advisories](https://github.com/SimonWIlliams-git/screenplay/security/advisories/new).
 
 All complaints will be reviewed and investigated promptly and fairly, with confidentiality for the reporter.
 

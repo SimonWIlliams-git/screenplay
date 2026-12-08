@@ -21,7 +21,7 @@ import {
   SceneLayoutSummary,
   UiLanguage,
 } from "../types";
-import { t } from "../i18n";
+import { I18nKey, t } from "../i18n";
 import { ColorPickerDropdown, HIGHLIGHT_COLOR_OPTIONS, sanitizeHexColor } from "./ColorPickerDropdown";
 
 function clampFinite(val: number, min: number, max: number, fallback: number): number {
@@ -73,28 +73,33 @@ const LANE_PRESETS: Record<BeatBoardTemplate, LaneDef[]> = {
   ],
 };
 
+type TemplateBeatSpec = { lane: number; color: string } & (
+  | { titleKey: I18nKey; bodyKey: I18nKey }
+  | { titleIt: string; titleEn: string; bodyIt: string; bodyEn: string }
+);
+
 function buildTemplateBeats(
   template: BeatBoardTemplate,
   language: UiLanguage
 ): { beats: BeatCard[]; connections: BeatConnection[] } {
-  const specs: { lane: number; titleIt: string; titleEn: string; bodyIt: string; bodyEn: string; color: string }[] =
+  const specs: TemplateBeatSpec[] =
     template === "save_the_cat"
       ? [
-          { lane: 0, titleIt: "1. Immagine d'Apertura", titleEn: "1. Opening Image", bodyIt: "Fotografia visiva del mondo 'prima'.", bodyEn: "Visual snapshot of the 'before' world.", color: "#D8ECFF" },
-          { lane: 0, titleIt: "2. Tema Dichiarato", titleEn: "2. Theme Stated", bodyIt: "Qualcuno anticipa la domanda morale del film.", bodyEn: "Someone hints at the story's central truth.", color: "#D8ECFF" },
-          { lane: 0, titleIt: "3. Setup", titleEn: "3. Set-Up", bodyIt: "Mondo ordinario, difetto del protagonista e posta in gioco.", bodyEn: "Ordinary world, hero's flaw, and stakes.", color: "#D8ECFF" },
-          { lane: 0, titleIt: "4. Catalizzatore", titleEn: "4. Catalyst", bodyIt: "Incidente scatenante (p. 12) che rompe lo status quo.", bodyEn: "Inciting incident (p. 12) disrupting the status quo.", color: "#FFF3B0" },
-          { lane: 0, titleIt: "5. Dibattito", titleEn: "5. Debate", bodyIt: "Esitazione e domanda: accetterà la sfida?", bodyEn: "Hesitation and question: should the hero act?", color: "#FFF3B0" },
-          { lane: 0, titleIt: "6. Ingresso nell'Atto II", titleEn: "6. Break into Two", bodyIt: "Il protagonista compie la scelta irreversibile (p. 25).", bodyEn: "Protagonist makes the active leap into Act II (p. 25).", color: "#FFF3B0" },
-          { lane: 1, titleIt: "7. Storia B", titleEn: "7. B Story", bodyIt: "Relazione/mentore che porta il tema emotivo.", bodyEn: "Relationship/mentor carrying the thematic heart.", color: "#D4F5DD" },
-          { lane: 1, titleIt: "8. Promessa della Premessa", titleEn: "8. Fun and Games", bodyIt: "Il cuore del genere: le scene iconiche del trailer.", bodyEn: "The promise of the premise in full motion.", color: "#D4F5DD" },
-          { lane: 1, titleIt: "9. Midpoint (p. 55)", titleEn: "9. Midpoint (p. 55)", bodyIt: "Falsa vittoria o falsa sconfitta; la posta raddoppia.", bodyEn: "False victory or false defeat; stakes double.", color: "#FFE5CC" },
-          { lane: 2, titleIt: "10. I Cattivi Stringono", titleEn: "10. Bad Guys Close In", bodyIt: "Pressione esterna e fratture interne al team.", bodyEn: "External pressure and internal cracks converge.", color: "#FFE0EB" },
-          { lane: 2, titleIt: "11. Tutto è Perduto (p. 75)", titleEn: "11. All Is Lost (p. 75)", bodyIt: "Sconfitta più profonda / 'soffio di morte'.", bodyEn: "Lowest point / whiff of death.", color: "#FFE0EB" },
-          { lane: 2, titleIt: "12. Notte Oscura dell'Anima", titleEn: "12. Dark Night of the Soul", bodyIt: "Elaborazione emotiva prima della svolta finale.", bodyEn: "Emotional reckoning before the final realization.", color: "#EDE0FF" },
-          { lane: 3, titleIt: "13. Ingresso nell'Atto III (p. 85)", titleEn: "13. Break into Three (p. 85)", bodyIt: "Storia A + Storia B si fondono nella soluzione.", bodyEn: "A Story + B Story synthesize into the solution.", color: "#EDE0FF" },
-          { lane: 3, titleIt: "14. Finale", titleEn: "14. Finale", bodyIt: "Climax trasformativo in cui l'eroe dimostra il cambiamento.", bodyEn: "Transformative climax proving the hero has changed.", color: "#FFF3B0" },
-          { lane: 3, titleIt: "15. Immagine Finale", titleEn: "15. Final Image", bodyIt: "Specchio visivo dell'Immagine d'Apertura nel mondo 'dopo'.", bodyEn: "Visual mirror of Opening Image in the 'after' world.", color: "#FFF3B0" },
+          { lane: 0, titleKey: "stcBeat1Title", bodyKey: "stcBeat1Body", color: "#D8ECFF" },
+          { lane: 0, titleKey: "stcBeat2Title", bodyKey: "stcBeat2Body", color: "#D8ECFF" },
+          { lane: 0, titleKey: "stcBeat3Title", bodyKey: "stcBeat3Body", color: "#D8ECFF" },
+          { lane: 0, titleKey: "stcBeat4Title", bodyKey: "stcBeat4Body", color: "#FFF3B0" },
+          { lane: 0, titleKey: "stcBeat5Title", bodyKey: "stcBeat5Body", color: "#FFF3B0" },
+          { lane: 0, titleKey: "stcBeat6Title", bodyKey: "stcBeat6Body", color: "#FFF3B0" },
+          { lane: 1, titleKey: "stcBeat7Title", bodyKey: "stcBeat7Body", color: "#D4F5DD" },
+          { lane: 1, titleKey: "stcBeat8Title", bodyKey: "stcBeat8Body", color: "#D4F5DD" },
+          { lane: 1, titleKey: "stcBeat9Title", bodyKey: "stcBeat9Body", color: "#FFE5CC" },
+          { lane: 2, titleKey: "stcBeat10Title", bodyKey: "stcBeat10Body", color: "#FFE0EB" },
+          { lane: 2, titleKey: "stcBeat11Title", bodyKey: "stcBeat11Body", color: "#FFE0EB" },
+          { lane: 2, titleKey: "stcBeat12Title", bodyKey: "stcBeat12Body", color: "#EDE0FF" },
+          { lane: 3, titleKey: "stcBeat13Title", bodyKey: "stcBeat13Body", color: "#EDE0FF" },
+          { lane: 3, titleKey: "stcBeat14Title", bodyKey: "stcBeat14Body", color: "#FFF3B0" },
+          { lane: 3, titleKey: "stcBeat15Title", bodyKey: "stcBeat15Body", color: "#FFF3B0" },
         ]
       : template === "sequences"
       ? [
@@ -123,8 +128,8 @@ function buildTemplateBeats(
     laneCounts[sp.lane] = idxInLane + 1;
     return {
       id: crypto.randomUUID(),
-      title: language === "it" ? sp.titleIt : sp.titleEn,
-      body: language === "it" ? sp.bodyIt : sp.bodyEn,
+      title: "titleKey" in sp ? t(language, sp.titleKey) : language === "it" ? sp.titleIt : sp.titleEn,
+      body: "bodyKey" in sp ? t(language, sp.bodyKey) : language === "it" ? sp.bodyIt : sp.bodyEn,
       color: sp.color,
       x: laneDef.x + 22,
       y: 86 + idxInLane * 182,

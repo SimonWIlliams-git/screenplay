@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown } from "lucide-react";
 import type { UiLanguage } from "../types";
@@ -232,6 +232,7 @@ export const ColorPickerDropdown: React.FC<ColorPickerDropdownProps> = React.mem
   const [coords, setCoords] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const menuId = useId();
 
   const computePosition = () => {
     const btn = triggerRef.current;
@@ -306,6 +307,7 @@ export const ColorPickerDropdown: React.FC<ColorPickerDropdownProps> = React.mem
         title={title ?? label}
         aria-haspopup="listbox"
         aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
         onClick={(e) => {
           e.stopPropagation();
           setOpen((v) => !v);
@@ -323,6 +325,7 @@ export const ColorPickerDropdown: React.FC<ColorPickerDropdownProps> = React.mem
         createPortal(
           <div
             ref={menuRef}
+            id={menuId}
             className="color-picker-menu"
             role="listbox"
             style={{ left: coords.left, top: coords.top }}
