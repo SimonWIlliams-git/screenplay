@@ -5,7 +5,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { Minimize2, Search, Upload, X } from "lucide-react";
 import { Navigator } from "./components/Navigator";
-import { PageEditor, PaperTheme } from "./components/PageEditor";
+import { PageEditor } from "./components/PageEditor";
 import { StudioHeader } from "./components/StudioHeader";
 import { RightToolRail } from "./components/RightToolRail";
 import { StatusBar } from "./components/StatusBar";
@@ -356,8 +356,7 @@ export const App: React.FC = () => {
     updateInfo,
   };
 
-  // Structural version counters so PageEditor/InspectorPanel/Navigator skip 3,000-block scans on plain typing!
-  const [notesVersion, setNotesVersion] = useState(0);
+  // Structural version counter so Navigator skips 3,000-block scans on plain typing!
   const [sceneColorsVersion, setSceneColorsVersion] = useState(0);
 
   // Debounced BeatBoard metadata sync queue (250ms) — flushed automatically before save/undo/tab switch!
@@ -391,7 +390,6 @@ export const App: React.FC = () => {
       paginationSeqRef.current += 1;
       setDoc(bundle.document);
       setLayout(bundle.layout);
-      setNotesVersion((v) => v + 1);
       setSceneColorsVersion((v) => v + 1);
       const totalW = countDocWords(bundle.document);
       setCurrentWords(totalW);
@@ -403,14 +401,13 @@ export const App: React.FC = () => {
   );
 
   const repaginate = useCallback(
-    async (nextDoc: DocumentModel, recordUndo = true, _coalesceTyping = false) => {
+    async (nextDoc: DocumentModel, recordUndo = true) => {
       cancelPendingDelta();
       docEditGenRef.current += 1;
       const originTabId = latestRef.current.activeTabId;
       const seq = ++paginationSeqRef.current;
       minValidSeqRef.current = seq;
       setDoc(nextDoc);
-      setNotesVersion((v) => v + 1);
       setSceneColorsVersion((v) => v + 1);
       setCurrentWords(countDocWords(nextDoc));
       setDirty(true);
@@ -422,15 +419,18 @@ export const App: React.FC = () => {
         const bundle = await invoke<DocumentBundle>("paginate_document", {
           doc: nextDoc,
           recordUndo,
+          opSeq: seq,
         });
         if (seq !== paginationSeqRef.current || originTabId !== latestRef.current.activeTabId) {
           return;
         }
         setDoc(bundle.document);
         setLayout(bundle.layout);
-        setNotesVersion((v) => v + 1);
         setSceneColorsVersion((v) => v + 1);
       } catch (err) {
+        if (seq !== paginationSeqRef.current || originTabId !== latestRef.current.activeTabId) {
+          return;
+        }
         setStatusMessage(`Pagination error: ${String(err)}`);
       }
     },
@@ -494,7 +494,7 @@ export const App: React.FC = () => {
             for (const q of slot.queue) {
               if (q.tabId === p.tabId && q.seq >= newest.seq) newest = q;
             }
-            await repaginate(newest.nextDoc, false, false);
+            await repaginate(newest.nextDoc, false);
             break;
           }
         }
@@ -544,7 +544,6 @@ export const App: React.FC = () => {
       minValidSeqRef.current = seq;
       docRef.current = nextDoc;
       setDoc(nextDoc);
-      setNotesVersion((v) => v + 1);
       setSceneColorsVersion((v) => v + 1);
       setDirty(true);
       setCanUndo(true);
@@ -570,7 +569,7 @@ export const App: React.FC = () => {
         if (seq !== paginationSeqRef.current || originTabId !== latestRef.current.activeTabId) {
           return;
         }
-        repaginate(nextDoc, false, false);
+        repaginate(nextDoc, false);
       }
     },
     [flushPendingDelta, repaginate]
@@ -879,7 +878,6 @@ export const App: React.FC = () => {
             smart_type: p.smart_type ?? prev.smart_type,
           };
         });
-        setNotesVersion((v) => v + 1);
         setSceneColorsVersion((v) => v + 1);
         setLayout((prevLayout) => applyLayoutDelta(prevLayout, p.layout_delta));
       }
@@ -962,7 +960,6 @@ export const App: React.FC = () => {
       setActiveTabId(target.id);
       setDoc(target.doc);
       setLayout(target.layout);
-      setNotesVersion((v) => v + 1);
       setSceneColorsVersion((v) => v + 1);
       setFilePath(target.filePath);
       setDirty(target.dirty);
@@ -1945,7 +1942,7 @@ export const App: React.FC = () => {
     blocks.splice(target, 0, moved);
     setSelectedBlockIndex(target);
     setFocusCaretSignal({ blockIndex: target, nonce: Date.now() });
-    repaginate({ ...doc, blocks }, true, false);
+    repaginate({ ...doc, blocks }, true);
   };
 
   const handleChangeParagraphType = (blockIndex: number, newType: ElementType) => {
@@ -3689,7 +3686,6 @@ export const App: React.FC = () => {
             onZoomDelta={handleZoomDelta}
             scrollToPageSignal={scrollToPageSignal}
             focusCaretSignal={focusCaretSignal}
-            notesVersion={notesVersion}
           />
         )}
 
@@ -3737,7 +3733,6 @@ export const App: React.FC = () => {
               onExportBreakdown={handleExportBreakdown}
               showTagHighlights={showTagHighlights}
               onToggleTagHighlights={setShowTagHighlights}
-              notesVersion={notesVersion}
             />
           </Suspense>
         )}
@@ -3805,7 +3800,6 @@ export const App: React.FC = () => {
 
       {showSpellcheckModal && (
         <SpellcheckModal
-          doc={doc}
           language={language}
           spellcheckAvailable={spellcheckAvailable}
           spellcheckEnabled={spellcheckEnabled}

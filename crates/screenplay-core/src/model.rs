@@ -43,43 +43,6 @@ impl ElementType {
             Self::Custom(s) => s.as_str(),
         }
     }
-
-    pub fn is_all_caps_default(&self) -> bool {
-        matches!(
-            self,
-            Self::SceneHeading | Self::Character | Self::Transition | Self::Shot
-        )
-    }
-
-    /// Standard Final Draft Enter-key transition rule.
-    pub fn next_on_enter(&self) -> Self {
-        match self {
-            Self::SceneHeading => Self::Action,
-            Self::Action => Self::Action,
-            Self::Character => Self::Dialogue,
-            Self::Parenthetical => Self::Dialogue,
-            Self::Dialogue => Self::Action,
-            Self::Transition => Self::SceneHeading,
-            Self::Shot => Self::Action,
-            Self::General => Self::Action,
-            Self::Custom(_) => Self::Action,
-        }
-    }
-
-    /// Standard Final Draft Tab-key transition rule.
-    pub fn next_on_tab(&self) -> Self {
-        match self {
-            Self::SceneHeading => Self::Action,
-            Self::Action => Self::Character,
-            Self::Character => Self::Parenthetical,
-            Self::Parenthetical => Self::Dialogue,
-            Self::Dialogue => Self::Parenthetical,
-            Self::Transition => Self::SceneHeading,
-            Self::Shot => Self::Character,
-            Self::General => Self::Character,
-            Self::Custom(_) => Self::Action,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

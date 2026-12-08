@@ -142,7 +142,7 @@ function buildTemplateBeats(
   return { beats, connections };
 }
 
-export const BeatBoardView: React.FC<BeatBoardViewProps> = ({
+export const BeatBoardView: React.FC<BeatBoardViewProps> = React.memo(({
   doc,
   layout,
   language,
@@ -761,4 +761,4 @@ export const BeatBoardView: React.FC<BeatBoardViewProps> = ({
       </div>
     </div>
   );
-};
+});

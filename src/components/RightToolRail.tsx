@@ -1,9 +1,9 @@
 import React from "react";
 import { Highlighter, MessageSquare, Mic, Tag } from "lucide-react";
-import { UiLanguage } from "../types";
+import { InspectorTabKey, UiLanguage } from "../types";
 import { t } from "../i18n";
 
-export type InspectorTabKey = "notes" | "tuner" | "highlight" | "breakdown" | null;
+export type { InspectorTabKey };
 
 interface RightToolRailProps {
   language: UiLanguage;

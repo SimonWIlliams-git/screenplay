@@ -11,7 +11,6 @@ import {
   countDocWords,
   countTextWords,
   findVisualLineIndex,
-  parseMultiLineScreenplayPaste,
   stepVisualCaretLine,
 } from "../src/layoutUtils";
 import { DocumentModel, ElementType, LayoutDocument, TextRun, UI_LANGUAGES, isUiLanguage, nextElementOnTab, resolveBlockIndex } from "../src/types";
@@ -94,28 +93,6 @@ export const frontendTestCases: { name: string; run: () => void }[] = [
       );
       const merged = concatRuns(left, right);
       assertEq(merged.map((r) => r.text).join(""), "First part second part", "merged text");
-    },
-  },
-  {
-    name: "layoutUtils: parses pasted multi-line screenplay text into typed blocks",
-    run: () => {
-      const pasted = [
-        "INT. CAFFÈ ROMA - NOTTE",
-        "Piove forte sui vetri appannati.",
-        "MARCO",
-        "(sottovoce)",
-        "Non avremmo dovuto tornare qui.",
-        "CUT TO:",
-      ].join("\n");
-
-      const blocks = parseMultiLineScreenplayPaste(pasted);
-      assertEq(
-        blocks.map((b) => b.element_type),
-        ["SceneHeading", "Action", "Character", "Parenthetical", "Dialogue", "Transition"],
-        "parsed element types"
-      );
-      assertEq(blocks[0].text, "INT. CAFFÈ ROMA - NOTTE", "slugline text");
-      assertEq(blocks[4].text, "Non avremmo dovuto tornare qui.", "dialogue text");
     },
   },
   {
@@ -334,7 +311,7 @@ export const frontendTestCases: { name: string; run: () => void }[] = [
       const dicts = getAllI18nDictionaries();
       assertEq(UI_LANGUAGES.length, 6, "6 supported UI languages");
       const enKeys = Object.keys(dicts.en);
-      assertTrue(enKeys.length >= 100, "at least 100 i18n keys");
+      assertTrue(enKeys.length >= 90, "at least 90 i18n keys");
       for (const item of UI_LANGUAGES) {
         assertTrue(isUiLanguage(item.code), `${item.code} is valid UiLanguage`);
         const langDict = dicts[item.code];

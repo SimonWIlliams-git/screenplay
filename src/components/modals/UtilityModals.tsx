@@ -1,6 +1,6 @@
 ﻿import React, { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { BackupEntry, DocumentModel, ScriptSpellIssue, UiLanguage } from "../../types";
+import { BackupEntry, ScriptSpellIssue, UiLanguage } from "../../types";
 import { t } from "../../i18n";
 
 export const BackupsModal: React.FC<{
@@ -177,7 +177,6 @@ export const CommandPaletteModal: React.FC<{
 
 
 export const SpellcheckModal: React.FC<{
-  doc: DocumentModel;
   language: UiLanguage;
   spellcheckAvailable?: boolean;
   spellcheckEnabled: boolean;
@@ -199,7 +198,6 @@ export const SpellcheckModal: React.FC<{
   onJumpToBlock: (blockIndex: number) => void;
   onClose: () => void;
 }> = ({
-  doc: _doc,
   language,
   spellcheckAvailable = true,
   spellcheckEnabled,

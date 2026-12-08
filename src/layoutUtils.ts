@@ -1,15 +1,9 @@
 import {
   DocumentModel,
-  ElementType,
   LayoutDelta,
   LayoutDocument,
   paragraphPlainText,
 } from "./types";
-
-export interface ParsedPasteBlock {
-  element_type: ElementType;
-  text: string;
-}
 
 export function countTextWords(text: string): number {
   const trimmed = text.trim();
@@ -123,67 +117,4 @@ export function stepVisualCaretLine(
   const next = flatLines[nextIdx];
   const targetOffset = Math.min(next.charEnd, next.charStart + col);
   return { blockIndex: next.blockIndex, offset: targetOffset, col };
-}
-
-/** Smart screenplay clipboard parser: turns pasted multi-line text into properly typed blocks. */
-export function parseMultiLineScreenplayPaste(raw: string): ParsedPasteBlock[] {
-  const lines = raw
-    .replace(/\r\n/g, "\n")
-    .replace(/\r/g, "\n")
-    .split("\n")
-    .map((l) => l.trim())
-    .filter((l) => l.length > 0);
-
-  const out: ParsedPasteBlock[] = [];
-  let prevType: ElementType = "Action";
-
-  for (const line of lines) {
-    const upper = line.toUpperCase();
-    let el: ElementType = "Action";
-
-    if (
-      upper.startsWith("INT. ") ||
-      upper.startsWith("EXT. ") ||
-      upper.startsWith("INT./EXT. ") ||
-      upper.startsWith("EXT./INT. ") ||
-      upper.startsWith("I/E. ") ||
-      upper.startsWith("EST. ")
-    ) {
-      el = "SceneHeading";
-    } else if (
-      (upper.endsWith("TO:") ||
-        upper === "FADE IN:" ||
-        upper === "FADE OUT." ||
-        upper === "INTERCUT:" ||
-        upper === "DISSOLVE:") &&
-      line.length <= 32
-    ) {
-      el = "Transition";
-    } else if (
-      line.startsWith("(") &&
-      line.endsWith(")") &&
-      (prevType === "Character" || prevType === "Dialogue")
-    ) {
-      el = "Parenthetical";
-    } else if (
-      line === upper &&
-      line.length >= 2 &&
-      line.length <= 36 &&
-      /[A-Z]/.test(line) &&
-      !line.endsWith(".") &&
-      !line.endsWith("!") &&
-      !line.endsWith("?") &&
-      prevType !== "Character"
-    ) {
-      el = "Character";
-    } else if (prevType === "Character" || prevType === "Parenthetical") {
-      el = "Dialogue";
-    } else {
-      el = "Action";
-    }
-
-    out.push({ element_type: el, text: line });
-    prevType = el;
-  }
-  return out;
 }

@@ -1,25 +1,5 @@
 use crate::model::*;
 
-/// Returns the `(start_block_idx, end_block_idx_exclusive)` range belonging to the scene
-/// starting at `scene_block_index` (must point to a `SceneHeading`).
-pub fn scene_block_range(doc: &Document, scene_block_index: usize) -> Option<(usize, usize)> {
-    let first = doc.blocks.get(scene_block_index)?;
-    match first {
-        ContentBlock::Paragraph(p) if p.element_type == ElementType::SceneHeading => {}
-        _ => return None,
-    }
-    let mut end = scene_block_index + 1;
-    while end < doc.blocks.len() {
-        if let ContentBlock::Paragraph(p) = &doc.blocks[end] {
-            if p.element_type == ElementType::SceneHeading {
-                break;
-            }
-        }
-        end += 1;
-    }
-    Some((scene_block_index, end))
-}
-
 /// Lists all scene start indices in document order.
 pub fn all_scene_indices(doc: &Document) -> Vec<usize> {
     doc.blocks

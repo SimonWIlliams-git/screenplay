@@ -145,6 +145,19 @@ body,
   color: var(--text-main);
 }
 
+.app-shell.focus-mode {
+  background: var(--bg-canvas);
+}
+
+.editor-loading {
+  flex: 1;
+  min-height: 160px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-canvas);
+}
+
 /* Clean Studio Top Bar */
 .studio-header {
   display: flex;
@@ -478,6 +491,7 @@ body,
 }
 
 .scene-item {
+  position: relative;
   width: 100%;
   text-align: left;
   background: transparent;
@@ -984,10 +998,6 @@ body,
 }
 
 /* Navigator Reorder & Omit Controls */
-.scene-item {
-  position: relative;
-}
-
 .scene-item.drag-over {
   border-top: 2px solid var(--accent);
 }
@@ -1325,6 +1335,7 @@ body,
 
 .beat-card {
   position: absolute;
+  z-index: 4;
   border-radius: 8px;
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.42);
   color: #181a20;
@@ -1678,9 +1689,6 @@ body,
   top: 0;
   pointer-events: none;
   z-index: 2;
-}
-.beat-card {
-  z-index: 4;
 }
 .beat-card.connect-source {
   outline: 2.5px solid var(--accent);

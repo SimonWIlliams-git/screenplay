@@ -12,6 +12,3 @@ serde = { version = "1", features = ["derive", "rc"] }
 thiserror = "2"
 uuid = { version = "1", features = ["v4"] }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
-
-[dev-dependencies]
-pretty_assertions = "1"

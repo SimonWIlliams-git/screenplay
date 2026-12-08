@@ -105,7 +105,6 @@ interface PageEditorProps {
   onZoomDelta: (delta: number) => void;
   scrollToPageSignal: { pageLabel: string; nonce: number } | null;
   focusCaretSignal: { blockIndex: number; caretPos?: number; nonce: number } | null;
-  notesVersion?: number;
 }
 
 const PT_TO_PX_BASE = 96 / 72;
@@ -193,7 +192,6 @@ export const PageEditor: React.FC<PageEditorProps> = ({
   onZoomDelta,
   scrollToPageSignal,
   focusCaretSignal,
-  notesVersion = 0,
 }) => {
   const inlineRef = useRef<HTMLTextAreaElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
