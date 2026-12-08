@@ -234,6 +234,13 @@ export const ColorPickerDropdown: React.FC<ColorPickerDropdownProps> = React.mem
   const menuRef = useRef<HTMLDivElement | null>(null);
   const menuId = useId();
 
+  const closeMenu = (restoreFocus = false) => {
+    setOpen(false);
+    if (restoreFocus) {
+      triggerRef.current?.focus({ preventScroll: true });
+    }
+  };
+
   const computePosition = () => {
     const btn = triggerRef.current;
     if (!btn) return;
@@ -272,13 +279,14 @@ export const ColorPickerDropdown: React.FC<ColorPickerDropdownProps> = React.mem
         e.preventDefault();
         e.stopPropagation();
         e.stopImmediatePropagation();
-        setOpen(false);
+        closeMenu(true);
       }
     };
     const onScroll = (e: Event) => {
       const target = e.target as Node | null;
       if (menuRef.current && target && menuRef.current.contains(target)) return;
-      setOpen(false);
+      const hadFocus = Boolean(menuRef.current?.contains(document.activeElement));
+      closeMenu(hadFocus);
     };
     window.addEventListener("mousedown", onPointerDown, true);
     window.addEventListener("keydown", onKeyDown, true);
@@ -344,7 +352,7 @@ export const ColorPickerDropdown: React.FC<ColorPickerDropdownProps> = React.mem
                   className={`color-picker-option ${isSelected ? "selected" : ""}`}
                   onClick={() => {
                     onChange(opt.hex);
-                    setOpen(false);
+                    closeMenu(true);
                   }}
                 >
                   <span
@@ -366,7 +374,7 @@ export const ColorPickerDropdown: React.FC<ColorPickerDropdownProps> = React.mem
                   className={`color-picker-option ${safeValue === null ? "selected" : ""}`}
                   onClick={() => {
                     onChange(null);
-                    setOpen(false);
+                    closeMenu(true);
                   }}
                 >
                   <span className="color-picker-option-swatch empty" />

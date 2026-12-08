@@ -408,7 +408,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                     </span>
                     <button
                       className="mini-icon-btn"
-                      aria-label={language === "it" ? "Elimina tag" : "Delete tag"}
+                      title={t(language, "deleteTag")}
+                      aria-label={t(language, "deleteTag")}
                       onClick={(e) => {
                         e.stopPropagation();
                         onUpdateTags(tags.filter((x) => x.id !== tg.id));
@@ -463,7 +464,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                           <strong style={{ fontSize: 12 }}>{tg.text}</strong>
                           <button
                             className="mini-icon-btn"
-                            aria-label={language === "it" ? "Elimina tag" : "Delete tag"}
+                            title={t(language, "deleteTag")}
+                      aria-label={t(language, "deleteTag")}
                             onClick={(e) => {
                               e.stopPropagation();
                               onUpdateTags(tags.filter((x) => x.id !== tg.id));
@@ -579,7 +581,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                     <strong>{n.author || "Note"}</strong>
                     <button
                       className="mini-icon-btn"
-                      aria-label={language === "it" ? "Elimina nota" : "Delete note"}
+                      title={t(language, "deleteNote")}
+                      aria-label={t(language, "deleteNote")}
                       onClick={() => onDeleteNote(selectedBlockIndex, n.id)}
                     >
                       <Trash2 size={12} />

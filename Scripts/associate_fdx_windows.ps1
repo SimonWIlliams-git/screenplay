@@ -39,10 +39,13 @@ function Resolve-ScreenplayExe {
     param([string]$RequestedPath)
 
     if (-not [string]::IsNullOrWhiteSpace($RequestedPath)) {
-        if (Test-Path -LiteralPath $RequestedPath) {
-            return (Resolve-Path -LiteralPath $RequestedPath).Path
+        if (Test-Path -LiteralPath $RequestedPath -PathType Leaf) {
+            $resolved = Resolve-Path -LiteralPath $RequestedPath
+            if ($resolved.Provider.Name -eq "FileSystem" -and [System.IO.Path]::GetExtension($resolved.Path) -ieq ".exe") {
+                return $resolved.Path
+            }
         }
-        Write-Error "Executable not found at '$RequestedPath'."
+        Write-Error "Executable file (.exe) not found at '$RequestedPath'."
         exit 1
     }
 
@@ -57,7 +60,7 @@ function Resolve-ScreenplayExe {
     }
 
     foreach ($candidate in $candidates) {
-        if (Test-Path -LiteralPath $candidate) {
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
             return (Resolve-Path -LiteralPath $candidate).Path
         }
     }

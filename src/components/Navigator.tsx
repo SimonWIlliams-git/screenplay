@@ -308,8 +308,8 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
             <>
               <button
                 className="mini-icon-btn"
-                title="Move scene up"
-                aria-label="Move scene up"
+                title={t(language, "moveSceneUp")}
+                aria-label={t(language, "moveSceneUp")}
                 disabled={ord === 0}
                 onClick={() => onReorderScene(ord, ord - 1)}
               >
@@ -317,8 +317,8 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
               </button>
               <button
                 className="mini-icon-btn"
-                title="Move scene down"
-                aria-label="Move scene down"
+                title={t(language, "moveSceneDown")}
+                aria-label={t(language, "moveSceneDown")}
                 disabled={ord + 1 >= scenes.length}
                 onClick={() => onReorderScene(ord, ord + 1)}
               >
@@ -328,8 +328,8 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
           )}
           <button
             className="mini-icon-btn"
-            title={sc.omitted ? "Restore omitted scene" : "Mark scene OMITTED"}
-            aria-label={sc.omitted ? "Restore omitted scene" : "Mark scene OMITTED"}
+            title={sc.omitted ? t(language, "restoreOmittedScene") : t(language, "markSceneOmitted")}
+            aria-label={sc.omitted ? t(language, "restoreOmittedScene") : t(language, "markSceneOmitted")}
             onClick={() => onToggleOmitScene(sc.block_index)}
           >
             <Ban size={11} />
@@ -408,8 +408,8 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
               className="btn primary"
               style={{ padding: "4px 8px" }}
               onClick={handleAddBookmark}
-              title={language === "it" ? "Aggiungi segnalibro qui" : "Add bookmark at current block"}
-              aria-label={language === "it" ? "Aggiungi segnalibro qui" : "Add bookmark at current block"}
+              title={t(language, "addBookmarkHere")}
+              aria-label={t(language, "addBookmarkHere")}
             >
               <Plus size={13} />
             </button>
@@ -453,8 +453,8 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
                         e.stopPropagation();
                         onUpdateBookmarks(bookmarks.filter((b) => b.id !== bm.id));
                       }}
-                      title="Delete bookmark"
-                      aria-label="Delete bookmark"
+                      title={t(language, "deleteBookmark")}
+                      aria-label={t(language, "deleteBookmark")}
                     >
                       <Trash2 size={11} />
                     </button>
@@ -574,8 +574,8 @@ export const Navigator: React.FC<NavigatorProps> = React.memo(({
                   </span>
                   <button
                     className="mini-icon-btn"
-                    title="Delete folder"
-                    aria-label="Delete folder"
+                    title={t(language, "deleteFolder")}
+                    aria-label={t(language, "deleteFolder")}
                     onClick={(e) => {
                       e.stopPropagation();
                       onUpdateOutlineGroups(outlineGroups.filter((og) => og.id !== bucket.group!.id));

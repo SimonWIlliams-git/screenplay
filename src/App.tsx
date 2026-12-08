@@ -133,7 +133,7 @@ import {
   blockIdAt,
   paragraphPlainText,
 } from "./types";
-import { t } from "./i18n";
+import { I18nKey, t } from "./i18n";
 
 function countBlockWords(blk: ContentBlock): number {
   if (blk.kind === "Paragraph") {
@@ -810,13 +810,13 @@ export const App: React.FC = () => {
     onRequestClosePrompt: setPendingUnsavedAction,
   });
 
-  const guardUnsaved = (labelIt: string, labelEn: string, action: () => void | Promise<void>) => {
+  const guardUnsaved = (actionKey: I18nKey, action: () => void | Promise<void>) => {
     if (!dirty) {
       action();
       return;
     }
     setPendingUnsavedAction({
-      label: language === "it" ? labelIt : labelEn,
+      label: t(language, actionKey),
       run: action,
     });
   };
@@ -1129,7 +1129,7 @@ export const App: React.FC = () => {
           activateTabEntry(target, updated);
         }
         setPendingUnsavedAction({
-          label: latestRef.current.language === "it" ? "chiudere questa scheda" : "closing this tab",
+          label: t(latestRef.current.language, "closingTabAction"),
           run: () => {
             const cur = tabsRef.current;
             const idx = cur.findIndex((t) => t.id === tabId);
@@ -1156,7 +1156,7 @@ export const App: React.FC = () => {
   };
 
   const handleNewFromTemplate = (templateId: string) => {
-    guardUnsaved("creare un nuovo copione", "creating a new script", async () => {
+    guardUnsaved("creatingNewScriptAction", async () => {
       const originTabId = latestRef.current.activeTabId;
       const opSeq = ++docOpSeqRef.current;
       try {
@@ -1430,7 +1430,7 @@ export const App: React.FC = () => {
   }, []);
 
   const handleOpenFdx = () => {
-    guardUnsaved("aprire un altro file", "opening another file", async () => {
+    guardUnsaved("openingAnotherFileAction", async () => {
       const picked = await open({
         multiple: false,
         filters: [
@@ -2943,10 +2943,7 @@ export const App: React.FC = () => {
   };
 
   const handleGenerateCalibration = () => {
-    guardUnsaved(
-      "generare il copione di benchmark",
-      "generating the calibration benchmark script",
-      async () => {
+    guardUnsaved("generatingBenchmarkAction", async () => {
         try {
           const picked = await save({
             defaultPath: "pagination_test_suite.fdx",
@@ -3910,7 +3907,7 @@ export const App: React.FC = () => {
           backups={backups}
           language={language}
           onOpenPath={(p) =>
-            guardUnsaved("ripristinare questo file", "restoring this file", () => openFromPath(p))
+            guardUnsaved("restoringFileAction", () => openFromPath(p))
           }
           onClose={() => setShowBackupsModal(false)}
         />
@@ -4036,7 +4033,7 @@ export const App: React.FC = () => {
           }}
           onOpenRecentPath={(p) => {
             setShowWelcomeHub(false);
-            guardUnsaved("aprire questo file", "opening this file", () => openFromPath(p));
+            guardUnsaved("openingFileAction", () => openFromPath(p));
           }}
           onOpenBackups={() => {
             setShowWelcomeHub(false);

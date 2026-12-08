@@ -1,21 +1,36 @@
 use crate::model::*;
 use quick_xml::events::{BytesDecl, BytesEnd, BytesRef, BytesStart, BytesText, Event};
-use quick_xml::{Reader, Writer, XmlVersion};
+use quick_xml::{Reader, Writer};
 use std::io::Cursor;
 use thiserror::Error;
 
-pub(crate) fn resolve_xml_ref(r: &BytesRef<'_>) -> Option<String> {
-    if let Ok(Some(ch)) = r.resolve_char_ref() {
-        return Some(ch.to_string());
+fn resolve_xml_ref_strict(r: &BytesRef<'_>) -> Result<String, FdxError> {
+    match r.resolve_char_ref() {
+        Ok(Some(ch)) => return Ok(ch.to_string()),
+        Ok(None) => {}
+        Err(err) => {
+            return Err(FdxError::Invalid(format!(
+                "Invalid XML character reference '&{};': {}",
+                r.as_ref(),
+                err
+            )))
+        }
     }
     match r.as_ref() {
-        "amp" => Some("&".to_string()),
-        "lt" => Some("<".to_string()),
-        "gt" => Some(">".to_string()),
-        "quot" => Some("\"".to_string()),
-        "apos" => Some("'".to_string()),
-        _ => None,
+        "amp" => Ok("&".to_string()),
+        "lt" => Ok("<".to_string()),
+        "gt" => Ok(">".to_string()),
+        "quot" => Ok("\"".to_string()),
+        "apos" => Ok("'".to_string()),
+        other => Err(FdxError::Invalid(format!(
+            "Unresolved XML entity reference '&{};'",
+            other
+        ))),
     }
+}
+
+pub(crate) fn resolve_xml_ref(r: &BytesRef<'_>) -> Option<String> {
+    resolve_xml_ref_strict(r).ok()
 }
 
 #[derive(Debug, Error)]
@@ -35,7 +50,7 @@ pub enum FdxError {
 fn attr_str(e: &BytesStart<'_>, key: &str) -> Option<String> {
     for attr in e.attributes().flatten() {
         if attr.key.as_ref() == key {
-            if let Ok(v) = attr.normalized_value(XmlVersion::Implicit1_0) {
+            if let Ok(v) = quick_xml::escape::unescape(&attr.value) {
                 return Some(v.into_owned());
             }
         }
@@ -254,12 +269,11 @@ fn parse_paragraph(
                 }
             }
             Event::GeneralRef(r) => {
-                if let Some(decoded) = resolve_xml_ref(&r) {
-                    if in_script_note {
-                        current_note_text.push_str(&decoded);
-                    } else if let Some(run) = current_run.as_mut() {
-                        run.text.push_str(&decoded);
-                    }
+                let decoded = resolve_xml_ref_strict(&r)?;
+                if in_script_note {
+                    current_note_text.push_str(&decoded);
+                } else if let Some(run) = current_run.as_mut() {
+                    run.text.push_str(&decoded);
                 }
             }
             Event::End(e) => match e.name().as_ref() {
@@ -765,12 +779,11 @@ fn parse_paragraph_or_dual(
                 }
             }
             Event::GeneralRef(r) => {
-                if let Some(decoded) = resolve_xml_ref(&r) {
-                    if in_script_note {
-                        current_note_text.push_str(&decoded);
-                    } else if let Some(run) = current_run.as_mut() {
-                        run.text.push_str(&decoded);
-                    }
+                let decoded = resolve_xml_ref_strict(&r)?;
+                if in_script_note {
+                    current_note_text.push_str(&decoded);
+                } else if let Some(run) = current_run.as_mut() {
+                    run.text.push_str(&decoded);
                 }
             }
             Event::End(e) => match e.name().as_ref() {
@@ -1148,9 +1161,7 @@ fn parse_header_and_footer(
                 hf_text_buf.push_str(&t.xml10_content());
             }
             Event::GeneralRef(r) => {
-                if let Some(decoded) = resolve_xml_ref(&r) {
-                    hf_text_buf.push_str(&decoded);
-                }
+                hf_text_buf.push_str(&resolve_xml_ref_strict(&r)?);
             }
             Event::End(e) => {
                 flush_hf_text(
@@ -1196,9 +1207,7 @@ fn parse_title_page(reader: &mut Reader<&[u8]>, tp: &mut TitlePage) -> Result<()
                 current_line.push_str(&t.xml10_content());
             }
             Event::GeneralRef(r) if in_text => {
-                if let Some(decoded) = resolve_xml_ref(&r) {
-                    current_line.push_str(&decoded);
-                }
+                current_line.push_str(&resolve_xml_ref_strict(&r)?);
             }
             Event::End(e) => match e.name().as_ref() {
                 "Text" => in_text = false,
@@ -1387,9 +1396,7 @@ fn parse_smart_type(reader: &mut Reader<&[u8]>, st: &mut SmartTypeLists) -> Resu
                 current.push_str(&t.xml10_content());
             }
             Event::GeneralRef(r) if in_item => {
-                if let Some(decoded) = resolve_xml_ref(&r) {
-                    current.push_str(&decoded);
-                }
+                current.push_str(&resolve_xml_ref_strict(&r)?);
             }
             Event::End(e) => match e.name().as_ref() {
                 "Character" | "Extension" | "SceneIntro" | "Location" | "TimeOfDay"
@@ -2237,7 +2244,7 @@ mod tests {
 
     #[test]
     fn quick_xml_042_preserves_general_ref_entities_across_fdx_sections() {
-        let fdx = r#"<?xml version="1.0" encoding="UTF-8" standalone="no" ?>
+        let fdx = r##"<?xml version="1.0" encoding="UTF-8" standalone="no" ?>
 <FinalDraft DocumentType="Script" Template="No" Version="5">
   <Content>
     <Paragraph Type="Action">
@@ -2257,8 +2264,12 @@ mod tests {
   <SmartType>
     <Characters><Character>A&amp;R EXEC</Character></Characters>
   </SmartType>
+  <ScreenplayMeta>
+    <Beat ID="b1" Title="Opening" Body="First
+Second &amp; Third" Color="#FFF3B0" X="10" Y="20" Width="260" />
+  </ScreenplayMeta>
   <CustomVendorData>Keep &amp; preserve &lt;tag&gt;</CustomVendorData>
-</FinalDraft>"#;
+</FinalDraft>"##;
 
         let doc = parse_fdx(fdx).expect("parse fdx with entities");
         let ContentBlock::Paragraph(p) = &doc.blocks[0] else {
@@ -2270,6 +2281,8 @@ mod tests {
         assert_eq!(doc.header_and_footer.footer_text, "A & B");
         assert_eq!(doc.title_page.title, "ROCK & ROLL");
         assert!(doc.smart_type.characters.iter().any(|c| c == "A&R EXEC"));
+        assert_eq!(doc.beats.len(), 1);
+        assert_eq!(doc.beats[0].body, "First\nSecond & Third");
         assert!(doc
             .preserved_xml_sections
             .iter()
@@ -2282,5 +2295,11 @@ mod tests {
         };
         assert_eq!(p2.plain_text(), "Tom & Jerry <1> \"hi\" 'ok' — end");
         assert_eq!(p2.notes[0].text, "Check & verify — now");
+
+        let bad_entity = r#"<?xml version="1.0" encoding="UTF-8" ?>
+<FinalDraft DocumentType="Script" Template="No" Version="5">
+  <Content><Paragraph Type="Action"><Text>A&vendor;B</Text></Paragraph></Content>
+</FinalDraft>"#;
+        assert!(parse_fdx(bad_entity).is_err());
     }
 }
