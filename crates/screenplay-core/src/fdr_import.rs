@@ -74,7 +74,11 @@ pub fn import_fdr(bytes: &[u8]) -> Result<Document, String> {
     // Take the highest-scoring screenplay stream. If the script was split across multiple zlib
     // streams of comparable script-like density, keep only the best contiguous stream (avoiding
     // duplicating raw vs inflated buffers or mixing in SmartType tables).
-    let best_lines = candidates.into_iter().next().map(|(_, l)| l).unwrap_or_default();
+    let best_lines = candidates
+        .into_iter()
+        .next()
+        .map(|(_, l)| l)
+        .unwrap_or_default();
 
     let mut doc = build_screenplay_from_lines(&best_lines);
     if doc.blocks.is_empty() {

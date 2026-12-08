@@ -91,7 +91,11 @@ pub fn import_pdf(pdf_bytes: &[u8]) -> Result<Document, String> {
             a.y_in
                 .partial_cmp(&b.y_in)
                 .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.x_in.partial_cmp(&b.x_in).unwrap_or(std::cmp::Ordering::Equal))
+                .then_with(|| {
+                    a.x_in
+                        .partial_cmp(&b.x_in)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
         });
 
         let rows: Vec<PdfRow> = group_fragments_into_rows(frags)
@@ -117,24 +121,25 @@ pub fn import_pdf(pdf_bytes: &[u8]) -> Result<Document, String> {
         let mut inside_paren = false;
         let mut active_dual: Option<(Vec<StyledLine>, Vec<StyledLine>, f64)> = None;
 
-        let flush_dual = |doc: &mut Document,
-                          active: &mut Option<(Vec<StyledLine>, Vec<StyledLine>, f64)>| {
-            if let Some((left_lines, right_lines, _)) = active.take() {
-                let left = build_dual_column_paragraphs(left_lines);
-                let right = build_dual_column_paragraphs(right_lines);
-                if !left.is_empty() && !right.is_empty() {
-                    doc.blocks.push(ContentBlock::DualDialogue(DualDialogueBlock {
-                        id: uuid::Uuid::new_v4().to_string(),
-                        left,
-                        right,
-                    }));
-                } else {
-                    for p in left.into_iter().chain(right) {
-                        doc.blocks.push(ContentBlock::Paragraph(p));
+        let flush_dual =
+            |doc: &mut Document, active: &mut Option<(Vec<StyledLine>, Vec<StyledLine>, f64)>| {
+                if let Some((left_lines, right_lines, _)) = active.take() {
+                    let left = build_dual_column_paragraphs(left_lines);
+                    let right = build_dual_column_paragraphs(right_lines);
+                    if !left.is_empty() && !right.is_empty() {
+                        doc.blocks
+                            .push(ContentBlock::DualDialogue(DualDialogueBlock {
+                                id: uuid::Uuid::new_v4().to_string(),
+                                left,
+                                right,
+                            }));
+                    } else {
+                        for p in left.into_iter().chain(right) {
+                            doc.blocks.push(ContentBlock::Paragraph(p));
+                        }
                     }
                 }
-            }
-        };
+            };
 
         let mut seen_body_row_on_page = false;
         for row in rows {
@@ -165,7 +170,8 @@ pub fn import_pdf(pdf_bytes: &[u8]) -> Result<Document, String> {
                                 *last_y = rvec.last().map(|x| x.y_in).unwrap_or(*last_y);
                                 prev_y = Some(*last_y);
                                 continue;
-                            } else if line.x_in >= 1.40 && line.x_in < 4.20 && line.text.len() <= 34 {
+                            } else if line.x_in >= 1.40 && line.x_in < 4.20 && line.text.len() <= 34
+                            {
                                 lvec.push(line);
                                 *last_y = lvec.last().map(|x| x.y_in).unwrap_or(*last_y);
                                 prev_y = Some(*last_y);
@@ -301,7 +307,11 @@ fn group_fragments_into_rows(frags: Vec<PdfStyledFragment>) -> Vec<PdfRow> {
 
     let mut rows = Vec::new();
     for (row_y, mut row_frags) in clustered {
-        row_frags.sort_by(|a, b| a.x_in.partial_cmp(&b.x_in).unwrap_or(std::cmp::Ordering::Equal));
+        row_frags.sort_by(|a, b| {
+            a.x_in
+                .partial_cmp(&b.x_in)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
 
         // Detect Dual Dialogue split: wide horizontal gap (>= 0.48") between left col (< 4.2")
         // and right col (>= 4.45") where right col is real dialogue/character text (not page/scene #).
@@ -445,7 +455,11 @@ fn build_dual_column_paragraphs(lines: Vec<StyledLine>) -> Vec<Paragraph> {
     for (idx, ln) in lines.into_iter().enumerate() {
         let trimmed = ln.text.trim();
         let upper = trimmed.to_uppercase();
-        let el = if idx == 0 && trimmed == upper && trimmed.chars().any(|c| c.is_alphabetic()) && !trimmed.starts_with('(') {
+        let el = if idx == 0
+            && trimmed == upper
+            && trimmed.chars().any(|c| c.is_alphabetic())
+            && !trimmed.starts_with('(')
+        {
             ElementType::Character
         } else if trimmed.starts_with('(') {
             ElementType::Parenthetical
@@ -561,7 +575,11 @@ fn detect_repeated_running_headers_footers(
             a.y_in
                 .partial_cmp(&b.y_in)
                 .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.x_in.partial_cmp(&b.x_in).unwrap_or(std::cmp::Ordering::Equal))
+                .then_with(|| {
+                    a.x_in
+                        .partial_cmp(&b.x_in)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
         });
         let mut seen_on_page = std::collections::HashSet::new();
         for row in group_fragments_into_rows(sorted) {

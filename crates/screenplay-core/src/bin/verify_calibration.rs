@@ -63,8 +63,8 @@ fn main() {
                     );
                 }
             }
-            let ref_pages =
-                screenplay_core::calibration::extract_pdf_page_lines(&pdf).unwrap_or_else(|e| {
+            let ref_pages = screenplay_core::calibration::extract_pdf_page_lines(&pdf)
+                .unwrap_or_else(|e| {
                     eprintln!("PDF extraction failed: {}", e);
                     std::process::exit(1);
                 });

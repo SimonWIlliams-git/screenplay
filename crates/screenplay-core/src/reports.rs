@@ -83,12 +83,7 @@ pub fn generate_reports_from_layout(doc: &Document, layout: &LayoutDocument) -> 
                 current_speaker = None;
             }
             ElementType::Character => {
-                let name = txt
-                    .split('(')
-                    .next()
-                    .unwrap_or("")
-                    .trim()
-                    .to_uppercase();
+                let name = txt.split('(').next().unwrap_or("").trim().to_uppercase();
                 if !name.is_empty() {
                     *char_speeches.entry(name.clone()).or_insert(0) += 1;
                     char_scenes
@@ -240,10 +235,7 @@ fn parse_slugline(heading: &str) -> (String, String, String) {
 
 fn csv_escape(s: &str) -> String {
     // Neutralize Excel / LibreOffice / Google Sheets CSV formula injection (DDE, =, +, -, @)
-    let first_non_ws = s
-        .trim_start_matches([' ', '\t', '\r', '\n'])
-        .chars()
-        .next();
+    let first_non_ws = s.trim_start_matches([' ', '\t', '\r', '\n']).chars().next();
     let starts_formula = match first_non_ws {
         Some('=' | '+' | '@' | '|') => true,
         Some('-') => s.trim().parse::<f64>().is_err(),
@@ -302,7 +294,9 @@ pub fn reports_to_csv(reports: &ProductionReports, section: &str) -> String {
             }
         }
         _ => {
-            out.push_str("SceneNumber,IntExt,Location,TimeOfDay,Page,LengthEighths,Characters,Heading\n");
+            out.push_str(
+                "SceneNumber,IntExt,Location,TimeOfDay,Page,LengthEighths,Characters,Heading\n",
+            );
             for s in &reports.scenes {
                 out.push_str(&format!(
                     "{},{},{},{},{},{},{},{}\n",
@@ -322,10 +316,7 @@ pub fn reports_to_csv(reports: &ProductionReports, section: &str) -> String {
 }
 
 /// Pre-bucket `doc.tags` by scene ordinal in O(B + T log S) instead of O(S × T × B).
-fn bucket_tags_by_scene<'a>(
-    doc: &'a Document,
-    layout: &LayoutDocument,
-) -> Vec<Vec<&'a ScriptTag>> {
+fn bucket_tags_by_scene<'a>(doc: &'a Document, layout: &LayoutDocument) -> Vec<Vec<&'a ScriptTag>> {
     let mut buckets: Vec<Vec<&'a ScriptTag>> = vec![Vec::new(); layout.scenes.len()];
     if layout.scenes.is_empty() || doc.tags.is_empty() {
         return buckets;
@@ -379,7 +370,12 @@ pub fn breakdown_to_csv(doc: &Document, layout: &LayoutDocument) -> String {
 
         // Also auto-include speaking Cast from this scene
         let mut seen_cast = std::collections::BTreeSet::new();
-        for blk in doc.blocks.iter().take(next_blk.min(doc.blocks.len())).skip(sc.block_index) {
+        for blk in doc
+            .blocks
+            .iter()
+            .take(next_blk.min(doc.blocks.len()))
+            .skip(sc.block_index)
+        {
             match blk {
                 ContentBlock::Paragraph(p) if p.element_type == ElementType::Character => {
                     let name = p
@@ -475,7 +471,12 @@ pub fn breakdown_to_movie_magic_sex(doc: &Document, layout: &LayoutDocument) -> 
                 .or_default()
                 .insert(tg.text.clone());
         }
-        for blk in doc.blocks.iter().take(next_blk.min(doc.blocks.len())).skip(sc.block_index) {
+        for blk in doc
+            .blocks
+            .iter()
+            .take(next_blk.min(doc.blocks.len()))
+            .skip(sc.block_index)
+        {
             match blk {
                 ContentBlock::Paragraph(p) => {
                     if p.element_type == ElementType::Character {

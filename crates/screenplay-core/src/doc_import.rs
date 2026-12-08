@@ -87,7 +87,8 @@ where
             let Some(local_hdr_end) = local_off.checked_add(30) else {
                 return Err("Corrupt local file offset in ZIP archive.".to_string());
             };
-            if local_hdr_end > zip_bytes.len() || &zip_bytes[local_off..local_off + 4] != b"PK\x03\x04"
+            if local_hdr_end > zip_bytes.len()
+                || &zip_bytes[local_off..local_off + 4] != b"PK\x03\x04"
             {
                 return Err("Corrupt local file header in ZIP archive.".to_string());
             }

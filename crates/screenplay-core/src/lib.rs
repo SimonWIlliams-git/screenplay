@@ -52,10 +52,17 @@ mod tests {
     fn us_letter_normal_is_54_lines_per_page() {
         let layout = PageLayout::us_letter_fd13();
         assert_eq!(max_lines_per_page(&layout), 54);
-        assert_eq!(max_chars_for_width(&PageLayout {
-            font_profile: FontProfile::StrictTypewriter10Cpi,
-            ..layout.clone()
-        }, 6.0, 12.0), 60);
+        assert_eq!(
+            max_chars_for_width(
+                &PageLayout {
+                    font_profile: FontProfile::StrictTypewriter10Cpi,
+                    ..layout.clone()
+                },
+                6.0,
+                12.0
+            ),
+            60
+        );
     }
 
     #[test]
@@ -168,7 +175,10 @@ mod tests {
         let after = paginate(&doc);
         let labels: Vec<&str> = after.pages.iter().map(|p| p.label.as_str()).collect();
         assert_eq!(labels, vec!["1", "1A", "2"]);
-        assert_eq!(after.pages[2].lines[0].text, "INT. PAGE TWO LANDMARK - NIGHT");
+        assert_eq!(
+            after.pages[2].lines[0].text,
+            "INT. PAGE TWO LANDMARK - NIGHT"
+        );
     }
 
     #[test]
@@ -185,8 +195,8 @@ mod tests {
         assert!(pdf_bytes.starts_with(b"%PDF-1.4"));
 
         // Self-verify our own PDF extractor & parity checker against our deterministic PDF!
-        let report = compare_layout_with_reference_pdf(&layout, &pdf_bytes)
-            .expect("calibration comparison");
+        let report =
+            compare_layout_with_reference_pdf(&layout, &pdf_bytes).expect("calibration comparison");
         assert_eq!(report.screenplay_pages, report.reference_pages);
         assert_eq!(report.page_42_matches, Some(true));
         assert_eq!(report.parity_percentage, 100.0);
@@ -433,9 +443,16 @@ mod tests {
         let layout2 = paginate(&doc);
         let delta = crate::paginator::diff_layout(Some(&layout1), &layout2);
         assert_eq!(delta.total_pages, layout1.total_pages);
-        assert_eq!(delta.changed_pages.len(), 1, "Only page 1 should be in LayoutDelta");
+        assert_eq!(
+            delta.changed_pages.len(),
+            1,
+            "Only page 1 should be in LayoutDelta"
+        );
         assert_eq!(delta.changed_pages[0].0, 0);
-        assert!(delta.scenes.is_none(), "Unchanged scenes should be omitted from LayoutDelta");
+        assert!(
+            delta.scenes.is_none(),
+            "Unchanged scenes should be omitted from LayoutDelta"
+        );
     }
 
     #[test]
@@ -572,7 +589,10 @@ mod tests {
         p1.runs = vec![
             TextRun {
                 text: "ALPHA ".into(),
-                style: TextStyle { bold: true, ..Default::default() },
+                style: TextStyle {
+                    bold: true,
+                    ..Default::default()
+                },
                 revision_id: None,
                 color: None,
                 font: None,
@@ -602,7 +622,14 @@ mod tests {
     #[test]
     fn tier2_templates_breakdown_single_rev_pdf_docx_rtf_and_pdf_dual_styles_work() {
         // 1. Verify all 6 writing templates
-        for tpl in ["feature", "feature_a4", "sitcom", "stageplay", "comic", "av_doc"] {
+        for tpl in [
+            "feature",
+            "feature_a4",
+            "sitcom",
+            "stageplay",
+            "comic",
+            "av_doc",
+        ] {
             let d = Document::new_from_template(tpl);
             assert!(!d.blocks.is_empty());
             let lay = paginate(&d);
@@ -692,7 +719,9 @@ mod tests {
         );
         let pink_pages = extract_pdf_page_lines(&pink_pdf).expect("extract pink pdf lines");
         assert_eq!(pink_pages.len(), 1);
-        assert!(pink_pages[0].iter().any(|l| l.contains("Pink revision line")));
+        assert!(pink_pages[0]
+            .iter()
+            .any(|l| l.contains("Pink revision line")));
 
         // 5. RTF import with bold, italic & accented chars
         let rtf = br"{\rtf1\ansi {\fonttbl{\f0 Courier;}} INT. CAFF\'c8 - DAY\par \b Bold action\b0  and \i italic beat\i0 .\par ELENA\par Ciao!\par}";
@@ -703,8 +732,14 @@ mod tests {
             assert!(p.plain_text().contains("CAFFÈ"));
         }
         if let ContentBlock::Paragraph(p) = &rtf_doc.blocks[1] {
-            assert!(p.runs.iter().any(|r| r.style.bold && r.text.contains("Bold action")));
-            assert!(p.runs.iter().any(|r| r.style.italic && r.text.contains("italic beat")));
+            assert!(p
+                .runs
+                .iter()
+                .any(|r| r.style.bold && r.text.contains("Bold action")));
+            assert!(p
+                .runs
+                .iter()
+                .any(|r| r.style.italic && r.text.contains("italic beat")));
         }
 
         // 6. PDF import reconstructing BOTH Dual Dialogue AND Bold/Italic styles
@@ -714,7 +749,10 @@ mod tests {
         styled_act.runs = vec![
             TextRun {
                 text: "SUDDENLY ".into(),
-                style: TextStyle { bold: true, ..Default::default() },
+                style: TextStyle {
+                    bold: true,
+                    ..Default::default()
+                },
                 font: None,
                 size: None,
                 color: None,
@@ -722,7 +760,10 @@ mod tests {
             },
             TextRun {
                 text: "a quiet whisper.".into(),
-                style: TextStyle { italic: true, ..Default::default() },
+                style: TextStyle {
+                    italic: true,
+                    ..Default::default()
+                },
                 font: None,
                 size: None,
                 color: None,
@@ -730,17 +771,18 @@ mod tests {
             },
         ];
         ddoc.blocks.push(ContentBlock::Paragraph(styled_act));
-        ddoc.blocks.push(ContentBlock::DualDialogue(DualDialogueBlock {
-            id: "dd-pdf".into(),
-            left: vec![
-                Paragraph::new(ElementType::Character, "MARCO"),
-                Paragraph::new(ElementType::Dialogue, "Don't touch the wire!"),
-            ],
-            right: vec![
-                Paragraph::new(ElementType::Character, "ANNA"),
-                Paragraph::new(ElementType::Dialogue, "Already cutting the red one!"),
-            ],
-        }));
+        ddoc.blocks
+            .push(ContentBlock::DualDialogue(DualDialogueBlock {
+                id: "dd-pdf".into(),
+                left: vec![
+                    Paragraph::new(ElementType::Character, "MARCO"),
+                    Paragraph::new(ElementType::Dialogue, "Don't touch the wire!"),
+                ],
+                right: vec![
+                    Paragraph::new(ElementType::Character, "ANNA"),
+                    Paragraph::new(ElementType::Dialogue, "Already cutting the red one!"),
+                ],
+            }));
         let pdf_buf = export_pdf(&ddoc);
         let imported_pdf = crate::pdf_import::import_pdf(&pdf_buf).expect("import styled dual pdf");
         assert!(imported_pdf
@@ -748,7 +790,8 @@ mod tests {
             .iter()
             .any(|b| matches!(b, ContentBlock::DualDialogue(_))));
         assert!(imported_pdf.blocks.iter().any(|b| match b {
-            ContentBlock::Paragraph(p) => p.runs.iter().any(|r| r.style.bold) && p.runs.iter().any(|r| r.style.italic),
+            ContentBlock::Paragraph(p) =>
+                p.runs.iter().any(|r| r.style.bold) && p.runs.iter().any(|r| r.style.italic),
             _ => false,
         }));
     }
@@ -774,12 +817,24 @@ mod tests {
         });
 
         // Insert 2 new blocks at the very top of the script!
-        doc.blocks.insert(0, ContentBlock::Paragraph(Paragraph::new(ElementType::Action, "NEW OPENING 1")));
-        doc.blocks.insert(0, ContentBlock::Paragraph(Paragraph::new(ElementType::Action, "NEW OPENING 2")));
+        doc.blocks.insert(
+            0,
+            ContentBlock::Paragraph(Paragraph::new(ElementType::Action, "NEW OPENING 1")),
+        );
+        doc.blocks.insert(
+            0,
+            ContentBlock::Paragraph(Paragraph::new(ElementType::Action, "NEW OPENING 2")),
+        );
 
         // Resolved live index must automatically shift from 1 -> 3!
-        assert_eq!(doc.resolve_block_index(doc.bookmarks[0].paragraph_id.as_deref(), 1), 3);
-        assert_eq!(doc.resolve_block_index(doc.tags[0].paragraph_id.as_deref(), 1), 3);
+        assert_eq!(
+            doc.resolve_block_index(doc.bookmarks[0].paragraph_id.as_deref(), 1),
+            3
+        );
+        assert_eq!(
+            doc.resolve_block_index(doc.tags[0].paragraph_id.as_deref(), 1),
+            3
+        );
 
         // Serializing & reloading FDX persists the updated index (3) and re-hydrates paragraph_id cleanly!
         let fdx = serialize_fdx(&doc).expect("serialize anchored");
@@ -854,8 +909,14 @@ mod tests {
             assert_eq!(p0.element_type, ElementType::SceneHeading);
         }
         if let ContentBlock::Paragraph(p1) = &docx_doc.blocks[1] {
-            assert!(p1.runs.iter().any(|r| r.style.bold && r.text.contains("FLASH!")));
-            assert!(p1.runs.iter().any(|r| r.style.italic && r.text.contains("Silent smoke")));
+            assert!(p1
+                .runs
+                .iter()
+                .any(|r| r.style.bold && r.text.contains("FLASH!")));
+            assert!(p1
+                .runs
+                .iter()
+                .any(|r| r.style.italic && r.text.contains("Silent smoke")));
         }
         if let ContentBlock::Paragraph(p2) = &docx_doc.blocks[2] {
             assert_eq!(p2.element_type, ElementType::Character);
@@ -870,25 +931,37 @@ mod tests {
         // 1. Word-level Visual Diff + Diff PDF
         let mut baseline = Document::new_us_letter_screenplay();
         baseline.blocks = vec![
-            ContentBlock::Paragraph(Paragraph::new(ElementType::SceneHeading, "INT. STUDIO - DAY")),
+            ContentBlock::Paragraph(Paragraph::new(
+                ElementType::SceneHeading,
+                "INT. STUDIO - DAY",
+            )),
             ContentBlock::Paragraph(Paragraph::new(
                 ElementType::Action,
                 "Elena opens the dusty red folder slowly.",
             )),
             ContentBlock::Paragraph(Paragraph::new(ElementType::Character, "ELENA")),
-            ContentBlock::Paragraph(Paragraph::new(ElementType::Dialogue, "This is old dialogue.")),
+            ContentBlock::Paragraph(Paragraph::new(
+                ElementType::Dialogue,
+                "This is old dialogue.",
+            )),
             ContentBlock::Paragraph(Paragraph::new(ElementType::Action, "Deleted beat line.")),
         ];
 
         let mut current = baseline.clone();
         current.blocks = vec![
-            ContentBlock::Paragraph(Paragraph::new(ElementType::SceneHeading, "INT. STUDIO - DAY")),
+            ContentBlock::Paragraph(Paragraph::new(
+                ElementType::SceneHeading,
+                "INT. STUDIO - DAY",
+            )),
             ContentBlock::Paragraph(Paragraph::new(
                 ElementType::Action,
                 "Elena opens the blue leather folder rapidly — €500, Łódź, Ωμέγα.",
             )),
             ContentBlock::Paragraph(Paragraph::new(ElementType::Character, "ELENA")),
-            ContentBlock::Paragraph(Paragraph::new(ElementType::Dialogue, "This is old dialogue.")),
+            ContentBlock::Paragraph(Paragraph::new(
+                ElementType::Dialogue,
+                "This is old dialogue.",
+            )),
             ContentBlock::Paragraph(Paragraph::new(ElementType::Transition, "CUT TO:")),
         ];
 
@@ -918,7 +991,10 @@ mod tests {
         assert!(diff_pdf.len() > 800 && diff_pdf.len() < 80_000);
         if crate::pdf_ttf::EmbeddedCourierFamily::load_system_courier().is_some() {
             let s = String::from_utf8_lossy(&diff_pdf);
-            assert!(s.contains("FCDREG+"), "Diff PDF must embed subsetted TrueType Courier");
+            assert!(
+                s.contains("FCDREG+"),
+                "Diff PDF must embed subsetted TrueType Courier"
+            );
             assert!(s.contains("/Identity-H") && s.contains("/ToUnicode"));
         }
 
@@ -1076,7 +1152,11 @@ ET\n",
             b"3 0 obj\n<< /Type /Font /Subtype /Type0 /BaseFont /Courier /Encoding /Identity-H /ToUnicode 4 0 R >>\nendobj\n",
         );
         pdf.extend_from_slice(
-            format!("4 0 obj\n<< /Length {} /Filter /FlateDecode >>\nstream\n", cmap_f1.len()).as_bytes(),
+            format!(
+                "4 0 obj\n<< /Length {} /Filter /FlateDecode >>\nstream\n",
+                cmap_f1.len()
+            )
+            .as_bytes(),
         );
         pdf.extend_from_slice(&cmap_f1);
         pdf.extend_from_slice(b"\nendstream\nendobj\n");
@@ -1084,7 +1164,11 @@ ET\n",
             b"5 0 obj\n<< /Type /Font /Subtype /Type0 /BaseFont /Courier /Encoding /Identity-H /ToUnicode 6 0 R >>\nendobj\n",
         );
         pdf.extend_from_slice(
-            format!("6 0 obj\n<< /Length {} /Filter /FlateDecode >>\nstream\n", cmap_f2.len()).as_bytes(),
+            format!(
+                "6 0 obj\n<< /Length {} /Filter /FlateDecode >>\nstream\n",
+                cmap_f2.len()
+            )
+            .as_bytes(),
         );
         pdf.extend_from_slice(&cmap_f2);
         pdf.extend_from_slice(b"\nendstream\nendobj\n");
@@ -1092,7 +1176,11 @@ ET\n",
             b"7 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>\nendobj\n",
         );
         pdf.extend_from_slice(
-            format!("8 0 obj\n<< /Length {} /Filter /FlateDecode >>\nstream\n", page_content.len()).as_bytes(),
+            format!(
+                "8 0 obj\n<< /Length {} /Filter /FlateDecode >>\nstream\n",
+                page_content.len()
+            )
+            .as_bytes(),
         );
         pdf.extend_from_slice(&page_content);
         pdf.extend_from_slice(b"\nendstream\nendobj\n");
@@ -1107,7 +1195,8 @@ ET\n",
         pdf.extend_from_slice(b"\nendstream\nendobj\n");
         pdf.extend_from_slice(b"trailer\n<< /Root 1 0 R >>\n%%EOF\n");
 
-        let imported = crate::pdf_import::import_pdf(&pdf).expect("import PDF 1.5 ObjStm + Td + bfrange array");
+        let imported = crate::pdf_import::import_pdf(&pdf)
+            .expect("import PDF 1.5 ObjStm + Td + bfrange array");
         let texts: Vec<(ElementType, String)> = imported
             .blocks
             .iter()
@@ -1116,19 +1205,45 @@ ET\n",
                 _ => None,
             })
             .collect();
-        assert_eq!(texts.len(), 4, "expected 4 reconstructed screenplay blocks, got {:?}", texts);
-        assert_eq!(texts[0], (ElementType::SceneHeading, "INT. JURY ROOM - DAY".to_string()));
-        assert_eq!(texts[1], (ElementType::Action, "Twelve jurors sit in silence.".to_string()));
+        assert_eq!(
+            texts.len(),
+            4,
+            "expected 4 reconstructed screenplay blocks, got {:?}",
+            texts
+        );
+        assert_eq!(
+            texts[0],
+            (
+                ElementType::SceneHeading,
+                "INT. JURY ROOM - DAY".to_string()
+            )
+        );
+        assert_eq!(
+            texts[1],
+            (
+                ElementType::Action,
+                "Twelve jurors sit in silence.".to_string()
+            )
+        );
         assert_eq!(texts[2], (ElementType::Character, "JURY".to_string()));
         assert_eq!(texts[3], (ElementType::Dialogue, "NOT!".to_string()));
 
         // 2. Round-trip our own embedded Unicode TrueType subsetted PDF back through import_pdf!
         let mut src = Document::new_us_letter_screenplay();
         src.blocks = vec![
-            ContentBlock::Paragraph(Paragraph::new(ElementType::SceneHeading, "INT. ASTRONAVE - NOTTE")),
-            ContentBlock::Paragraph(Paragraph::new(ElementType::Action, "Silenzio assoluto. Luci blu.")),
+            ContentBlock::Paragraph(Paragraph::new(
+                ElementType::SceneHeading,
+                "INT. ASTRONAVE - NOTTE",
+            )),
+            ContentBlock::Paragraph(Paragraph::new(
+                ElementType::Action,
+                "Silenzio assoluto. Luci blu.",
+            )),
             ContentBlock::Paragraph(Paragraph::new(ElementType::Character, "HAL")),
-            ContentBlock::Paragraph(Paragraph::new(ElementType::Dialogue, "Mi dispiace Dave, temo di non poterlo fare.")),
+            ContentBlock::Paragraph(Paragraph::new(
+                ElementType::Dialogue,
+                "Mi dispiace Dave, temo di non poterlo fare.",
+            )),
         ];
         let lay = paginate(&src);
         let opts = PdfExportOptions {
@@ -1162,7 +1277,8 @@ ET\n",
             nasty_rtf.push('}');
         }
         nasty_rtf.push('}');
-        let rtf_doc = crate::doc_import::import_rtf(nasty_rtf.as_bytes()).expect("malformed rtf safe");
+        let rtf_doc =
+            crate::doc_import::import_rtf(nasty_rtf.as_bytes()).expect("malformed rtf safe");
         assert!(!rtf_doc.blocks.is_empty());
 
         // 2. Malformed PDF with huge `/Length` integer overflow & deep `/Pages` tree must NOT panic
@@ -1205,11 +1321,23 @@ ET\n",
         let lay = paginate(&doc);
         let reps = crate::reports::generate_reports_from_layout(&doc, &lay);
         let char_csv = crate::reports::reports_to_csv(&reps, "characters");
-        assert!(char_csv.contains("'+1+1"), "expected neutralized + formula: {}", char_csv);
+        assert!(
+            char_csv.contains("'+1+1"),
+            "expected neutralized + formula: {}",
+            char_csv
+        );
         let loc_csv = crate::reports::reports_to_csv(&reps, "locations");
-        assert!(loc_csv.contains("'=HYPERLINK"), "expected neutralized = formula: {}", loc_csv);
+        assert!(
+            loc_csv.contains("'=HYPERLINK"),
+            "expected neutralized = formula: {}",
+            loc_csv
+        );
         let bd_csv = crate::reports::breakdown_to_csv(&doc, &lay);
-        assert!(bd_csv.contains("'@SUM(1,1)"), "expected neutralized @ formula: {}", bd_csv);
+        assert!(
+            bd_csv.contains("'@SUM(1,1)"),
+            "expected neutralized @ formula: {}",
+            bd_csv
+        );
     }
 
     #[test]
@@ -1411,11 +1539,21 @@ ET\n",
 
         let doc1 = crate::fdr_import::import_fdr(&fd5).expect("import uncompressed FD5!");
         assert_eq!(doc1.blocks.len(), 7);
-        assert!(matches!(&doc1.blocks[0], ContentBlock::Paragraph(p) if p.element_type == ElementType::Transition));
-        assert!(matches!(&doc1.blocks[1], ContentBlock::Paragraph(p) if p.element_type == ElementType::SceneHeading && p.plain_text() == "INT. OLD EDITING BAY - NIGHT"));
-        assert!(matches!(&doc1.blocks[3], ContentBlock::Paragraph(p) if p.element_type == ElementType::Character && p.plain_text() == "MARA"));
-        assert!(matches!(&doc1.blocks[4], ContentBlock::Paragraph(p) if p.element_type == ElementType::Parenthetical));
-        assert!(matches!(&doc1.blocks[5], ContentBlock::Paragraph(p) if p.element_type == ElementType::Dialogue));
+        assert!(
+            matches!(&doc1.blocks[0], ContentBlock::Paragraph(p) if p.element_type == ElementType::Transition)
+        );
+        assert!(
+            matches!(&doc1.blocks[1], ContentBlock::Paragraph(p) if p.element_type == ElementType::SceneHeading && p.plain_text() == "INT. OLD EDITING BAY - NIGHT")
+        );
+        assert!(
+            matches!(&doc1.blocks[3], ContentBlock::Paragraph(p) if p.element_type == ElementType::Character && p.plain_text() == "MARA")
+        );
+        assert!(
+            matches!(&doc1.blocks[4], ContentBlock::Paragraph(p) if p.element_type == ElementType::Parenthetical)
+        );
+        assert!(
+            matches!(&doc1.blocks[5], ContentBlock::Paragraph(p) if p.element_type == ElementType::Dialogue)
+        );
 
         // Verify direct conversion from legacy `.fdr` to modern `.fdx` XML and `.pdf`!
         let fdx_xml = serialize_fdx(&doc1).expect("export .fdr to .fdx");
@@ -1638,7 +1776,10 @@ ET\n",
         assert!(!bw_streams.contains("0.667 0.067 0.333 rg"));
 
         // 3. Filename sanitization & watermark formatting safety
-        assert_eq!(sanitize_pdf_filename_stem("../../evil:name*?.pdf"), "evil name .pdf");
+        assert_eq!(
+            sanitize_pdf_filename_stem("../../evil:name*?.pdf"),
+            "evil name .pdf"
+        );
         assert_eq!(sanitize_pdf_filename_stem("CON"), "CON_copy");
         assert_eq!(
             format_batch_watermark("CONFIDENTIAL - {NAME}", "Alice", Some("2026-12-01")),
@@ -1701,7 +1842,10 @@ ET\n",
         let fresh = Document::new_from_custom_preset(&preset);
         assert_eq!(fresh.page_layout.preset, PaperSizePreset::A4);
         assert!(fresh.page_layout.show_scene_numbers);
-        assert_eq!(fresh.mores_and_continueds.dialogue_bottom_text, "(CONTINUA)");
+        assert_eq!(
+            fresh.mores_and_continueds.dialogue_bottom_text,
+            "(CONTINUA)"
+        );
         assert_eq!(fresh.header_and_footer.header_left_text, "BOZZA A4");
         assert!(!fresh.revisions.show_text_colors);
 
@@ -1852,8 +1996,8 @@ ET\n",
         ));
 
         // Raw .osf XML also imports directly
-        let osf_direct = crate::osf_highland_import::import_fadein(osf_xml.as_bytes())
-            .expect("import raw .osf");
+        let osf_direct =
+            crate::osf_highland_import::import_fadein(osf_xml.as_bytes()).expect("import raw .osf");
         assert_eq!(osf_direct.blocks.len(), fdoc.blocks.len());
 
         // 2. Highland (.highland ZIP TextBundle with __MACOSX junk, info.json A4, text.md Fountain)
@@ -1878,7 +2022,10 @@ ET\n",
         );
         let highland_zip = build_minimal_zip_for_test(&[
             ("__MACOSX/Script.textbundle/._text.md", b"junk"),
-            ("Script.textbundle/info.json", br#"{"paperSize":"A4","version":2}"#),
+            (
+                "Script.textbundle/info.json",
+                br#"{"paperSize":"A4","version":2}"#,
+            ),
             ("Script.textbundle/text.md", highland_text.as_bytes()),
         ]);
 
@@ -1937,12 +2084,19 @@ ET\n",
         doc.blocks.push(ContentBlock::Paragraph(p1));
         let xml = serialize_fdx(&doc).expect("serialize FDX with ScriptNote");
         let parsed = parse_fdx(&xml).expect("parse FDX with ScriptNote");
-        assert_eq!(parsed.blocks.len(), 1, "ScriptNote must not leak orphan paragraphs");
+        assert_eq!(
+            parsed.blocks.len(),
+            1,
+            "ScriptNote must not leak orphan paragraphs"
+        );
         if let ContentBlock::Paragraph(rp) = &parsed.blocks[0] {
             assert_eq!(rp.plain_text(), "A tense silence fills the room.");
             assert_eq!(rp.notes.len(), 1, "ScriptNote must survive FDX round-trip");
             assert_eq!(rp.notes[0].text, "Hold camera 3 seconds.");
-            assert_eq!(rp.revision_id, None, "RevisionID=0 must not mark unrevised paragraph");
+            assert_eq!(
+                rp.revision_id, None,
+                "RevisionID=0 must not mark unrevised paragraph"
+            );
             assert!(
                 rp.runs.iter().all(|r| r.revision_id.is_none()),
                 "RevisionID=0 must not mark unrevised styled runs"
@@ -1961,26 +2115,20 @@ ET\n",
         long_doc.mores_and_continueds.scene_breaks_top = true;
         long_doc.mores_and_continueds.scene_breaks_bottom = true;
         long_doc.blocks.clear();
-        long_doc
-            .blocks
-            .push(ContentBlock::Paragraph(Paragraph::new(
-                ElementType::SceneHeading,
-                "INT. HALLWAY - NIGHT",
-            )));
-        long_doc
-            .blocks
-            .push(ContentBlock::Paragraph(Paragraph::new(
-                ElementType::Character,
-                "MONOLOGUER",
-            )));
+        long_doc.blocks.push(ContentBlock::Paragraph(Paragraph::new(
+            ElementType::SceneHeading,
+            "INT. HALLWAY - NIGHT",
+        )));
+        long_doc.blocks.push(ContentBlock::Paragraph(Paragraph::new(
+            ElementType::Character,
+            "MONOLOGUER",
+        )));
         // 54 lines of Dialogue with zero sentence punctuation
         let no_sentence_dialogue = (0..380).map(|_| "word").collect::<Vec<_>>().join(" ");
-        long_doc
-            .blocks
-            .push(ContentBlock::Paragraph(Paragraph::new(
-                ElementType::Dialogue,
-                no_sentence_dialogue,
-            )));
+        long_doc.blocks.push(ContentBlock::Paragraph(Paragraph::new(
+            ElementType::Dialogue,
+            no_sentence_dialogue,
+        )));
         let long_layout = paginate(&long_doc);
         assert!(
             long_layout.total_pages >= 2 && long_layout.total_pages <= 10,
@@ -2004,7 +2152,8 @@ ET\n",
                 "Regular upright action line in Courier.",
             )));
         let pdf_bytes = export_pdf(&plain_doc);
-        let imported_pdf = crate::pdf_import::import_pdf(&pdf_bytes).expect("import plain Courier PDF");
+        let imported_pdf =
+            crate::pdf_import::import_pdf(&pdf_bytes).expect("import plain Courier PDF");
         for blk in &imported_pdf.blocks {
             if let ContentBlock::Paragraph(p) = blk {
                 assert!(
@@ -2121,7 +2270,10 @@ ET\n",
         // O(1) unchanged fast path must be bit-for-bit identical and share Arc<LayoutPage>
         let same_again = paginate_with_cache(&doc, &mut cache);
         assert_eq!(initial, same_again);
-        assert!(std::sync::Arc::ptr_eq(&initial.pages[0], &same_again.pages[0]));
+        assert!(std::sync::Arc::ptr_eq(
+            &initial.pages[0],
+            &same_again.pages[0]
+        ));
 
         // Edit page 1 WITHOUT changing line count -> tail convergence must splice later pages
         // AND remain bit-for-bit identical to a cold `paginate(&doc)`!
@@ -2141,7 +2293,11 @@ ET\n",
             "Tail page Arc should be shared across page-1 same-line-count edit"
         );
         let delta = diff_layout(Some(&initial), &inc_edit1);
-        assert_eq!(delta.changed_pages.len(), 1, "Only page 1 should appear in LayoutDelta");
+        assert_eq!(
+            delta.changed_pages.len(),
+            1,
+            "Only page 1 should appear in LayoutDelta"
+        );
 
         // 2. scenes_locked == true with checkpoints & A-scene insertion
         let mut snum = 0usize;
@@ -2204,8 +2360,14 @@ ET\n",
         )
         .unwrap();
         assert_eq!(count, 2);
-        assert_eq!(streamed_names[0], "TAIL CONVERGENCE TEST - Alice Producer.pdf");
-        assert_eq!(streamed_names[1], "TAIL CONVERGENCE TEST - Bob Director.pdf");
+        assert_eq!(
+            streamed_names[0],
+            "TAIL CONVERGENCE TEST - Alice Producer.pdf"
+        );
+        assert_eq!(
+            streamed_names[1],
+            "TAIL CONVERGENCE TEST - Bob Director.pdf"
+        );
 
         let s0 = decompress_all_pdf_streams_for_test(&streamed_pdfs[0]);
         let s1 = decompress_all_pdf_streams_for_test(&streamed_pdfs[1]);
@@ -2287,7 +2449,9 @@ ET\n",
         let mut doc = Document::new_us_letter_screenplay();
         doc.blocks.clear();
         let mut sc1 = Paragraph::new(ElementType::SceneHeading, "INT. CAFÉ — DAY");
-        sc1.scene_properties.get_or_insert_with(Default::default).number = Some("1".into());
+        sc1.scene_properties
+            .get_or_insert_with(Default::default)
+            .number = Some("1".into());
         doc.blocks.push(ContentBlock::Paragraph(sc1));
         doc.blocks.push(ContentBlock::Paragraph(Paragraph::new(
             ElementType::Character,
@@ -2299,7 +2463,9 @@ ET\n",
 
         let mut sc2 = Paragraph::new(ElementType::SceneHeading, "EXT. STREET – NIGHT");
         sc2.starts_new_page = true;
-        sc2.scene_properties.get_or_insert_with(Default::default).number = Some("2A".into());
+        sc2.scene_properties
+            .get_or_insert_with(Default::default)
+            .number = Some("2A".into());
         doc.blocks.push(ContentBlock::Paragraph(sc2));
         doc.blocks.push(ContentBlock::Paragraph(Paragraph::new(
             ElementType::Character,
@@ -2408,8 +2574,8 @@ ET\n",
         // 5. Oversized >1-page paragraph breaks across pages instead of overflowing page height
         let mut huge_doc = Document::new_us_letter_screenplay();
         huge_doc.blocks.clear();
-        let huge_text = "This is an extraordinarily long single action paragraph without breaks. "
-            .repeat(85);
+        let huge_text =
+            "This is an extraordinarily long single action paragraph without breaks. ".repeat(85);
         huge_doc.blocks.push(ContentBlock::Paragraph(Paragraph::new(
             ElementType::Action,
             huge_text,
@@ -2470,7 +2636,10 @@ ET\n",
         match &doc.blocks[1] {
             ContentBlock::Paragraph(p) => {
                 assert_eq!(p.plain_text(), "INT. PUB & BARBERSHOP - NIGHT");
-                assert!(p.runs.iter().all(|r| r.style.bold && r.color.as_deref() == Some("#112233")));
+                assert!(p
+                    .runs
+                    .iter()
+                    .all(|r| r.style.bold && r.color.as_deref() == Some("#112233")));
             }
             _ => panic!("expected paragraph"),
         }
@@ -2557,7 +2726,9 @@ ET\n",
         match &reimported.blocks[0] {
             ContentBlock::Paragraph(p) => {
                 assert_eq!(
-                    p.scene_properties.as_ref().and_then(|s| s.number.as_deref()),
+                    p.scene_properties
+                        .as_ref()
+                        .and_then(|s| s.number.as_deref()),
                     Some("12A")
                 );
             }
@@ -2568,10 +2739,10 @@ ET\n",
                 assert_eq!(p.alignment_override, Some(Alignment::Center));
                 assert_eq!(p.notes.len(), 1);
                 assert_eq!(p.notes[0].text, "Check prop");
-                assert!(p
-                    .runs
-                    .iter()
-                    .any(|r| r.text == "loudly" && r.style.bold && r.style.italic && r.style.underline));
+                assert!(p.runs.iter().any(|r| r.text == "loudly"
+                    && r.style.bold
+                    && r.style.italic
+                    && r.style.underline));
             }
             _ => panic!("expected centered action"),
         }
@@ -2661,10 +2832,16 @@ ET\n",
         doc.blocks.push(ContentBlock::Paragraph(tr));
 
         let exported = export_fountain(&doc);
-        assert!(exported.contains(".**INT. LAB - NIGHT**"), "exported:\n{exported}");
+        assert!(
+            exported.contains(".**INT. LAB - NIGHT**"),
+            "exported:\n{exported}"
+        );
         assert!(exported.contains("**A*B***"), "exported:\n{exported}");
         assert!(exported.contains("> **CUT TO:**"), "exported:\n{exported}");
-        assert!(exported.contains("[[Use ] ] ] here]]"), "exported:\n{exported}");
+        assert!(
+            exported.contains("[[Use ] ] ] here]]"),
+            "exported:\n{exported}"
+        );
 
         let reimported = import_fountain(&exported);
         assert_eq!(reimported.blocks.len(), 3);
@@ -2679,10 +2856,19 @@ ET\n",
         match &reimported.blocks[1] {
             ContentBlock::Paragraph(p) => {
                 assert_eq!(p.plain_text(), "AB prefix foo_bar_baz");
-                assert!(p.runs.iter().any(|r| r.text == "A" && r.style.bold && !r.style.italic));
-                assert!(p.runs.iter().any(|r| r.text == "B" && r.style.bold && r.style.italic));
+                assert!(p
+                    .runs
+                    .iter()
+                    .any(|r| r.text == "A" && r.style.bold && !r.style.italic));
+                assert!(p
+                    .runs
+                    .iter()
+                    .any(|r| r.text == "B" && r.style.bold && r.style.italic));
                 assert!(p.runs.iter().any(|r| r.text == "fix" && r.style.underline));
-                assert!(p.runs.iter().any(|r| r.text.contains("foo_bar_baz") && !r.style.underline));
+                assert!(p
+                    .runs
+                    .iter()
+                    .any(|r| r.text.contains("foo_bar_baz") && !r.style.underline));
                 assert_eq!(p.notes.len(), 1);
                 assert_eq!(p.notes[0].text, "Use ] ] ] here");
             }
@@ -2746,8 +2932,7 @@ ET\n",
                 zip_bytes[pos + 21],
             ]) as usize;
             let name_len = u16::from_le_bytes([zip_bytes[pos + 26], zip_bytes[pos + 27]]) as usize;
-            let extra_len =
-                u16::from_le_bytes([zip_bytes[pos + 28], zip_bytes[pos + 29]]) as usize;
+            let extra_len = u16::from_le_bytes([zip_bytes[pos + 28], zip_bytes[pos + 29]]) as usize;
             let name_start = pos + 30;
             let data_start = name_start + name_len + extra_len;
             let data_end = data_start + comp_len;
@@ -2890,10 +3075,7 @@ ET\n",
         use std::io::Read;
         let mut out = String::new();
         let mut pos = 0usize;
-        while let Some(rel) = pdf_bytes[pos..]
-            .windows(6)
-            .position(|w| w == b"stream")
-        {
+        while let Some(rel) = pdf_bytes[pos..].windows(6).position(|w| w == b"stream") {
             let mut start = pos + rel + 6;
             if pdf_bytes.get(start) == Some(&b'\r') && pdf_bytes.get(start + 1) == Some(&b'\n') {
                 start += 2;

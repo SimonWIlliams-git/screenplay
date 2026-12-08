@@ -78,7 +78,8 @@ COMMANDS:
 }
 
 fn load_document(path: &Path) -> Result<Document, String> {
-    let bytes = fs::read(path).map_err(|e| format!("Failed to read '{}': {}", path.display(), e))?;
+    let bytes =
+        fs::read(path).map_err(|e| format!("Failed to read '{}': {}", path.display(), e))?;
     let ext = path
         .extension()
         .and_then(|s| s.to_str())
@@ -416,8 +417,13 @@ fn cmd_batch_sides(args: &[String]) -> Result<(), String> {
 
     let doc = load_document(&in_path)?;
     let layout = paginate(&doc);
-    fs::create_dir_all(&dir_path)
-        .map_err(|e| format!("Failed creating output directory '{}': {}", dir_path.display(), e))?;
+    fs::create_dir_all(&dir_path).map_err(|e| {
+        format!(
+            "Failed creating output directory '{}': {}",
+            dir_path.display(),
+            e
+        )
+    })?;
 
     let sides = export_batch_cast_sides_with(
         &doc,
@@ -559,8 +565,13 @@ fn cmd_batch_pdf(args: &[String]) -> Result<(), String> {
 
     let doc = load_document(&in_path)?;
     let layout = paginate(&doc);
-    fs::create_dir_all(&dir_path)
-        .map_err(|e| format!("Failed creating output directory '{}': {}", dir_path.display(), e))?;
+    fs::create_dir_all(&dir_path).map_err(|e| {
+        format!(
+            "Failed creating output directory '{}': {}",
+            dir_path.display(),
+            e
+        )
+    })?;
     let mut filenames = Vec::new();
     let count = export_batch_watermarked_pdfs_with(
         &doc,
@@ -765,10 +776,7 @@ mod tests {
         let mut doc = Document::new_us_letter_screenplay();
         doc.title_page.title = "CLI TEST FILM".to_string();
         doc.blocks = vec![
-            ContentBlock::Paragraph(Paragraph::new(
-                ElementType::SceneHeading,
-                "INT. LAB - DAY",
-            )),
+            ContentBlock::Paragraph(Paragraph::new(ElementType::SceneHeading, "INT. LAB - DAY")),
             ContentBlock::Paragraph(Paragraph::new(ElementType::Character, "ELENA")),
             ContentBlock::Paragraph(Paragraph::new(
                 ElementType::Dialogue,

@@ -398,7 +398,11 @@ fn write_word_paragraph(
     let space_before = if is_first {
         0
     } else {
-        pt_to_twips(p.space_before_override.unwrap_or(es.space_before_pt).max(0.0))
+        pt_to_twips(
+            p.space_before_override
+                .unwrap_or(es.space_before_pt)
+                .max(0.0),
+        )
     };
     let line_tw = (es.spacing.max(1.0) * 240.0).round() as i64;
     let align = p.alignment_override.unwrap_or(es.alignment);
@@ -434,7 +438,11 @@ fn write_word_paragraph(
 
     // Prepend scene number if present on SceneHeading
     if matches!(p.element_type, ElementType::SceneHeading) {
-        if let Some(num) = p.scene_properties.as_ref().and_then(|sp| sp.number.as_deref()) {
+        if let Some(num) = p
+            .scene_properties
+            .as_ref()
+            .and_then(|sp| sp.number.as_deref())
+        {
             if !num.trim().is_empty() {
                 xml.push_str(&format!(
                     "      <w:r><w:rPr><w:b/></w:rPr><w:t xml:space=\"preserve\">{}  </w:t></w:r>\n",
@@ -444,7 +452,14 @@ fn write_word_paragraph(
         }
     }
 
-    write_runs_xml(xml, p, es.style.bold, es.style.italic, es.style.underline, force_upper);
+    write_runs_xml(
+        xml,
+        p,
+        es.style.bold,
+        es.style.italic,
+        es.style.underline,
+        force_upper,
+    );
     xml.push_str("    </w:p>\n");
 }
 
@@ -468,7 +483,14 @@ fn write_dual_cell_paragraph(xml: &mut String, doc: &Document, p: &Paragraph) {
         r#"          <w:p><w:pPr><w:spacing w:before="{}" w:after="0" w:line="240" w:lineRule="auto"/><w:ind w:left="{}" w:right="120"/><w:jc w:val="{}"/></w:pPr>"#,
         before, ind_left, jc
     ));
-    write_runs_xml(xml, p, es.style.bold, es.style.italic, es.style.underline, force_upper);
+    write_runs_xml(
+        xml,
+        p,
+        es.style.bold,
+        es.style.italic,
+        es.style.underline,
+        force_upper,
+    );
     xml.push_str("</w:p>\n");
 }
 

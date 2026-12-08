@@ -247,11 +247,12 @@ fn parse_osf_xml(xml: &str) -> Result<Document, String> {
         if let Some(right) = pending.take() {
             if !right.is_empty() {
                 if let Some(left) = pop_trailing_dialogue_group(&mut doc.blocks) {
-                    doc.blocks.push(ContentBlock::DualDialogue(DualDialogueBlock {
-                        id: uuid::Uuid::new_v4().to_string(),
-                        left,
-                        right,
-                    }));
+                    doc.blocks
+                        .push(ContentBlock::DualDialogue(DualDialogueBlock {
+                            id: uuid::Uuid::new_v4().to_string(),
+                            left,
+                            right,
+                        }));
                 } else {
                     for p in right {
                         doc.blocks.push(ContentBlock::Paragraph(p));
@@ -300,7 +301,8 @@ fn parse_osf_xml(xml: &str) -> Result<Document, String> {
                         apply_style_tag(&e, &mut cur_para);
                     }
                     "style" if in_para && in_titlepage => {
-                        if let Some(bs) = attr_val(&e, b"basestyle").or_else(|| attr_val(&e, b"name"))
+                        if let Some(bs) =
+                            attr_val(&e, b"basestyle").or_else(|| attr_val(&e, b"name"))
                         {
                             cur_title_style = bs;
                         }
@@ -374,7 +376,8 @@ fn parse_osf_xml(xml: &str) -> Result<Document, String> {
                         apply_style_tag(&e, &mut cur_para);
                     }
                     "style" if in_para && in_titlepage => {
-                        if let Some(bs) = attr_val(&e, b"basestyle").or_else(|| attr_val(&e, b"name"))
+                        if let Some(bs) =
+                            attr_val(&e, b"basestyle").or_else(|| attr_val(&e, b"name"))
                         {
                             cur_title_style = bs;
                         }
@@ -462,10 +465,7 @@ fn parse_osf_xml(xml: &str) -> Result<Document, String> {
                     "para" if in_para && in_paragraphs && !in_note => {
                         in_para = false;
                         if !cur_para.is_synopsis {
-                            let el = cur_para
-                                .element_type
-                                .take()
-                                .unwrap_or(ElementType::Action);
+                            let el = cur_para.element_type.take().unwrap_or(ElementType::Action);
                             let mut p = Paragraph::new(el.clone(), "");
                             if !cur_para.runs.is_empty() {
                                 p.runs = std::mem::take(&mut cur_para.runs);
@@ -504,9 +504,7 @@ fn parse_osf_xml(xml: &str) -> Result<Document, String> {
                                 if el == ElementType::Character && pending_dual_right.is_some() {
                                     flush_dual(&mut doc, &mut pending_dual_right);
                                 }
-                                pending_dual_right
-                                    .get_or_insert_with(Vec::new)
-                                    .push(p);
+                                pending_dual_right.get_or_insert_with(Vec::new).push(p);
                             } else {
                                 flush_dual(&mut doc, &mut pending_dual_right);
                                 doc.blocks.push(ContentBlock::Paragraph(p));
@@ -570,8 +568,10 @@ fn apply_osf_settings(e: &BytesStart<'_>, doc: &mut Document) {
         }
     }
     if let Some(val) = attr_val(e, b"break_on_sentences") {
-        doc.page_layout.break_dialogue_and_action_at_sentences =
-            matches!(val.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes");
+        doc.page_layout.break_dialogue_and_action_at_sentences = matches!(
+            val.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes"
+        );
     }
     if let Some(val) = attr_val(e, b"more_text") {
         let t = val.trim();
@@ -586,13 +586,18 @@ fn apply_osf_settings(e: &BytesStart<'_>, doc: &mut Document) {
         }
     }
     if let Some(val) = attr_val(e, b"scenes_continue") {
-        let on = matches!(val.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes");
+        let on = matches!(
+            val.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes"
+        );
         doc.mores_and_continueds.scene_breaks_bottom = on;
         doc.mores_and_continueds.scene_breaks_top = on;
     }
     if let Some(val) = attr_val(e, b"pages_locked") {
-        doc.locked_pages.pages_locked =
-            matches!(val.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes");
+        doc.locked_pages.pages_locked = matches!(
+            val.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes"
+        );
     }
 }
 

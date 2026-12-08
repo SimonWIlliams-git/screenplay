@@ -360,8 +360,7 @@ pub fn parse_fdx(xml: &str) -> Result<Document, FdxError> {
                     parse_revisions(&mut reader, &e, &mut doc.revisions)?;
                 }
                 b"LockedPages" => {
-                    doc.locked_pages.pages_locked =
-                        attr_bool_yes(&e, b"Locked").unwrap_or(true);
+                    doc.locked_pages.pages_locked = attr_bool_yes(&e, b"Locked").unwrap_or(true);
                     doc.locked_pages.scenes_locked =
                         attr_bool_yes(&e, b"ScenesLocked").unwrap_or(false);
                     skip_element(&mut reader, b"LockedPages")?;
@@ -470,8 +469,9 @@ pub fn parse_fdx(xml: &str) -> Result<Document, FdxError> {
                                         (attr_str(&me, b"From"), attr_str(&me, b"To"))
                                     {
                                         doc.beat_connections.push(BeatConnection {
-                                            id: attr_str(&me, b"ID")
-                                                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+                                            id: attr_str(&me, b"ID").unwrap_or_else(|| {
+                                                uuid::Uuid::new_v4().to_string()
+                                            }),
                                             from_id,
                                             to_id,
                                             label: attr_str(&me, b"Label").unwrap_or_default(),
@@ -499,8 +499,7 @@ pub fn parse_fdx(xml: &str) -> Result<Document, FdxError> {
             },
             Event::Empty(e) => match e.name().as_ref() {
                 b"LockedPages" => {
-                    doc.locked_pages.pages_locked =
-                        attr_bool_yes(&e, b"Locked").unwrap_or(true);
+                    doc.locked_pages.pages_locked = attr_bool_yes(&e, b"Locked").unwrap_or(true);
                     doc.locked_pages.scenes_locked =
                         attr_bool_yes(&e, b"ScenesLocked").unwrap_or(false);
                 }
@@ -554,8 +553,10 @@ pub fn parse_fdx(xml: &str) -> Result<Document, FdxError> {
     }
 
     if doc.blocks.is_empty() {
-        doc.blocks
-            .push(ContentBlock::Paragraph(Paragraph::new(ElementType::SceneHeading, "")));
+        doc.blocks.push(ContentBlock::Paragraph(Paragraph::new(
+            ElementType::SceneHeading,
+            "",
+        )));
     }
 
     for mut g in deferred_outline_groups {
@@ -886,7 +887,8 @@ fn parse_page_layout(
     if let Some(mode) = attr_str(start, b"LineSpacing") {
         layout.line_spacing_mode = LineSpacingMode::from_fdx(&mode);
     }
-    if let Some(fp) = attr_str(start, b"FontProfile").and_then(|s| FontProfile::from_fdx_profile(&s))
+    if let Some(fp) =
+        attr_str(start, b"FontProfile").and_then(|s| FontProfile::from_fdx_profile(&s))
     {
         layout.font_profile = fp;
         explicit_font_profile = true;
@@ -1274,12 +1276,7 @@ fn to_fdx_color(c: &str) -> String {
     if let Some(hex) = s.strip_prefix('#') {
         if hex.bytes().all(|b| b.is_ascii_hexdigit()) {
             if hex.len() == 6 {
-                return format!(
-                    "#{0}{0}{1}{1}{2}{2}",
-                    &hex[0..2],
-                    &hex[2..4],
-                    &hex[4..6]
-                );
+                return format!("#{0}{0}{1}{1}{2}{2}", &hex[0..2], &hex[2..4], &hex[4..6]);
             } else if hex.len() == 12 {
                 return format!("#{}", hex);
             }
@@ -1288,20 +1285,20 @@ fn to_fdx_color(c: &str) -> String {
     "#000000000000".to_string()
 }
 
-fn parse_smart_type(
-    reader: &mut Reader<&[u8]>,
-    st: &mut SmartTypeLists,
-) -> Result<(), FdxError> {
+fn parse_smart_type(reader: &mut Reader<&[u8]>, st: &mut SmartTypeLists) -> Result<(), FdxError> {
     let mut section = String::new();
     let mut in_item = false;
     let mut current = String::new();
     let mut buf = Vec::new();
     let mut seen_chars: std::collections::HashSet<String> = st.characters.iter().cloned().collect();
     let mut seen_exts: std::collections::HashSet<String> = st.extensions.iter().cloned().collect();
-    let mut seen_intros: std::collections::HashSet<String> = st.scene_intros.iter().cloned().collect();
+    let mut seen_intros: std::collections::HashSet<String> =
+        st.scene_intros.iter().cloned().collect();
     let mut seen_locs: std::collections::HashSet<String> = st.locations.iter().cloned().collect();
-    let mut seen_times: std::collections::HashSet<String> = st.times_of_day.iter().cloned().collect();
-    let mut seen_trans: std::collections::HashSet<String> = st.transitions.iter().cloned().collect();
+    let mut seen_times: std::collections::HashSet<String> =
+        st.times_of_day.iter().cloned().collect();
+    let mut seen_trans: std::collections::HashSet<String> =
+        st.transitions.iter().cloned().collect();
     loop {
         buf.clear();
         match reader.read_event_into(&mut buf)? {
@@ -1368,7 +1365,11 @@ fn resolve_fdx_font(explicit: &str, profile: FontProfile) -> &str {
 /// Serialize a `Document` into standard Final Draft 13 `.fdx` XML.
 pub fn serialize_fdx(doc: &Document) -> Result<String, FdxError> {
     let mut writer = Writer::new_with_indent(Cursor::new(Vec::new()), b' ', 2);
-    writer.write_event(Event::Decl(BytesDecl::new("1.0", Some("UTF-8"), Some("no"))))?;
+    writer.write_event(Event::Decl(BytesDecl::new(
+        "1.0",
+        Some("UTF-8"),
+        Some("no"),
+    )))?;
 
     let mut root = BytesStart::new("FinalDraft");
     root.push_attribute(("DocumentType", doc.document_type.as_str()));
@@ -1407,7 +1408,10 @@ pub fn serialize_fdx(doc: &Document) -> Result<String, FdxError> {
         fs.push_attribute(("AdornmentStyle", "0"));
         fs.push_attribute(("Background", "#FFFFFFFFFFFF"));
         fs.push_attribute(("Color", "#000000000000"));
-        fs.push_attribute(("Font", resolve_fdx_font(&es.font, doc.page_layout.font_profile)));
+        fs.push_attribute((
+            "Font",
+            resolve_fdx_font(&es.font, doc.page_layout.font_profile),
+        ));
         fs.push_attribute(("RevisionID", "0"));
         let sz = format!("{}", es.size_pt as i32);
         fs.push_attribute(("Size", sz.as_str()));
@@ -1428,7 +1432,10 @@ pub fn serialize_fdx(doc: &Document) -> Result<String, FdxError> {
         ps.push_attribute(("RightIndent", ri.as_str()));
         ps.push_attribute(("SpaceBefore", sb.as_str()));
         ps.push_attribute(("Spacing", sp.as_str()));
-        ps.push_attribute(("StartsNewPage", if es.starts_new_page { "Yes" } else { "No" }));
+        ps.push_attribute((
+            "StartsNewPage",
+            if es.starts_new_page { "Yes" } else { "No" },
+        ));
         writer.write_event(Event::Empty(ps))?;
 
         writer.write_event(Event::End(BytesEnd::new("ElementSettings")))?;
@@ -1437,10 +1444,19 @@ pub fn serialize_fdx(doc: &Document) -> Result<String, FdxError> {
     // <PageLayout>
     let mut pl = BytesStart::new("PageLayout");
     pl.push_attribute(("BackgroundColor", "#FFFFFFFFFFFF"));
-    let bm = format!("{}", (doc.page_layout.bottom_margin_in * 72.0).round() as i32);
+    let bm = format!(
+        "{}",
+        (doc.page_layout.bottom_margin_in * 72.0).round() as i32
+    );
     let tm = format!("{}", (doc.page_layout.top_margin_in * 72.0).round() as i32);
-    let hm = format!("{}", (doc.page_layout.header_margin_in * 72.0).round() as i32);
-    let fm = format!("{}", (doc.page_layout.footer_margin_in * 72.0).round() as i32);
+    let hm = format!(
+        "{}",
+        (doc.page_layout.header_margin_in * 72.0).round() as i32
+    );
+    let fm = format!(
+        "{}",
+        (doc.page_layout.footer_margin_in * 72.0).round() as i32
+    );
     pl.push_attribute(("BottomMargin", bm.as_str()));
     pl.push_attribute((
         "BreakDialogueAndActionAtSentences",
@@ -1458,15 +1474,27 @@ pub fn serialize_fdx(doc: &Document) -> Result<String, FdxError> {
     pl.push_attribute(("FontProfile", doc.page_layout.font_profile.to_fdx_profile()));
     pl.push_attribute((
         "ShowSceneNumbers",
-        if doc.page_layout.show_scene_numbers { "Yes" } else { "No" },
+        if doc.page_layout.show_scene_numbers {
+            "Yes"
+        } else {
+            "No"
+        },
     ));
     pl.push_attribute((
         "SceneNumbersLeft",
-        if doc.page_layout.scene_numbers_left { "Yes" } else { "No" },
+        if doc.page_layout.scene_numbers_left {
+            "Yes"
+        } else {
+            "No"
+        },
     ));
     pl.push_attribute((
         "SceneNumbersRight",
-        if doc.page_layout.scene_numbers_right { "Yes" } else { "No" },
+        if doc.page_layout.scene_numbers_right {
+            "Yes"
+        } else {
+            "No"
+        },
     ));
     pl.push_attribute(("TopMargin", tm.as_str()));
     writer.write_event(Event::Start(pl))?;
@@ -1483,33 +1511,62 @@ pub fn serialize_fdx(doc: &Document) -> Result<String, FdxError> {
     let mut hf = BytesStart::new("HeaderAndFooter");
     hf.push_attribute((
         "FooterFirstPage",
-        if doc.header_and_footer.footer_first_page { "Yes" } else { "No" },
+        if doc.header_and_footer.footer_first_page {
+            "Yes"
+        } else {
+            "No"
+        },
     ));
     hf.push_attribute((
         "FooterVisible",
-        if doc.header_and_footer.footer_visible { "Yes" } else { "No" },
+        if doc.header_and_footer.footer_visible {
+            "Yes"
+        } else {
+            "No"
+        },
     ));
     hf.push_attribute((
         "HeaderFirstPage",
-        if doc.header_and_footer.header_first_page { "Yes" } else { "No" },
+        if doc.header_and_footer.header_first_page {
+            "Yes"
+        } else {
+            "No"
+        },
     ));
     hf.push_attribute((
         "HeaderVisible",
-        if doc.header_and_footer.header_visible { "Yes" } else { "No" },
+        if doc.header_and_footer.header_visible {
+            "Yes"
+        } else {
+            "No"
+        },
     ));
     let spg = doc.header_and_footer.starting_page.to_string();
     hf.push_attribute(("StartingPage", spg.as_str()));
     hf.push_attribute((
         "ShowPageNumber",
-        if doc.header_and_footer.show_page_number { "Yes" } else { "No" },
+        if doc.header_and_footer.show_page_number {
+            "Yes"
+        } else {
+            "No"
+        },
     ));
     if !doc.header_and_footer.header_left_text.is_empty()
         || !doc.header_and_footer.header_center_text.is_empty()
         || !doc.header_and_footer.header_right_text.is_empty()
     {
-        hf.push_attribute(("HeaderLeft", doc.header_and_footer.header_left_text.as_str()));
-        hf.push_attribute(("HeaderCenter", doc.header_and_footer.header_center_text.as_str()));
-        hf.push_attribute(("HeaderRight", doc.header_and_footer.header_right_text.as_str()));
+        hf.push_attribute((
+            "HeaderLeft",
+            doc.header_and_footer.header_left_text.as_str(),
+        ));
+        hf.push_attribute((
+            "HeaderCenter",
+            doc.header_and_footer.header_center_text.as_str(),
+        ));
+        hf.push_attribute((
+            "HeaderRight",
+            doc.header_and_footer.header_right_text.as_str(),
+        ));
     }
     writer.write_event(Event::Start(hf))?;
 
@@ -1530,7 +1587,10 @@ pub fn serialize_fdx(doc: &Document) -> Result<String, FdxError> {
         )?;
     }
     if !doc.header_and_footer.header_right_text.is_empty() {
-        write_hf_template_with_dynamic_labels(&mut writer, &doc.header_and_footer.header_right_text)?;
+        write_hf_template_with_dynamic_labels(
+            &mut writer,
+            &doc.header_and_footer.header_right_text,
+        )?;
     } else if doc.header_and_footer.show_page_number {
         let mut dl = BytesStart::new("DynamicLabel");
         dl.push_attribute(("Type", "Page #"));
@@ -1556,35 +1616,71 @@ pub fn serialize_fdx(doc: &Document) -> Result<String, FdxError> {
     let mut db = BytesStart::new("DialogueBreaks");
     db.push_attribute((
         "AutomaticCharacterContinueds",
-        if doc.mores_and_continueds.automatic_character_continueds { "Yes" } else { "No" },
+        if doc.mores_and_continueds.automatic_character_continueds {
+            "Yes"
+        } else {
+            "No"
+        },
     ));
     db.push_attribute((
         "BottomOfPage",
-        if doc.mores_and_continueds.dialogue_breaks_bottom { "Yes" } else { "No" },
+        if doc.mores_and_continueds.dialogue_breaks_bottom {
+            "Yes"
+        } else {
+            "No"
+        },
     ));
-    db.push_attribute(("DialogueBottom", doc.mores_and_continueds.dialogue_bottom_text.as_str()));
-    db.push_attribute(("DialogueCont", doc.mores_and_continueds.character_continued_text.as_str()));
-    db.push_attribute(("DialogueTop", doc.mores_and_continueds.dialogue_top_text.as_str()));
+    db.push_attribute((
+        "DialogueBottom",
+        doc.mores_and_continueds.dialogue_bottom_text.as_str(),
+    ));
+    db.push_attribute((
+        "DialogueCont",
+        doc.mores_and_continueds.character_continued_text.as_str(),
+    ));
+    db.push_attribute((
+        "DialogueTop",
+        doc.mores_and_continueds.dialogue_top_text.as_str(),
+    ));
     db.push_attribute((
         "TopOfNext",
-        if doc.mores_and_continueds.dialogue_breaks_top { "Yes" } else { "No" },
+        if doc.mores_and_continueds.dialogue_breaks_top {
+            "Yes"
+        } else {
+            "No"
+        },
     ));
     writer.write_event(Event::Empty(db))?;
 
     let mut sb = BytesStart::new("SceneBreaks");
     sb.push_attribute((
         "ContinuedNumber",
-        if doc.mores_and_continueds.scene_continued_number { "Yes" } else { "No" },
+        if doc.mores_and_continueds.scene_continued_number {
+            "Yes"
+        } else {
+            "No"
+        },
     ));
-    sb.push_attribute(("SceneBottom", doc.mores_and_continueds.scene_bottom_text.as_str()));
+    sb.push_attribute((
+        "SceneBottom",
+        doc.mores_and_continueds.scene_bottom_text.as_str(),
+    ));
     sb.push_attribute((
         "SceneBottomOfPage",
-        if doc.mores_and_continueds.scene_breaks_bottom { "Yes" } else { "No" },
+        if doc.mores_and_continueds.scene_breaks_bottom {
+            "Yes"
+        } else {
+            "No"
+        },
     ));
     sb.push_attribute(("SceneTop", doc.mores_and_continueds.scene_top_text.as_str()));
     sb.push_attribute((
         "SceneTopOfNext",
-        if doc.mores_and_continueds.scene_breaks_top { "Yes" } else { "No" },
+        if doc.mores_and_continueds.scene_breaks_top {
+            "Yes"
+        } else {
+            "No"
+        },
     ));
     writer.write_event(Event::Empty(sb))?;
     writer.write_event(Event::End(BytesEnd::new("MoresAndContinueds")))?;
@@ -1622,9 +1718,26 @@ pub fn serialize_fdx(doc: &Document) -> Result<String, FdxError> {
     let active_id = doc.revisions.active_set_id.to_string();
     revs.push_attribute(("ActiveSet", active_id.as_str()));
     revs.push_attribute(("Location", "7.75"));
-    revs.push_attribute(("RevisionMode", if doc.revisions.active { "Yes" } else { "No" }));
-    revs.push_attribute(("ShowAllPages", if doc.revisions.show_page_colors { "Yes" } else { "No" }));
-    revs.push_attribute(("ShowAllColors", if doc.revisions.show_text_colors { "Yes" } else { "No" }));
+    revs.push_attribute((
+        "RevisionMode",
+        if doc.revisions.active { "Yes" } else { "No" },
+    ));
+    revs.push_attribute((
+        "ShowAllPages",
+        if doc.revisions.show_page_colors {
+            "Yes"
+        } else {
+            "No"
+        },
+    ));
+    revs.push_attribute((
+        "ShowAllColors",
+        if doc.revisions.show_text_colors {
+            "Yes"
+        } else {
+            "No"
+        },
+    ));
     writer.write_event(Event::Start(revs))?;
     for set in &doc.revisions.sets {
         let mut r = BytesStart::new("Revision");
@@ -1648,23 +1761,61 @@ pub fn serialize_fdx(doc: &Document) -> Result<String, FdxError> {
         let mut lp = BytesStart::new("LockedPages");
         lp.push_attribute((
             "Locked",
-            if doc.locked_pages.pages_locked { "Yes" } else { "No" },
+            if doc.locked_pages.pages_locked {
+                "Yes"
+            } else {
+                "No"
+            },
         ));
         lp.push_attribute((
             "ScenesLocked",
-            if doc.locked_pages.scenes_locked { "Yes" } else { "No" },
+            if doc.locked_pages.scenes_locked {
+                "Yes"
+            } else {
+                "No"
+            },
         ));
         writer.write_event(Event::Empty(lp))?;
     }
 
     // <SmartType>
     writer.write_event(Event::Start(BytesStart::new("SmartType")))?;
-    write_smart_list(&mut writer, "Characters", "Character", &doc.smart_type.characters)?;
-    write_smart_list(&mut writer, "Extensions", "Extension", &doc.smart_type.extensions)?;
-    write_smart_list(&mut writer, "SceneIntros", "SceneIntro", &doc.smart_type.scene_intros)?;
-    write_smart_list(&mut writer, "Locations", "Location", &doc.smart_type.locations)?;
-    write_smart_list(&mut writer, "TimesOfDay", "TimeOfDay", &doc.smart_type.times_of_day)?;
-    write_smart_list(&mut writer, "Transitions", "Transition", &doc.smart_type.transitions)?;
+    write_smart_list(
+        &mut writer,
+        "Characters",
+        "Character",
+        &doc.smart_type.characters,
+    )?;
+    write_smart_list(
+        &mut writer,
+        "Extensions",
+        "Extension",
+        &doc.smart_type.extensions,
+    )?;
+    write_smart_list(
+        &mut writer,
+        "SceneIntros",
+        "SceneIntro",
+        &doc.smart_type.scene_intros,
+    )?;
+    write_smart_list(
+        &mut writer,
+        "Locations",
+        "Location",
+        &doc.smart_type.locations,
+    )?;
+    write_smart_list(
+        &mut writer,
+        "TimesOfDay",
+        "TimeOfDay",
+        &doc.smart_type.times_of_day,
+    )?;
+    write_smart_list(
+        &mut writer,
+        "Transitions",
+        "Transition",
+        &doc.smart_type.transitions,
+    )?;
     writer.write_event(Event::End(BytesEnd::new("SmartType")))?;
 
     // Persist Screenplay metadata cleanly as native XML (ignored safely by FD13)
@@ -1727,21 +1878,22 @@ pub fn serialize_fdx(doc: &Document) -> Result<String, FdxError> {
             he.push_attribute(("Color", col.as_str()));
             writer.write_event(Event::Empty(he))?;
         }
-        let block_id_map: Option<std::collections::HashMap<&str, usize>> =
-            if !doc.outline_groups.is_empty()
-                || !doc.bookmarks.is_empty()
-                || !doc.tags.is_empty()
-            {
-                Some(
-                    doc.blocks
-                        .iter()
-                        .enumerate()
-                        .map(|(i, b)| (b.id(), i))
-                        .collect(),
-                )
-            } else {
-                None
-            };
+        let block_id_map: Option<std::collections::HashMap<&str, usize>> = if !doc
+            .outline_groups
+            .is_empty()
+            || !doc.bookmarks.is_empty()
+            || !doc.tags.is_empty()
+        {
+            Some(
+                doc.blocks
+                    .iter()
+                    .enumerate()
+                    .map(|(i, b)| (b.id(), i))
+                    .collect(),
+            )
+        } else {
+            None
+        };
         let resolve_idx = |pid: Option<&str>, fallback: usize| -> usize {
             if let Some(id) = pid.filter(|s| !s.is_empty()) {
                 if let Some(map) = &block_id_map {

@@ -336,7 +336,10 @@ fn detect_system_locale() -> String {
     for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
         if let Ok(val) = std::env::var(var) {
             let trimmed = val.trim();
-            if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("C") && !trimmed.eq_ignore_ascii_case("POSIX") {
+            if !trimmed.is_empty()
+                && !trimmed.eq_ignore_ascii_case("C")
+                && !trimmed.eq_ignore_ascii_case("POSIX")
+            {
                 return trimmed.to_string();
             }
         }
@@ -1007,7 +1010,9 @@ where
     Ok(arc)
 }
 
-fn paginate_fresh_bundle(doc: Document) -> (Arc<Document>, Arc<LayoutDocument>, PaginationWrapCache) {
+fn paginate_fresh_bundle(
+    doc: Document,
+) -> (Arc<Document>, Arc<LayoutDocument>, PaginationWrapCache) {
     let mut wc = PaginationWrapCache::new();
     let layout = paginate_with_cache(&doc, &mut wc);
     (Arc::new(doc), Arc::new(layout), wc)
@@ -1164,8 +1169,8 @@ fn update_paragraph_delta(
                     // Skip full-document refresh_smart_type during live coalesced typing so we neither
                     // scan 3,000 blocks per keystroke nor pollute SmartType / thrash spell_whitelist_cache
                     // with partial prefixes ("J", "JO", "JOH").
-                    let should_refresh_st =
-                        (old_affects_st || new_affects_st) && (!is_coalesced || element_type_changed);
+                    let should_refresh_st = (old_affects_st || new_affects_st)
+                        && (!is_coalesced || element_type_changed);
                     (before, p.clone(), should_refresh_st)
                 }
                 ContentBlock::DualDialogue(_) => {
@@ -1227,7 +1232,10 @@ fn splice_blocks_delta_cmd(
         let doc = Arc::make_mut(&mut tab.doc);
         let len = doc.blocks.len();
         if start_index > len {
-            return Err(format!("Splice start_index {} out of range ({})", start_index, len));
+            return Err(format!(
+                "Splice start_index {} out of range ({})",
+                start_index, len
+            ));
         }
         let end = start_index.saturating_add(remove_count).min(len);
         if end == len && start_index == 0 && insert_blocks.is_empty() {
@@ -1251,7 +1259,12 @@ fn splice_blocks_delta_cmd(
     };
 
     let single_block_replaced = remove_count == 1 && insert_blocks.len() == 1;
-    tab.record_splice_undo(start_index, removed, insert_blocks, coalesce.unwrap_or(false));
+    tab.record_splice_undo(
+        start_index,
+        removed,
+        insert_blocks,
+        coalesce.unwrap_or(false),
+    );
     let prev_layout = Arc::clone(&tab.layout);
     let next_layout = Arc::new(if single_block_replaced {
         paginate_with_cache_dirty(&tab.doc, &mut tab.wrap_cache, Some(start_index))
@@ -1956,8 +1969,7 @@ async fn save_fdx(
     };
 
     let repaginated_explicit = tauri::async_runtime::spawn_blocking(move || {
-        let xml = serialize_fdx(&doc_arc)
-            .map_err(|e| format!("Failed to serialize FDX: {}", e))?;
+        let xml = serialize_fdx(&doc_arc).map_err(|e| format!("Failed to serialize FDX: {}", e))?;
         let repag = if should_repaginate {
             let mut wc = PaginationWrapCache::new();
             let layout = Arc::new(paginate_with_cache(&doc_arc, &mut wc));
@@ -1978,7 +1990,9 @@ async fn save_fdx(
     if let Ok(mut store) = state.tab_store.lock() {
         if !target_key.is_empty() {
             if let Some(tab) = store.tabs.get_mut(&target_key) {
-                if let (Some((layout, wc)), Some(new_doc)) = (repaginated_explicit, explicit_doc_out) {
+                if let (Some((layout, wc)), Some(new_doc)) =
+                    (repaginated_explicit, explicit_doc_out)
+                {
                     tab.doc = new_doc;
                     tab.layout = layout;
                     tab.wrap_cache = wc;
@@ -2402,7 +2416,8 @@ where
     F: FnOnce(&mut Document) -> R,
 {
     let mut store = state.tab_store.lock().map_err(|e| e.to_string())?;
-    let (bundle, res, any_dirty) = mutate_tab_store_locked(&mut store, doc, target_tab, op_token, f)?;
+    let (bundle, res, any_dirty) =
+        mutate_tab_store_locked(&mut store, doc, target_tab, op_token, f)?;
     set_global_dirty(state, any_dirty);
     Ok((bundle, res))
 }
@@ -2670,12 +2685,16 @@ fn apply_history_step_delta(
 }
 
 #[tauri::command]
-fn undo_delta_cmd(state: State<'_, AppRuntimeState>) -> Result<Option<UndoRedoDeltaResult>, String> {
+fn undo_delta_cmd(
+    state: State<'_, AppRuntimeState>,
+) -> Result<Option<UndoRedoDeltaResult>, String> {
     apply_history_step_delta(&state, true)
 }
 
 #[tauri::command]
-fn redo_delta_cmd(state: State<'_, AppRuntimeState>) -> Result<Option<UndoRedoDeltaResult>, String> {
+fn redo_delta_cmd(
+    state: State<'_, AppRuntimeState>,
+) -> Result<Option<UndoRedoDeltaResult>, String> {
     apply_history_step_delta(&state, false)
 }
 
@@ -2723,11 +2742,10 @@ async fn reorder_scene_cmd(
     to_scene_ord: usize,
     state: State<'_, AppRuntimeState>,
 ) -> Result<ReorderResult, String> {
-    let (bundle, new_block_index) =
-        mutate_active_doc_async(doc, &state, move |d| {
-            reorder_scene(d, from_scene_ord, to_scene_ord)
-        })
-        .await?;
+    let (bundle, new_block_index) = mutate_active_doc_async(doc, &state, move |d| {
+        reorder_scene(d, from_scene_ord, to_scene_ord)
+    })
+    .await?;
     Ok(ReorderResult {
         bundle,
         new_block_index,
@@ -2871,7 +2889,9 @@ async fn save_user_settings(
         p.name = p.name.trim().chars().take(64).collect();
     }
     settings.custom_dictionary.truncate(5000);
-    settings.custom_dictionary.retain(|w| !w.trim().is_empty() && w.chars().count() <= 64);
+    settings
+        .custom_dictionary
+        .retain(|w| !w.trim().is_empty() && w.chars().count() <= 64);
     mutate_settings_async(&state, |s| {
         *s = settings;
         Ok(())
@@ -2905,7 +2925,10 @@ async fn save_current_as_preset_cmd(
             id
         } else {
             if settings.custom_presets.len() >= 50 {
-                return Err("Maximum of 50 custom presets reached. Delete an unused preset first.".to_string());
+                return Err(
+                    "Maximum of 50 custom presets reached. Delete an unused preset first."
+                        .to_string(),
+                );
             }
             let id = format!(
                 "custom:{}",
@@ -3283,11 +3306,12 @@ async fn spellcheck_text_cmd(
     // frontend doesn't need to serialize hundreds of character/location names every 180 ms!
     let extra_wl = {
         let active_doc = if extra.is_empty() {
-            state
-                .tab_store
-                .lock()
-                .ok()
-                .and_then(|store| store.tabs.get(&store.active_tab_id).map(|t| Arc::clone(&t.doc)))
+            state.tab_store.lock().ok().and_then(|store| {
+                store
+                    .tabs
+                    .get(&store.active_tab_id)
+                    .map(|t| Arc::clone(&t.doc))
+            })
         } else {
             None
         };
@@ -3876,9 +3900,18 @@ mod tests {
             .flatten()
             .filter_map(|e| e.file_name().into_string().ok())
             .collect();
-        let a_count = remaining.iter().filter(|n| n.starts_with("ScriptA_")).count();
-        let b_count = remaining.iter().filter(|n| n.starts_with("ScriptB_")).count();
-        assert_eq!(a_count, 2, "Script A backups must not be wiped by Script B edits");
+        let a_count = remaining
+            .iter()
+            .filter(|n| n.starts_with("ScriptA_"))
+            .count();
+        let b_count = remaining
+            .iter()
+            .filter(|n| n.starts_with("ScriptB_"))
+            .count();
+        assert_eq!(
+            a_count, 2,
+            "Script A backups must not be wiped by Script B edits"
+        );
         assert_eq!(b_count, 15, "Script B must be capped at max_per_script");
 
         // Enforce global cap across scripts

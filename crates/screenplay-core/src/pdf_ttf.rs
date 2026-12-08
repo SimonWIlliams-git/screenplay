@@ -41,7 +41,12 @@ pub struct ParsedTtfFont {
 
 impl ParsedTtfFont {
     pub fn parse(bytes: Vec<u8>, fallback_ps_name: &str, italic: bool, bold: bool) -> Option<Self> {
-        Self::parse_bytes(FontBytes::Owned(Arc::new(bytes)), fallback_ps_name, italic, bold)
+        Self::parse_bytes(
+            FontBytes::Owned(Arc::new(bytes)),
+            fallback_ps_name,
+            italic,
+            bold,
+        )
     }
 
     pub fn parse_static(
@@ -73,7 +78,11 @@ impl ParsedTtfFont {
             let tag = [bytes[rec], bytes[rec + 1], bytes[rec + 2], bytes[rec + 3]];
             let off = read_u32(bytes, rec + 8)? as usize;
             let len = read_u32(bytes, rec + 12)? as usize;
-            if off.checked_add(len).map(|e| e <= bytes.len()).unwrap_or(false) {
+            if off
+                .checked_add(len)
+                .map(|e| e <= bytes.len())
+                .unwrap_or(false)
+            {
                 tables.insert(tag, (off, len));
             }
         }
@@ -287,7 +296,11 @@ impl ParsedTtfFont {
             let tag = [bytes[rec], bytes[rec + 1], bytes[rec + 2], bytes[rec + 3]];
             let off = read_u32(bytes, rec + 8)? as usize;
             let len = read_u32(bytes, rec + 12)? as usize;
-            if off.checked_add(len).map(|e| e <= bytes.len()).unwrap_or(false) {
+            if off
+                .checked_add(len)
+                .map(|e| e <= bytes.len())
+                .unwrap_or(false)
+            {
                 orig_tables.insert(tag, (off, len));
             }
         }
@@ -424,7 +437,9 @@ impl ParsedTtfFont {
         out_tables.insert(*b"loca", new_loca);
         out_tables.insert(*b"post", new_post);
 
-        for tag in [b"hhea", b"maxp", b"hmtx", b"cvt ", b"fpgm", b"prep", b"OS/2", b"name"] {
+        for tag in [
+            b"hhea", b"maxp", b"hmtx", b"cvt ", b"fpgm", b"prep", b"OS/2", b"name",
+        ] {
             if let Some(&(off, len)) = orig_tables.get(tag) {
                 out_tables.insert(*tag, bytes[off..off + len].to_vec());
             }
@@ -508,8 +523,7 @@ static CACHED_SYSTEM_COURIER: OnceLock<Option<[ParsedTtfFont; 4]>> = OnceLock::n
 
 const BUNDLED_COURIER_PRIME_REGULAR: &[u8] =
     include_bytes!("../assets/fonts/CourierPrime-Regular.ttf");
-const BUNDLED_COURIER_PRIME_BOLD: &[u8] =
-    include_bytes!("../assets/fonts/CourierPrime-Bold.ttf");
+const BUNDLED_COURIER_PRIME_BOLD: &[u8] = include_bytes!("../assets/fonts/CourierPrime-Bold.ttf");
 const BUNDLED_COURIER_PRIME_ITALIC: &[u8] =
     include_bytes!("../assets/fonts/CourierPrime-Italic.ttf");
 const BUNDLED_COURIER_PRIME_BOLD_ITALIC: &[u8] =
@@ -562,9 +576,21 @@ fn load_broad_unicode_system_courier_faces() -> Option<&'static [ParsedTtfFont; 
             // upgrade cleanly even when Courier Prime is installed in OS fonts.
             let cour_candidates = [
                 ["cour.ttf", "Courier New.ttf", "LiberationMono-Regular.ttf"],
-                ["courbd.ttf", "Courier New Bold.ttf", "LiberationMono-Bold.ttf"],
-                ["couri.ttf", "Courier New Italic.ttf", "LiberationMono-Italic.ttf"],
-                ["courbi.ttf", "Courier New Bold Italic.ttf", "LiberationMono-BoldItalic.ttf"],
+                [
+                    "courbd.ttf",
+                    "Courier New Bold.ttf",
+                    "LiberationMono-Bold.ttf",
+                ],
+                [
+                    "couri.ttf",
+                    "Courier New Italic.ttf",
+                    "LiberationMono-Italic.ttf",
+                ],
+                [
+                    "courbi.ttf",
+                    "Courier New Bold Italic.ttf",
+                    "LiberationMono-BoldItalic.ttf",
+                ],
             ];
             if let Some(fam) = try_load_family(
                 &search_dirs,
@@ -580,10 +606,26 @@ fn load_broad_unicode_system_courier_faces() -> Option<&'static [ParsedTtfFont; 
             }
 
             let dejavu_candidates = [
-                ["DejaVuSansMono.ttf", "DejaVuSansMono.ttf", "DejaVuSansMono.ttf"],
-                ["DejaVuSansMono-Bold.ttf", "DejaVuSansMono-Bold.ttf", "DejaVuSansMono-Bold.ttf"],
-                ["DejaVuSansMono-Oblique.ttf", "DejaVuSansMono-Oblique.ttf", "DejaVuSansMono-Oblique.ttf"],
-                ["DejaVuSansMono-BoldOblique.ttf", "DejaVuSansMono-BoldOblique.ttf", "DejaVuSansMono-BoldOblique.ttf"],
+                [
+                    "DejaVuSansMono.ttf",
+                    "DejaVuSansMono.ttf",
+                    "DejaVuSansMono.ttf",
+                ],
+                [
+                    "DejaVuSansMono-Bold.ttf",
+                    "DejaVuSansMono-Bold.ttf",
+                    "DejaVuSansMono-Bold.ttf",
+                ],
+                [
+                    "DejaVuSansMono-Oblique.ttf",
+                    "DejaVuSansMono-Oblique.ttf",
+                    "DejaVuSansMono-Oblique.ttf",
+                ],
+                [
+                    "DejaVuSansMono-BoldOblique.ttf",
+                    "DejaVuSansMono-BoldOblique.ttf",
+                    "DejaVuSansMono-BoldOblique.ttf",
+                ],
             ];
             try_load_family(
                 &search_dirs,
@@ -607,10 +649,26 @@ fn load_system_courier_faces() -> Option<&'static [ParsedTtfFont; 4]> {
 
             // User-installed Courier Prime override (in <exe>/fonts or system fonts)
             let prime_candidates = [
-                ["CourierPrime-Regular.ttf", "Courier Prime.ttf", "courierprime.ttf"],
-                ["CourierPrime-Bold.ttf", "Courier Prime Bold.ttf", "courierprimeb.ttf"],
-                ["CourierPrime-Italic.ttf", "Courier Prime Italic.ttf", "courierprimei.ttf"],
-                ["CourierPrime-BoldItalic.ttf", "Courier Prime Bold Italic.ttf", "courierprimebi.ttf"],
+                [
+                    "CourierPrime-Regular.ttf",
+                    "Courier Prime.ttf",
+                    "courierprime.ttf",
+                ],
+                [
+                    "CourierPrime-Bold.ttf",
+                    "Courier Prime Bold.ttf",
+                    "courierprimeb.ttf",
+                ],
+                [
+                    "CourierPrime-Italic.ttf",
+                    "Courier Prime Italic.ttf",
+                    "courierprimei.ttf",
+                ],
+                [
+                    "CourierPrime-BoldItalic.ttf",
+                    "Courier Prime Bold Italic.ttf",
+                    "courierprimebi.ttf",
+                ],
             ];
             if let Some(fam) = try_load_family(
                 &search_dirs,
@@ -739,10 +797,7 @@ begincmap\n\
 endcodespacerange\n",
         );
 
-        let entries: Vec<(u16, char)> = self.used_gids[idx]
-            .iter()
-            .map(|(&g, &c)| (g, c))
-            .collect();
+        let entries: Vec<(u16, char)> = self.used_gids[idx].iter().map(|(&g, &c)| (g, c)).collect();
 
         for chunk in entries.chunks(100) {
             use std::fmt::Write;
@@ -778,7 +833,12 @@ fn font_search_dirs() -> Vec<PathBuf> {
     }
     if let Ok(local) = std::env::var("LOCALAPPDATA") {
         dirs.push(PathBuf::from(&local).join("Screenplay").join("fonts"));
-        dirs.push(PathBuf::from(local).join("Microsoft").join("Windows").join("Fonts"));
+        dirs.push(
+            PathBuf::from(local)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Fonts"),
+        );
     }
     if let Ok(home) = std::env::var("HOME") {
         let h = PathBuf::from(home);

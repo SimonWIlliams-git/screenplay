@@ -135,8 +135,14 @@ fn sanitize_extracted_text(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {
-            '\u{00A0}' | '\u{1680}' | '\u{2000}'..='\u{200A}' | '\u{2028}' | '\u{2029}'
-            | '\u{202F}' | '\u{205F}' | '\u{3000}' => out.push(' '),
+            '\u{00A0}'
+            | '\u{1680}'
+            | '\u{2000}'..='\u{200A}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{202F}'
+            | '\u{205F}'
+            | '\u{3000}' => out.push(' '),
             '\u{200B}' | '\u{FEFF}' | '\u{0000}'..='\u{001F}' | '\u{007F}' | '\u{FFFD}' => {}
             _ => out.push(ch),
         }
@@ -467,8 +473,9 @@ fn index_indirect_objects(pdf_bytes: &[u8]) -> HashMap<usize, PdfObject> {
 
             let explicit_len = parse_direct_int(&dict_text, "/Length");
             let mut used_explicit_len = false;
-            let (raw_stream, after_stream) = if let Some(s_end) =
-                explicit_len.and_then(|slen| data_start.checked_add(slen)).filter(|&e| e <= len)
+            let (raw_stream, after_stream) = if let Some(s_end) = explicit_len
+                .and_then(|slen| data_start.checked_add(slen))
+                .filter(|&e| e <= len)
             {
                 used_explicit_len = true;
                 let probe = s_end.saturating_add(64).min(len);
@@ -755,9 +762,7 @@ fn find_stream_keyword(slice: &[u8]) -> Option<usize> {
     let mut p = 0usize;
     while let Some(rel) = find_bytes(&slice[p..], b"stream") {
         let abs = p + rel;
-        let before_ok = abs == 0
-            || slice[abs - 1].is_ascii_whitespace()
-            || slice[abs - 1] == b'>';
+        let before_ok = abs == 0 || slice[abs - 1].is_ascii_whitespace() || slice[abs - 1] == b'>';
         let after_ok = matches!(slice.get(abs + 6), Some(b'\r' | b'\n'));
         if before_ok && after_ok {
             return Some(abs);
@@ -836,7 +841,11 @@ fn decode_ascii_hex(data: &[u8]) -> Vec<u8> {
     let mut i = 0;
     while i < nibbles.len() {
         let hi = nibbles[i];
-        let lo = if i + 1 < nibbles.len() { nibbles[i + 1] } else { 0 };
+        let lo = if i + 1 < nibbles.len() {
+            nibbles[i + 1]
+        } else {
+            0
+        };
         out.push((hi << 4) | lo);
         i += 2;
     }
@@ -978,7 +987,15 @@ fn collect_pages_tree(
             if out.len() >= MAX_PDF_TOTAL_PAGES {
                 break;
             }
-            collect_pages_tree(objects, kid, mb, merged_res.clone(), visited, out, depth + 1);
+            collect_pages_tree(
+                objects,
+                kid,
+                mb,
+                merged_res.clone(),
+                visited,
+                out,
+                depth + 1,
+            );
         }
     } else if is_page_dict(&obj.dict_text) || obj.dict_text.contains("/Contents") {
         out.push((node_id, mb, merged_res));
@@ -1034,7 +1051,10 @@ fn parse_font_object(objects: &HashMap<usize, PdfObject>, obj_id: usize) -> PdfF
     if let Some(bf) = parse_name_value(d, "/BaseFont") {
         let lower = bf.to_ascii_lowercase();
         let stripped = lower.split('+').next_back().unwrap_or(&lower);
-        info.bold = lower.contains("bold") || lower.contains("-bd") || lower.contains("courbd") || stripped == "courb";
+        info.bold = lower.contains("bold")
+            || lower.contains("-bd")
+            || lower.contains("courbd")
+            || stripped == "courb";
         info.italic = lower.contains("italic")
             || lower.contains("oblique")
             || lower.contains("-it")
@@ -1774,7 +1794,10 @@ fn tokenize_content_stream(data: &[u8]) -> Vec<PdfTok> {
 
 fn is_pdf_delim(b: u8) -> bool {
     b.is_ascii_whitespace()
-        || matches!(b, b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%')
+        || matches!(
+            b,
+            b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%'
+        )
 }
 
 fn parse_pdf_literal_bytes(data: &[u8], start: usize) -> (Vec<u8>, usize) {
@@ -1846,7 +1869,11 @@ fn parse_pdf_hex_bytes(data: &[u8], start: usize) -> (Vec<u8>, usize) {
     let mut j = 0;
     while j < nibbles.len() {
         let hi = nibbles[j];
-        let lo = if j + 1 < nibbles.len() { nibbles[j + 1] } else { 0 };
+        let lo = if j + 1 < nibbles.len() {
+            nibbles[j + 1]
+        } else {
+            0
+        };
         out.push((hi << 4) | lo);
         j += 2;
     }
@@ -1929,7 +1956,10 @@ fn next_pdf_scalar_tokens(s: &str, max_tokens: usize) -> Vec<&str> {
             i += 1;
             continue;
         }
-        if matches!(b, b'/' | b'<' | b'>' | b'[' | b']' | b'(' | b')' | b'{' | b'}' | b'%') {
+        if matches!(
+            b,
+            b'/' | b'<' | b'>' | b'[' | b']' | b'(' | b')' | b'{' | b'}' | b'%'
+        ) {
             break;
         }
         let start = i;
@@ -1972,10 +2002,7 @@ fn parse_ref_value(dict: &str, key: &str) -> Option<usize> {
         }
         let after = &dict[after_idx..];
         let toks = next_pdf_scalar_tokens(after, 3);
-        if toks.len() == 3
-            && toks[1].chars().all(|ch| ch.is_ascii_digit())
-            && toks[2] == "R"
-        {
+        if toks.len() == 3 && toks[1].chars().all(|ch| ch.is_ascii_digit()) && toks[2] == "R" {
             if let Ok(id) = toks[0].parse::<usize>() {
                 return Some(id);
             }

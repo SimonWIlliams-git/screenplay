@@ -368,18 +368,12 @@ fn compute_paragraph_anchors(old_p: &[FlatPara], new_p: &[FlatPara]) -> Vec<(usi
             let mut old_pos = std::collections::HashMap::<&str, (usize, usize)>::new();
             for i in 0..om {
                 let k = old_p[prefix + i].norm_key.as_str();
-                old_pos
-                    .entry(k)
-                    .and_modify(|e| e.1 += 1)
-                    .or_insert((i, 1));
+                old_pos.entry(k).and_modify(|e| e.1 += 1).or_insert((i, 1));
             }
             let mut new_pos = std::collections::HashMap::<&str, (usize, usize)>::new();
             for j in 0..on {
                 let k = new_p[prefix + j].norm_key.as_str();
-                new_pos
-                    .entry(k)
-                    .and_modify(|e| e.1 += 1)
-                    .or_insert((j, 1));
+                new_pos.entry(k).and_modify(|e| e.1 += 1).or_insert((j, 1));
             }
             let mut pairs: Vec<(usize, usize)> = Vec::new();
             for i in 0..om {
@@ -434,7 +428,10 @@ fn emit_hunk(old_slice: &[FlatPara], new_slice: &[FlatPara], out: &mut Vec<DiffE
         let n = &new_slice[ni];
         let same_type = o.element_type == n.element_type;
         let sim = word_overlap_score(&o.text, &n.text);
-        if (same_type && sim >= 0.22) || sim >= 0.45 || (old_slice.len() == 1 && new_slice.len() == 1 && same_type) {
+        if (same_type && sim >= 0.22)
+            || sim >= 0.45
+            || (old_slice.len() == 1 && new_slice.len() == 1 && same_type)
+        {
             out.push(DiffEntry {
                 kind: DiffEntryKind::Modified,
                 element_type: n.element_type.to_fdx_name().to_string(),
@@ -752,7 +749,12 @@ pub fn export_diff_pdf(
     let page_kids: Vec<String> = (0..num_pages)
         .map(|i| format!("{} 0 R", first_page_id + i * 2))
         .collect();
-    write_obj(1, b"<< /Type /Catalog /Pages 2 0 R >>", &mut pdf, &mut offsets);
+    write_obj(
+        1,
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        &mut pdf,
+        &mut offsets,
+    );
     write_obj(
         2,
         format!(
