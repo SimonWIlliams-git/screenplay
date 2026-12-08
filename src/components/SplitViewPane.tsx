@@ -203,7 +203,7 @@ export const SplitViewPane: React.FC<SplitViewPaneProps> = React.memo(({
       {splitMode === "beats" ? (
         <Suspense fallback={null}>
           <BeatBoardView
-            doc={deferredDoc}
+            doc={doc}
             layout={deferredLayout}
             language={language}
             onUpdateBeats={onUpdateBeats}

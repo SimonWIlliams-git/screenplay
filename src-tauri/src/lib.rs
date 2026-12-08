@@ -280,6 +280,8 @@ pub struct TabStore {
     pub tabs: HashMap<String, TabCache>,
     pub closed_tabs: std::collections::HashSet<String>,
     pub tab_op_tokens: HashMap<String, u64>,
+    pub tab_pagination_seqs: HashMap<String, u64>,
+    pub tab_write_gens: HashMap<String, u64>,
 }
 
 impl Default for TabStore {
@@ -289,6 +291,8 @@ impl Default for TabStore {
             tabs: HashMap::new(),
             closed_tabs: std::collections::HashSet::new(),
             tab_op_tokens: HashMap::new(),
+            tab_pagination_seqs: HashMap::new(),
+            tab_write_gens: HashMap::new(),
         }
     }
 }
@@ -299,7 +303,7 @@ pub struct AppRuntimeState {
     pub tab_store: Arc<Mutex<TabStore>>,
     pub settings: Mutex<Option<Arc<UserSettings>>>,
     pub spell_whitelist_cache: Mutex<Option<SpellWhitelistCacheEntry>>,
-    pub dirty: AtomicBool,
+    pub dirty: Arc<AtomicBool>,
     pub allow_close: AtomicBool,
     pub pending_open_file: Mutex<Option<String>>,
 }
@@ -310,7 +314,7 @@ impl Default for AppRuntimeState {
             tab_store: Arc::new(Mutex::new(TabStore::default())),
             settings: Mutex::new(None),
             spell_whitelist_cache: Mutex::new(None),
-            dirty: AtomicBool::new(false),
+            dirty: Arc::new(AtomicBool::new(false)),
             allow_close: AtomicBool::new(false),
             pending_open_file: Mutex::new(None),
         }
@@ -846,6 +850,33 @@ fn is_tab_op_token_stale(store: &TabStore, key: &str, op_token: Option<u64>) -> 
     })
 }
 
+fn bump_tab_write_gen(store: &mut TabStore, key: &str) -> u64 {
+    let entry = store.tab_write_gens.entry(key.to_string()).or_insert(0);
+    *entry = entry.wrapping_add(1);
+    *entry
+}
+
+fn claim_tab_pagination_seq(store: &mut TabStore, key: &str, op_seq: Option<u64>) {
+    if let Some(seq) = op_seq {
+        let entry = store
+            .tab_pagination_seqs
+            .entry(key.to_string())
+            .or_insert(0);
+        if seq > *entry {
+            *entry = seq;
+        }
+    }
+}
+
+fn is_tab_pagination_seq_stale(store: &TabStore, key: &str, op_seq: Option<u64>) -> bool {
+    op_seq.is_some_and(|seq| {
+        store
+            .tab_pagination_seqs
+            .get(key)
+            .is_some_and(|&latest| seq < latest)
+    })
+}
+
 fn cache_doc_and_layout_for_key(
     state: &State<'_, AppRuntimeState>,
     key: String,
@@ -855,18 +886,19 @@ fn cache_doc_and_layout_for_key(
     dirty: bool,
     op_token: Option<u64>,
 ) {
-    let any_dirty = if let Ok(mut store) = state.tab_store.lock() {
+    if let Ok(mut store) = state.tab_store.lock() {
         if !store.closed_tabs.contains(&key) && !is_tab_op_token_stale(&store, &key, op_token) {
             claim_tab_op_token_in_store(&mut store, &key, op_token);
+            bump_tab_write_gen(&mut store, &key);
             store
                 .tabs
                 .insert(key, TabCache::new(doc, layout, wrap_cache, dirty));
         }
-        store.tabs.values().any(|t| t.dirty)
+        let any_dirty = store.tabs.values().any(|t| t.dirty);
+        set_global_dirty(state, any_dirty);
     } else {
-        dirty
-    };
-    set_global_dirty(state, any_dirty);
+        set_global_dirty(state, dirty);
+    }
 }
 
 fn resolve_doc_arc_with_key(
@@ -1020,26 +1052,31 @@ fn new_document(
 async fn paginate_document(
     mut doc: Document,
     record_undo: Option<bool>,
+    op_seq: Option<u64>,
     state: State<'_, AppRuntimeState>,
 ) -> Result<DocumentBundle, String> {
     let tab_store = Arc::clone(&state.tab_store);
-    let key = active_tab_key(&state);
+    let dirty_flag = Arc::clone(&state.dirty);
+    let (key, claimed_gen) = {
+        let mut store = state.tab_store.lock().map_err(|e| e.to_string())?;
+        let key = store.active_tab_id.clone();
+        if store.closed_tabs.contains(&key) || is_tab_pagination_seq_stale(&store, &key, op_seq) {
+            return Err("Stale pagination request".to_string());
+        }
+        claim_tab_pagination_seq(&mut store, &key, op_seq);
+        let gen = bump_tab_write_gen(&mut store, &key);
+        (key, gen)
+    };
     let record_undo_flag = record_undo.unwrap_or(true);
-    let (bundle, any_dirty) = tauri::async_runtime::spawn_blocking(move || {
+    let bundle = tauri::async_runtime::spawn_blocking(move || {
         doc.refresh_smart_type();
-        let mut store = match tab_store.lock() {
-            Ok(g) => g,
-            Err(_) => {
-                let (d, l, _) = paginate_fresh_bundle(doc);
-                return (
-                    DocumentBundle {
-                        document: d,
-                        layout: l,
-                    },
-                    true,
-                );
-            }
-        };
+        let mut store = tab_store.lock().map_err(|e| e.to_string())?;
+        if store.closed_tabs.contains(&key)
+            || is_tab_pagination_seq_stale(&store, &key, op_seq)
+            || store.tab_write_gens.get(&key).copied() != Some(claimed_gen)
+        {
+            return Err("Stale pagination request".to_string());
+        }
         let (doc_arc, layout_arc) = if let Some(tab) = store.tabs.get_mut(&key) {
             if record_undo_flag {
                 let prev_arc = Arc::clone(&tab.doc);
@@ -1058,27 +1095,22 @@ async fn paginate_document(
             let mut wc = PaginationWrapCache::new();
             let layout_arc = Arc::new(paginate_with_cache(&doc, &mut wc));
             let doc_arc = Arc::new(doc);
-            if !store.closed_tabs.contains(&key) {
-                store.tabs.insert(
-                    key,
-                    TabCache::new(Arc::clone(&doc_arc), Arc::clone(&layout_arc), wc, true),
-                );
-            }
+            store.tabs.insert(
+                key,
+                TabCache::new(Arc::clone(&doc_arc), Arc::clone(&layout_arc), wc, true),
+            );
             (doc_arc, layout_arc)
         };
         let any_dirty = store.tabs.values().any(|t| t.dirty);
-        (
-            DocumentBundle {
-                document: doc_arc,
-                layout: layout_arc,
-            },
-            any_dirty,
-        )
+        dirty_flag.store(any_dirty, Ordering::SeqCst);
+        Ok::<_, String>(DocumentBundle {
+            document: doc_arc,
+            layout: layout_arc,
+        })
     })
     .await
-    .map_err(|e| format!("Pagination task failed: {}", e))?;
+    .map_err(|e| format!("Pagination task failed: {}", e))??;
 
-    set_global_dirty(&state, any_dirty);
     Ok(bundle)
 }
 
@@ -1155,6 +1187,7 @@ fn update_paragraph_delta(
     ));
     tab.layout = Arc::clone(&next_layout);
     tab.bump_edit_revision();
+    bump_tab_write_gen(&mut store, &key);
     drop(store);
     set_global_dirty(&state, true);
     let delta = diff_layout(Some(prev_layout.as_ref()), next_layout.as_ref());
@@ -1229,6 +1262,7 @@ fn splice_blocks_delta_cmd(
     tab.bump_edit_revision();
     let can_undo = !tab.undo_stack.is_empty();
     let can_redo = !tab.redo_stack.is_empty();
+    bump_tab_write_gen(&mut store, &key);
     drop(store);
     set_global_dirty(&state, true);
 
@@ -1510,9 +1544,11 @@ fn switch_cached_tab_with_history_cmd(
 /// Drops a closed tab's cached document, layout, and wrap cache from Rust RAM.
 #[tauri::command]
 fn close_cached_tab_cmd(tab_id: String, state: State<'_, AppRuntimeState>) {
-    let any_dirty = if let Ok(mut store) = state.tab_store.lock() {
+    if let Ok(mut store) = state.tab_store.lock() {
         store.tabs.remove(&tab_id);
         store.tab_op_tokens.remove(&tab_id);
+        store.tab_pagination_seqs.remove(&tab_id);
+        store.tab_write_gens.remove(&tab_id);
         if tab_id != "default" {
             store.closed_tabs.insert(tab_id.clone());
         }
@@ -1524,11 +1560,11 @@ fn close_cached_tab_cmd(tab_id: String, state: State<'_, AppRuntimeState>) {
                 .cloned()
                 .unwrap_or_else(|| "default".to_string());
         }
-        store.tabs.values().any(|t| t.dirty)
+        let any_dirty = store.tabs.values().any(|t| t.dirty);
+        set_global_dirty(&state, any_dirty);
     } else {
-        false
-    };
-    set_global_dirty(&state, any_dirty);
+        set_global_dirty(&state, false);
+    }
 }
 
 #[tauri::command]
@@ -1547,6 +1583,7 @@ fn restore_cached_doc_cmd(
         }
         let key = store.active_tab_id.clone();
         store.closed_tabs.remove(&key);
+        bump_tab_write_gen(&mut store, &key);
         store.tabs.insert(
             key,
             TabCache::new(
@@ -1938,7 +1975,7 @@ async fn save_fdx(
 
     // Only clear dirty on the exact tab that was saved — NEVER mutate active_tab_id when saving
     // an explicit payload for an inactive/untargeted tab!
-    let any_dirty = if let Ok(mut store) = state.tab_store.lock() {
+    if let Ok(mut store) = state.tab_store.lock() {
         if !target_key.is_empty() {
             if let Some(tab) = store.tabs.get_mut(&target_key) {
                 if let (Some((layout, wc)), Some(new_doc)) = (repaginated_explicit, explicit_doc_out) {
@@ -1958,11 +1995,11 @@ async fn save_fdx(
                 }
             }
         }
-        store.tabs.values().any(|t| t.dirty)
+        let any_dirty = store.tabs.values().any(|t| t.dirty);
+        set_global_dirty(&state, any_dirty);
     } else {
-        false
-    };
-    set_global_dirty(&state, any_dirty);
+        set_global_dirty(&state, false);
+    }
     Ok(())
 }
 
@@ -2248,11 +2285,12 @@ async fn compare_with_fdx(
         .await
         .map_err(|e| format!("Compare FDX task failed: {}", e))??;
 
-    let any_dirty = if let Ok(mut store) = state.tab_store.lock() {
+    if let Ok(mut store) = state.tab_store.lock() {
         if !store.closed_tabs.contains(&target_key)
             && !is_tab_op_token_stale(&store, &target_key, op_token)
         {
             claim_tab_op_token_in_store(&mut store, &target_key, op_token);
+            bump_tab_write_gen(&mut store, &target_key);
             if let Some(tab) = store.tabs.get_mut(&target_key) {
                 let prev = Arc::clone(&tab.doc);
                 tab.record_undo(HistoryEntry::Snapshot { doc: prev });
@@ -2267,11 +2305,11 @@ async fn compare_with_fdx(
                 );
             }
         }
-        store.tabs.values().any(|t| t.dirty)
+        let any_dirty = store.tabs.values().any(|t| t.dirty);
+        set_global_dirty(&state, any_dirty);
     } else {
-        true
-    };
-    set_global_dirty(&state, any_dirty);
+        set_global_dirty(&state, true);
+    }
     Ok(CompareResult {
         bundle: DocumentBundle {
             document: next_doc,
@@ -2308,6 +2346,7 @@ where
         return Err("Stale or closed tab mutation".to_string());
     }
     claim_tab_op_token_in_store(store, &key, op_token);
+    bump_tab_write_gen(store, &key);
     let (doc_arc, layout_arc, res) = if let Some(mut d) = doc {
         let res = f(&mut d);
         if let Some(tab) = store.tabs.get_mut(&key) {
@@ -2364,7 +2403,6 @@ where
 {
     let mut store = state.tab_store.lock().map_err(|e| e.to_string())?;
     let (bundle, res, any_dirty) = mutate_tab_store_locked(&mut store, doc, target_tab, op_token, f)?;
-    drop(store);
     set_global_dirty(state, any_dirty);
     Ok((bundle, res))
 }
@@ -2379,14 +2417,17 @@ where
     R: Send + 'static,
 {
     let tab_store = Arc::clone(&state.tab_store);
+    let dirty_flag = Arc::clone(&state.dirty);
     let target_key = active_tab_key(state);
-    let (bundle, res, any_dirty) = tauri::async_runtime::spawn_blocking(move || {
+    let (bundle, res) = tauri::async_runtime::spawn_blocking(move || {
         let mut store = tab_store.lock().map_err(|e| e.to_string())?;
-        mutate_tab_store_locked(&mut store, doc, Some(target_key), None, f)
+        let (bundle, res, any_dirty) =
+            mutate_tab_store_locked(&mut store, doc, Some(target_key), None, f)?;
+        dirty_flag.store(any_dirty, Ordering::SeqCst);
+        Ok::<_, String>((bundle, res))
     })
     .await
     .map_err(|e| format!("Document mutation task failed: {}", e))??;
-    set_global_dirty(state, any_dirty);
     Ok((bundle, res))
 }
 
@@ -3799,6 +3840,16 @@ mod tests {
         claim_tab_op_token_in_store(&mut store, "tab-1", Some(1));
         assert!(is_tab_op_token_stale(&store, "tab-1", Some(1)));
         assert!(!is_tab_op_token_stale(&store, "tab-1", None));
+
+        // Pagination sequence & write-generation guards prevent out-of-order paginate_document commits
+        claim_tab_pagination_seq(&mut store, "tab-1", Some(1));
+        let gen1 = bump_tab_write_gen(&mut store, "tab-1");
+        claim_tab_pagination_seq(&mut store, "tab-1", Some(2));
+        let gen2 = bump_tab_write_gen(&mut store, "tab-1");
+        assert_ne!(gen1, gen2);
+        assert!(is_tab_pagination_seq_stale(&store, "tab-1", Some(1)));
+        assert!(!is_tab_pagination_seq_stale(&store, "tab-1", Some(2)));
+        assert_eq!(store.tab_write_gens.get("tab-1").copied(), Some(gen2));
     }
 
     #[test]

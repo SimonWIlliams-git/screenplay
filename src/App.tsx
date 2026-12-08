@@ -419,6 +419,7 @@ export const App: React.FC = () => {
         const bundle = await invoke<DocumentBundle>("paginate_document", {
           doc: nextDoc,
           recordUndo,
+          opSeq: seq,
         });
         if (seq !== paginationSeqRef.current || originTabId !== latestRef.current.activeTabId) {
           return;
@@ -427,6 +428,9 @@ export const App: React.FC = () => {
         setLayout(bundle.layout);
         setSceneColorsVersion((v) => v + 1);
       } catch (err) {
+        if (seq !== paginationSeqRef.current || originTabId !== latestRef.current.activeTabId) {
+          return;
+        }
         setStatusMessage(`Pagination error: ${String(err)}`);
       }
     },

@@ -124,6 +124,7 @@ static DICTIONARIES_DIR: OnceLock<PathBuf> = OnceLock::new();
 static LOCAL_DICTS: OnceLock<Mutex<HashMap<String, Arc<spellbook::Dictionary>>>> = OnceLock::new();
 static LOCAL_DICT_TAGS_CACHE: OnceLock<Mutex<Option<Vec<String>>>> = OnceLock::new();
 static NEGATIVE_DICT_LOOKUPS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+static LOCAL_DICT_CACHE_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static DICT_INSTALL_SERIALIZE: OnceLock<Mutex<()>> = OnceLock::new();
 
 fn invalidate_local_dict_lookup_caches() {
@@ -131,12 +132,14 @@ fn invalidate_local_dict_lookup_caches() {
         .get_or_init(|| Mutex::new(None))
         .lock()
     {
+        LOCAL_DICT_CACHE_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         *tags = None;
     }
     if let Ok(mut neg) = NEGATIVE_DICT_LOOKUPS
         .get_or_init(|| Mutex::new(HashSet::new()))
         .lock()
     {
+        LOCAL_DICT_CACHE_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         neg.clear();
     }
 }
@@ -435,44 +438,61 @@ fn list_local_dictionary_tags() -> Vec<String> {
             return tags.clone();
         }
     }
+    let scan_gen = LOCAL_DICT_CACHE_GEN.load(std::sync::atomic::Ordering::SeqCst);
     let dir = dictionaries_dir();
     let mut tags = Vec::new();
-    if let Ok(rd) = fs::read_dir(&dir) {
-        for entry in rd.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) == Some("dic") {
-                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                    if is_safe_lang_tag(stem) && dir.join(format!("{}.aff", stem)).is_file() {
-                        let tag = canonicalize_lang_tag(stem);
-                        if !tags.contains(&tag) {
-                            tags.push(tag);
+    match fs::read_dir(&dir) {
+        Ok(rd) => {
+            for entry in rd.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) == Some("dic") {
+                    if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                        if is_safe_lang_tag(stem) && dir.join(format!("{}.aff", stem)).is_file() {
+                            let tag = canonicalize_lang_tag(stem);
+                            if !tags.contains(&tag) {
+                                tags.push(tag);
+                            }
                         }
                     }
                 }
             }
         }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Vec::new(),
     }
     sort_languages(&mut tags);
     if let Ok(mut cache) = LOCAL_DICT_TAGS_CACHE
         .get_or_init(|| Mutex::new(None))
         .lock()
     {
-        *cache = Some(tags.clone());
+        if LOCAL_DICT_CACHE_GEN.load(std::sync::atomic::Ordering::SeqCst) == scan_gen {
+            *cache = Some(tags.clone());
+        }
     }
     tags
 }
 
-fn read_dict_text_bounded(path: &std::path::Path) -> Option<String> {
+enum DictReadError {
+    Missing,
+    Invalid,
+    TransientIo,
+}
+
+fn read_dict_text_bounded(path: &std::path::Path) -> Result<String, DictReadError> {
     use std::io::Read;
-    let file = fs::File::open(path).ok()?;
+    let file = match fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(DictReadError::Missing),
+        Err(_) => return Err(DictReadError::TransientIo),
+    };
     let mut bytes = Vec::new();
     file.take(MAX_DICTIONARY_FILE_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
-        .ok()?;
+        .map_err(|_| DictReadError::TransientIo)?;
     if bytes.len() > MAX_DICTIONARY_FILE_BYTES {
-        return None;
+        return Err(DictReadError::Invalid);
     }
-    String::from_utf8(bytes).ok()
+    String::from_utf8(bytes).map_err(|_| DictReadError::Invalid)
 }
 
 fn load_local_dictionary_by_tag(canonical_tag: &str) -> Option<Arc<spellbook::Dictionary>> {
@@ -492,11 +512,15 @@ fn load_local_dictionary_by_tag(canonical_tag: &str) -> Option<Arc<spellbook::Di
             return None;
         }
     }
+    let lookup_gen = LOCAL_DICT_CACHE_GEN.load(std::sync::atomic::Ordering::SeqCst);
     let record_negative = || {
         if let Ok(mut neg) = NEGATIVE_DICT_LOOKUPS
             .get_or_init(|| Mutex::new(HashSet::new()))
             .lock()
         {
+            if LOCAL_DICT_CACHE_GEN.load(std::sync::atomic::Ordering::SeqCst) != lookup_gen {
+                return;
+            }
             if neg.len() >= 64 {
                 neg.clear();
             }
@@ -504,17 +528,21 @@ fn load_local_dictionary_by_tag(canonical_tag: &str) -> Option<Arc<spellbook::Di
         }
     };
     let (aff_path, dic_path) = local_dict_paths(canonical_tag)?;
-    if !aff_path.is_file() || !dic_path.is_file() {
-        record_negative();
-        return None;
-    }
-    let Some(aff) = read_dict_text_bounded(&aff_path) else {
-        record_negative();
-        return None;
+    let aff = match read_dict_text_bounded(&aff_path) {
+        Ok(s) => s,
+        Err(DictReadError::Missing | DictReadError::Invalid) => {
+            record_negative();
+            return None;
+        }
+        Err(DictReadError::TransientIo) => return None,
     };
-    let Some(dic) = read_dict_text_bounded(&dic_path) else {
-        record_negative();
-        return None;
+    let dic = match read_dict_text_bounded(&dic_path) {
+        Ok(s) => s,
+        Err(DictReadError::Missing | DictReadError::Invalid) => {
+            record_negative();
+            return None;
+        }
+        Err(DictReadError::TransientIo) => return None,
     };
     let Ok(dict_val) = spellbook::Dictionary::new(&aff, &dic) else {
         record_negative();
