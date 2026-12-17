@@ -43,7 +43,15 @@ This roadmap tracks completed foundations and upcoming priorities for **Screenpl
 
 ---
 
-## v0.4.0 & Future Ideas
+## v0.4.0 — Story & Pacing Timeline, Courier Prime Export Fix & Full-Stack Audit Hardening (Completed)
+
+- [x] **Story & Pacing Timeline (NLE-Style)**: Interactive multi-track timeline (`TimelineView.tsx` + pure `timelineUtils.ts`) with cinema eighths clip sizing, Pages/Minutes ruler + 3-Act guides + live playhead, Acts/Sequences/Beats lanes, Dialogue/Action pacing bars, expandable Character Presence tracks with gap detection & cast focus, INT/EXT & Day/Night filters, zoom (`Fit` + `Ctrl+Wheel`), drag-and-drop scene reordering, and inline Scene Inspector + `ColorPickerDropdown` in all 6 languages
+- [x] **Courier Prime Preservation in `.docx` & `.fdx` (Issue #6)**: Word exports now emit `Courier Prime` (when selected) across `styles.xml`, `header1.xml`, and `fontTable.xml` (with `Courier New` monospace fallback), and `.fdx` round-trips `FontProfile` cleanly
+- [x] **P0/P1/P2/P3 Security, Concurrency & Dependency Hardening**: Full cross-layer hardening across PDF/FDX/Fountain/DOCX/paginator/crypto parsers, DualDialogue spellcheck & UTF-16 `richRuns`, Tauri tab/token concurrency guards, `quick-xml 0.42` + `serde_json` RUSTSEC advisory updates, and stabilized memoized React rendering
+
+---
+
+## v0.5.0 & Future Ideas
 
 - [ ] **Optional Code Signing**: signed macOS notarization and Windows Authenticode builds if sponsored by the community
 - [ ] **Real-Time Collaborative Sessions (Local / P2P)**: opt-in encrypted peer-to-peer co-writing sessions without central cloud accounts

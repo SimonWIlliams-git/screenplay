@@ -37,6 +37,7 @@ Screenplay is a local-first, zero-account, **~3.4–4.7 MB** desktop screenwriti
 - **41-Language Cross-Platform Spellcheck**: Combines native OS backends (**Windows** `ISpellChecker` COM, **macOS** `NSSpellChecker` AppKit, **Linux** `hunspell`/`aspell`) with a built-in pure-Rust **Hunspell (`spellbook`)** engine covering **41 languages** with concurrent 1-click dictionary download for permanent offline use, per-document caching, screenplay terminology & character/location whitelisting, ALL-CAPS / Romance elision handling, live squiggles, right-click suggestions, and a custom dictionary.
 
 ### Visual Planning & Revision Tools
+- **Story & Pacing Timeline (NLE-Style)**: Interactive multi-track timeline with proportional scene clips measured in exact cinema eighths (`1/8`–`8/8`), adaptive Pages / Runtime ruler with toggleable 3-Act structural guides (25% / 50% Midpoint / 75%) and live playhead, Acts & Sequences span bands, scene-linked Beats lane, per-scene Dialogue/Action pacing micro-bars, expandable Character Presence tracks with cast-focus filtering & longest-gap pacing diagnostics, zoom (`Fit` + `Ctrl+Wheel`), INT/EXT & Day/Night filters, drag-and-drop scene reordering, and an inline Scene Inspector with `ColorPickerDropdown`.
 - **Pro Beat Board**: Freeform canvas + structural lane presets (**3-Act**, **Save the Cat**, **8 Sequences**), curved SVG arrows connecting beats, canvas zoom, scene sync, and pure-Rust vector `.svg` export.
 - **Index Cards & Split View**: Side-by-side `Script + Script`, `Script + Beat Board`, or `Script + Index Cards`.
 - **Hierarchical Outline, Cast Highlighting & Bookmarks**: Acts, Sequences, color-coded Scenes, Cast Dialogue Highlighting, Notes, Beat Board cards, and Revision colors — all powered by a unified high-contrast color dropdown — plus immutable UUID-anchored Bookmarks.
@@ -139,7 +140,7 @@ Screenplay/
 
 ## Roadmap
 
-See [ROADMAP.md](ROADMAP.md) for completed `v0.1.0` / `v0.2.0` / `v0.3.0` milestones and upcoming `v0.4.0` ideas.
+See [ROADMAP.md](ROADMAP.md) for completed `v0.1.0` / `v0.2.0` / `v0.3.0` / `v0.4.0` milestones and upcoming `v0.5.0` ideas.
 
 ---
 

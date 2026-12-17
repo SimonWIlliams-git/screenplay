@@ -36,6 +36,9 @@ const IndexCardsView = lazy(() =>
 const BeatBoardView = lazy(() =>
   import("./components/BeatBoardView").then((m) => ({ default: m.BeatBoardView }))
 );
+const TimelineView = lazy(() =>
+  import("./components/TimelineView").then((m) => ({ default: m.TimelineView }))
+);
 const InspectorPanel = lazy(() =>
   import("./components/InspectorPanel").then((m) => ({ default: m.InspectorPanel }))
 );
@@ -232,7 +235,7 @@ export const App: React.FC = () => {
 
   // Professional Studio UX states
   const [openMenu, setOpenMenu] = useState<"file" | "edit" | "format" | "production" | null>(null);
-  const [viewMode, setViewMode] = useState<"script" | "cards" | "beats">("script");
+  const [viewMode, setViewMode] = useState<"script" | "cards" | "beats" | "timeline">("script");
   const [splitMode, setSplitMode] = useState<"none" | "script" | "beats" | "cards">("none");
   const [splitPageFilter, setSplitPageFilter] = useState<string>("");
   const [focusMode, setFocusMode] = useState(false);
@@ -3146,6 +3149,7 @@ export const App: React.FC = () => {
       { id: "calib", label: t(language, "calibration"), run: () => setShowCalibration(true) },
       { id: "backups", label: t(language, "backups"), run: handleOpenBackups },
       { id: "cards", label: `${t(language, "scriptView")} / ${t(language, "cardsView")}`, run: () => setViewMode((v) => (v === "script" ? "cards" : "script")) },
+      { id: "timeline", label: `${t(language, "scriptView")} / ${t(language, "timelineTitle")}`, run: () => setViewMode((v) => (v === "timeline" ? "script" : "timeline")) },
       { id: "focus", label: t(language, "focus"), shortcut: "F11", run: () => setFocusMode((f) => !f) },
       { id: "typewriter", label: t(language, "typewriter"), run: () => setTypewriterMode((v) => !v) },
       {
@@ -3638,6 +3642,19 @@ export const App: React.FC = () => {
               onOpenSceneInScript={handleSelectScene}
               onFlushPendingDelta={flushPendingDelta}
               onStatusMessage={setStatusMessage}
+            />
+          </Suspense>
+        ) : viewMode === "timeline" ? (
+          <Suspense fallback={<div className="editor-loading" />}>
+            <TimelineView
+              doc={doc}
+              layout={layout}
+              language={language}
+              selectedBlockIndex={selectedBlockIndex}
+              onOpenSceneInScript={handleSelectScene}
+              onReorderScene={handleReorderScene}
+              onSetSceneColor={handleSetSceneColor}
+              onJumpToBlock={handleJumpToBlockInScript}
             />
           </Suspense>
         ) : (

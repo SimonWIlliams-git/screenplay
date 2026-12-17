@@ -15,6 +15,13 @@ import {
 } from "../src/layoutUtils";
 import { DocumentModel, ElementType, LayoutDocument, TextRun, UI_LANGUAGES, isUiLanguage, nextElementOnTab, resolveBlockIndex } from "../src/types";
 import { getAllI18nDictionaries, t } from "../src/i18n";
+import {
+  buildTimelineModel,
+  classifySceneHeading,
+  formatEighths,
+  formatMinutesLabel,
+  parseLengthEighths,
+} from "../src/timelineUtils";
 
 function plainRun(text: string): TextRun {
   return {
@@ -387,6 +394,112 @@ export const frontendTestCases: { name: string; run: () => void }[] = [
       assertEq(delAfter.length, 1, "deletion after emoji keeps single intact emoji run");
       assertEq(delAfter[0].text, "🎬", "complete surrogate pair preserved after trailing deletion");
       assertEq(delAfter[0].revision_id, 7, "emoji marked revised after trailing deletion");
+    },
+  },
+  {
+    name: "timelineUtils: computes eighths, INT/EXT multilingual tags, acts, beats, and character pacing gaps",
+    run: () => {
+      assertEq(parseLengthEighths("1 3/8", 10, 54), 11, "parses mixed cinema eighths");
+      assertEq(parseLengthEighths("4/8", 10, 54), 4, "parses fractional eighths");
+      assertEq(parseLengthEighths("", 54, 54), 8, "falls back to totalLines / maxLinesPerPage");
+      assertEq(formatEighths(11), "1 3/8", "formats mixed eighths");
+      assertEq(formatEighths(8), "1", "formats whole pages");
+      assertEq(formatEighths(3), "3/8", "formats sub-page eighths");
+      assertEq(formatMinutesLabel(1.5), "1:30", "formats minutes:seconds");
+      assertEq(formatMinutesLabel(65), "1:05:00", "formats hours:minutes:seconds");
+
+      assertEq(classifySceneHeading("INT. CAFFÈ ROMA - NOTTE"), { setting: "INT", timeOfDay: "NIGHT" }, "Italian INT NIGHT");
+      assertEq(classifySceneHeading("EXT. ROOFTOP - DAY"), { setting: "EXT", timeOfDay: "DAY" }, "English EXT DAY");
+      assertEq(classifySceneHeading("INT./EXT. CAR - ALBA"), { setting: "INT/EXT", timeOfDay: "DAWN_DUSK" }, "INT/EXT DAWN");
+
+      const makePara = (id: string, element_type: ElementType, text: string, color?: string) => ({
+        kind: "Paragraph" as const,
+        data: {
+          id,
+          element_type,
+          runs: [plainRun(text)],
+          starts_new_page: false,
+          alignment_override: null,
+          space_before_override: null,
+          left_indent_override: null,
+          right_indent_override: null,
+          revision_id: null,
+          scene_properties: color
+            ? { number: null, title: null, color, omitted: false }
+            : null,
+          locked_page_break: null,
+          notes: [],
+          alternates: [],
+          active_alternate: 0,
+        },
+      });
+
+      const doc = {
+        blocks: [
+          makePara("s1", "SceneHeading", "INT. LAB - DAY", "#3B82F6"),
+          makePara("a1", "Action", "Elena checks the prototype carefully."),
+          makePara("c1", "Character", "ELENA (V.O.)"),
+          makePara("d1", "Dialogue", "It works on the first try."),
+          makePara("s2", "SceneHeading", "EXT. STREET - NIGHT"),
+          makePara("a2", "Action", "Rain pours over empty asphalt."),
+          makePara("s3", "SceneHeading", "INT. ROOFTOP - NIGHT"),
+          makePara("c3", "Character", "ELENA"),
+          makePara("d3", "Dialogue", "Now we launch."),
+        ],
+        beats: [
+          {
+            id: "b1",
+            title: "Catalyst",
+            body: "Prototype ignites",
+            color: "#FFE14D",
+            x: 0,
+            y: 0,
+            width: 220,
+            linked_scene_index: 0,
+          },
+        ],
+        character_highlights: { ELENA: "#4DD9FF" },
+        outline_groups: [
+          {
+            id: "act1",
+            kind: "act" as const,
+            title: "Act I",
+            color: "#EF4444",
+            start_block_index: 0,
+            paragraph_id: "s1",
+            collapsed: false,
+          },
+        ],
+      } as unknown as DocumentModel;
+
+      const layout = {
+        max_lines_per_page: 54,
+        total_pages: 4,
+        estimated_minutes: 4,
+        pages: [],
+        scenes: [
+          { index: 0, number: "1", heading: "INT. LAB - DAY", paragraph_id: "s1", block_index: 0, start_page: "1", start_line: 0, total_lines: 54, length_eighths: "1", omitted: false },
+          { index: 1, number: "2", heading: "EXT. STREET - NIGHT", paragraph_id: "s2", block_index: 4, start_page: "2", start_line: 0, total_lines: 108, length_eighths: "2", omitted: false },
+          { index: 2, number: "3", heading: "INT. ROOFTOP - NIGHT", paragraph_id: "s3", block_index: 6, start_page: "4", start_line: 0, total_lines: 54, length_eighths: "1", omitted: false },
+        ],
+      } as unknown as LayoutDocument;
+
+      const tm = buildTimelineModel(doc, layout);
+      assertEq(tm.scenes.length, 3, "includes all 3 non-omitted scenes");
+      assertEq(tm.scenes[0].startPagePos, 0, "scene 1 starts at 0");
+      assertEq(tm.scenes[1].startPagePos, 1, "scene 2 starts at page 1");
+      assertEq(tm.scenes[2].startPagePos, 3, "scene 3 starts at page 3");
+      assertEq(tm.scenes[0].linkedBeats.length, 1, "links beat to scene 0");
+      assertEq(tm.scenes[0].sceneColor, "#3B82F6", "preserves scene color");
+      assertEq(tm.acts.length, 1, "maps Act I band");
+      assertEq(tm.acts[0].durationPages, 4, "Act I spans all 4 pages");
+      assertEq(tm.characters.length, 1, "normalizes ELENA (V.O.) and ELENA into one character track");
+      assertEq(tm.characters[0].name, "ELENA", "normalized uppercase character name");
+      assertEq(tm.characters[0].highlightColor, "#4DD9FF", "links Cast Highlight color");
+      assertEq(tm.characters[0].longestGapPages, 2, "detects 2-page gap across scene 2");
+      assertEq(tm.stats.intCount, 2, "counts INT scenes");
+      assertEq(tm.stats.extCount, 1, "counts EXT scenes");
+      assertEq(tm.stats.nightCount, 2, "counts NIGHT scenes");
     },
   },
 ];

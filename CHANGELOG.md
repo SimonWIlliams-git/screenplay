@@ -2,6 +2,25 @@
 
 All notable changes to **Screenplay** will be documented in this file.
 
+## [0.4.0] - 2026-12-17 — Story & Pacing Timeline, Courier Prime DOCX/FDX Fix & Full-Stack Audit Hardening
+
+### Added
+- **Story & Pacing Timeline (`src/components/TimelineView.tsx`, `src/timelineUtils.ts`)**:
+  - New NLE-style multi-track workspace view (`StudioHeader` pill + `Ctrl+K` command, lazy-loaded in a 7.35 kB gzip chunk) localized across all 6 UI languages (**EN, IT, ES, FR, DE, PT**).
+  - Proportional scene clips sized in exact cinema eighths (`1/8`–`8/8`) with per-scene Dialogue/Action pacing micro-bars, note indicators, drag-and-drop scene reordering (fully undoable via Rust Undo/Redo), and an inline bottom Scene Inspector strip with live `ColorPickerDropdown` and 1-click **Open in Script**.
+  - Adaptive Pages / Runtime (`1 pg ≈ 1 min`) ruler with `Fit` / slider / `Ctrl+Wheel` zoom, toggleable 3-Act structural guides (25% / 50% Midpoint / 75%), live playhead synced to the active editor block, Acts & Sequences span bands, and scene-linked Beats lane.
+  - Expandable Character Presence tracks linked to Cast Highlight colors with 1-click cast focus filtering, multilingual INT/EXT & Day/Night filters, text search, and longest-gap pacing diagnostics.
+
+### Fixed
+- **Courier Prime Font Preservation in `.docx` & `.fdx` (Issue #6)**:
+  - `docx_export.rs` now honors the document's selected `FontProfile` (emitting `"Courier Prime"` in `word/styles.xml`, `word/header1.xml`, and a new `word/fontTable.xml` with `Courier New` fixed-pitch fallback instead of hardcoding `"Courier New"`).
+  - `fdx.rs` now persists and reloads `FontProfile` on `<PageLayout>`, aligns `<FontSpec Font="..."/>` with the active font profile, and infers `FontProfile::CourierPrime` on external `.fdx` files authored in Courier Prime.
+- **Full-Stack Audit Hardening (P0/P1/P2/P3 & CodeRabbit Reviews — PR #7, #8, #10)**:
+  - Hardened PDF calibration stream budgets (including raw fallback accounting), AES-128 `/CF` NUL delimiter parsing, narrow-page `CONTINUED` bounds, Fountain boneyard/note/styled-parenthetical round-trip, UTF-16 surrogate-pair `richRuns`, DualDialogue spellcheck scanning & serialized replacement draining, Tauri per-tab `op_token` / `closed_tabs` / IPC path guards, and stabilized `PageLinesLayer` note-pin memoization.
+
+### Security
+- Upgraded `quick-xml` to `0.42` (`RUSTSEC-2026-0194`, `RUSTSEC-2026-0195`) and updated `serde_json` (`RUSTSEC-2026-0650`).
+
 ## [0.3.0] - 2026-12-03 — Welcome Hub, `screenplay-cli`, Batch Cast Sides & Full-Stack Optimization
 
 ### Added

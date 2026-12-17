@@ -10,6 +10,7 @@ import {
   FileDown,
   FilePlus2,
   FileText,
+  Film,
   FolderOpen,
   GitCompare,
   History,
@@ -35,7 +36,7 @@ import { RevisionSet, UI_LANGUAGES, UiLanguage, UiTheme } from "../types";
 import { t } from "../i18n";
 
 export type StudioMenuKey = "file" | "edit" | "format" | "production" | null;
-export type StudioViewMode = "script" | "cards" | "beats";
+export type StudioViewMode = "script" | "cards" | "beats" | "timeline";
 export type StudioSplitMode = "none" | "script" | "beats" | "cards";
 
 interface StudioHeaderProps {
@@ -505,6 +506,12 @@ export const StudioHeader: React.FC<StudioHeaderProps> = React.memo(({
             onClick={() => onSetViewMode("beats")}
           >
             <StickyNote size={13} /> {t(language, "beatBoard")}
+          </button>
+          <button
+            className={`view-pill ${viewMode === "timeline" ? "active" : ""}`}
+            onClick={() => onSetViewMode("timeline")}
+          >
+            <Film size={13} /> {t(language, "timelineView")}
           </button>
         </div>
 
