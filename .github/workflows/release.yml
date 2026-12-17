@@ -17,7 +17,7 @@ jobs:
         include:
           - platform: windows-latest
             args: ""
-          - platform: macos-latest
+          - platform: macos-15-intel
             args: "--target aarch64-apple-darwin"
           - platform: macos-15-intel
             args: "--target x86_64-apple-darwin"
@@ -79,7 +79,7 @@ jobs:
             target: ""
             artifact: screenplay-cli-windows-x64.zip
             bin: target/release/screenplay-cli.exe
-          - platform: macos-latest
+          - platform: macos-15-intel
             target: aarch64-apple-darwin
             artifact: screenplay-cli-macos-aarch64.tar.gz
             bin: target/aarch64-apple-darwin/release/screenplay-cli
