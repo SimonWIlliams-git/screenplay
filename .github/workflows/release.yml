@@ -19,7 +19,7 @@ jobs:
             args: ""
           - platform: macos-latest
             args: "--target aarch64-apple-darwin"
-          - platform: macos-latest
+          - platform: macos-15-intel
             args: "--target x86_64-apple-darwin"
           - platform: ubuntu-22.04
             args: ""
@@ -45,7 +45,7 @@ jobs:
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          targets: ${{ startsWith(matrix.platform, 'macos-') && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
@@ -70,6 +70,7 @@ jobs:
 
   publish-cli:
     needs: publish-tauri
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -82,7 +83,7 @@ jobs:
             target: aarch64-apple-darwin
             artifact: screenplay-cli-macos-aarch64.tar.gz
             bin: target/aarch64-apple-darwin/release/screenplay-cli
-          - platform: macos-latest
+          - platform: macos-15-intel
             target: x86_64-apple-darwin
             artifact: screenplay-cli-macos-x64.tar.gz
             bin: target/x86_64-apple-darwin/release/screenplay-cli
