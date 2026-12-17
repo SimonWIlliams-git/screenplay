@@ -14,11 +14,13 @@ Screenplay is a local-first, zero-account, **~3.4–4.7 MB** desktop screenwriti
 
 ## Screenshots
 
-![Screenplay Studio — Cinema Script Editor](docs/screenshots/editor-dark.png)
+![Screenplay Studio — Monochrome Dark Editor](docs/screenshots/editor-dark.png)
 
-| Index Cards & Story Outline | Visual 2D Beat Board |
+![Screenplay Studio — Story & Pacing Timeline (NLE-Style)](docs/screenshots/timeline-dark.png)
+
+| Visual 2D Beat Board (3-Act Structure) | Monochrome Light Mode |
 | :---: | :---: |
-| ![Index Cards View](docs/screenshots/index-cards.png) | ![Visual 2D Beat Board](docs/screenshots/beat-board.jpg) |
+| ![Visual 2D Beat Board](docs/screenshots/beat-board.png) | ![Screenplay Studio Light Mode](docs/screenshots/editor-light.png) |
 
 ---
 
